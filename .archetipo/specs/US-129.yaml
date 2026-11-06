@@ -1,0 +1,39 @@
+schema: archetipo/spec/v2
+code: US-129
+title: Riga di stato dell'UPS solo quando cambia qualcosa, con autonomia, carico e tensioni
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 3
+status: TODO
+body: |
+  #### US-129: Riga di stato dell'UPS solo quando cambia qualcosa, con autonomia, carico e tensioni
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente che legge il System Log o il server syslog,
+  voglio che la riga periodica sullo stato dell'UPS sia scritta solo quando cambia qualcosa, più un promemoria ogni 15 minuti, e mostri le grandezze utili (autonomia, carico, tensione d'ingresso e d'uscita),
+  in modo che il log non sia sommerso da righe identiche e il buffer della scheda copra ore invece di pochi minuti.
+
+  **Dimostrazione**
+  Oggi la riga `[DIAG] UPS Info: Battery = …% | Status = … | Output = … V` è scritta ogni 5 secondi: 720 delle circa 960 righe l'ora misurate nella prova di 12 ore sull'Eaton 3S, così le 50 righe del buffer coprono 3–4 minuti. Dopo questa storia, con l'UPS in rete e stabile, il System Log mostra una riga come `[UPS] OL CHRG | charge 100% | runtime 42 min | load 18% | in 231 V | out 230 V` al massimo ogni 15 minuti; al cambio di stato o di carica compare subito una riga nuova. Con un UPS che non pubblica autonomia o tensione d'uscita quei campi non compaiono.
+
+  **Criteri di Accettazione**
+  - [ ] La riga è scritta quando cambia lo stato (`ups.status`), quando la carica cambia di almeno un punto intero, quando la tensione d'ingresso (o quella d'uscita se l'ingresso manca) si sposta di almeno 5 V dall'ultima riga scritta, o quando un campo compare o scompare; altrimenti una volta ogni 15 minuti.
+  - [ ] Autonomia, carico e la tensione che non fa da soglia compaiono nella riga, ma i loro cambiamenti non la fanno scrivere.
+  - [ ] Formato: prefisso `[UPS]`, stato, `charge N%`, `runtime N min` (da `battery.runtime`), `load N%`, `in N V`, `out N V`, con le tensioni arrotondate al volt; compaiono solo i campi pubblicati dall'UPS, senza `--` né valori inventati (issue #100).
+  - [ ] Livello INFO, come oggi.
+  - [ ] La prima riga compare appena i dati dell'UPS sono disponibili, dopo il boot e dopo una riconnessione dell'UPS.
+  - [ ] Test nativi della decisione e del formato: stato invariato per 15 minuti → una riga sola; carica −1 punto → riga; tensione +4 V → nessuna riga, +5 V → riga; campo assente → non compare; campo che compare → riga.
+  - [ ] Su un UPS reale in rete e stabile, un'ora di log contiene al massimo 5 righe di stato.
+
+  **Assunzioni**
+  - Il testo della riga cambia (da `[DIAG] UPS Info` a `[UPS]`): va segnalato nelle note di rilascio. Nessuno script né test del progetto legge la riga di oggi.
+  - Soglia di tensione (5 V) e intervallo del promemoria (15 minuti) sono costanti, non impostabili dalla UI.
+  - Indipendente dalle righe evento (US-130) e dalla console continua (US-128).
+history:
+  - status: TODO
+    at: "2026-11-06T22:01:35Z"

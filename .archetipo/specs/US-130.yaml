@@ -1,0 +1,40 @@
+schema: archetipo/spec/v2
+code: US-130
+title: Righe evento nel log per passaggio a batteria, batteria scarica e ritorno della rete
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 3
+status: TODO
+body: |
+  #### US-130: Righe evento nel log per passaggio a batteria, batteria scarica e ritorno della rete
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente che deve capire cosa è successo durante un blackout, anche ricevendo sul syslog solo i WARN,
+  voglio una riga dedicata quando l'UPS passa a batteria, quando segnala batteria scarica e quando la rete torna, con la durata del blackout,
+  in modo da trovare gli eventi nel System Log e sul server syslog senza ricostruirli dallo stato scritto nelle righe periodiche.
+
+  **Dimostrazione**
+  Oggi nessuna riga dice che l'UPS è passato a batteria: il blackout si ricava solo dallo `Status` della riga periodica, che è INFO e quindi non arriva a un syslog con livello minimo WARN. Dopo questa storia, staccando la spina dell'UPS nel System Log compare `[WARN] [UPS] On battery: input 0 V, charge 100%, runtime 42 min`; ricollegandola compare `[WARN] [UPS] Power restored after 3 min 12 s, charge 91%`. Con il syslog a livello minimo WARN il server riceve entrambe.
+
+  **Criteri di Accettazione**
+  - [ ] Passaggio da rete a batteria (`OB` che compare nello stato): una riga WARN `[UPS] On battery` con tensione d'ingresso, carica e autonomia, ciascuna solo se l'UPS la pubblica.
+  - [ ] Comparsa di `LB`: una riga WARN `[UPS] Low battery` con carica e autonomia, una sola volta finché `LB` resta nello stato.
+  - [ ] Ritorno in rete (`OB` che sparisce): una riga WARN `[UPS] Power restored after <durata>` con la carica; la durata va dal passaggio a batteria visto dalla scheda.
+  - [ ] Al boot o alla riconnessione dell'UPS con lo stato già in rete: nessuna riga evento. Con l'UPS già in batteria alla prima lettura: la riga `On battery`; al ritorno della rete la riga `Power restored` senza durata, perché l'inizio non è stato visto.
+  - [ ] Ogni passaggio produce la sua riga anche quando la rete va e viene più volte di seguito.
+  - [ ] Le righe evento compaiono con o senza la riga di stato rivista (US-129).
+  - [ ] Test nativi della logica degli eventi: rete → batteria → rete con durata, `LB` una volta sola, avvio in batteria, avvio in rete senza righe, UPS scollegato e ricollegato.
+  - [ ] Prova sul campo su un UPS reale: spina staccata e ricollegata, righe nel System Log e sul server syslog con livello minimo WARN.
+
+  **Assunzioni**
+  - Anche "Power restored" è WARN e non INFO: chi riceve solo i WARN vede sia l'inizio sia la fine del blackout.
+  - Gli altri flag di stato (`RB`, `OVER`, `BYPASS`, …) restano fuori; possono diventare righe evento in una storia successiva.
+  - La prova sul campo va fatta con l'utente presente: sul banco di prova un blackout toglie la rete al PC di Claude.
+history:
+  - status: TODO
+    at: "2026-11-06T22:01:35Z"
