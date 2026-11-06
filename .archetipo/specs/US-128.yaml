@@ -1,0 +1,49 @@
+schema: archetipo/spec/v2
+code: US-128
+title: 'Console continua nel System Log: righe accumulate finché la pagina resta aperta, con la data e il download in .log'
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 5
+status: TODO
+body: |
+  #### US-128: Console continua nel System Log: righe accumulate finché la pagina resta aperta, con la data e il download in .log
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 5 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente che segue la scheda dalla Web UI,
+  voglio che il System Log si comporti come un monitor seriale: all'apertura le ultime righe della scheda, poi tutte le righe nuove finché la pagina resta aperta nel browser, anche mentre guardo un'altra scheda della UI, con la data su ogni riga e un download in un file di testo `.log`,
+  in modo da seguire una prova o un blackout per ore, anche a cavallo della mezzanotte, senza perdere righe, senza un PC collegato alla seriale, e allegare il log a una issue o cercarlo con un editor.
+
+  **Dimostrazione**
+  L'utente apre la Web UI su System Logs e vede le ultime 50 righe della scheda, ciascuna con data e ora (`[2026-11-06 14:32:05]`). Passa a un'altra scheda della UI per qualche minuto e torna: trova tutte le righe scritte nel frattempo, anche più di 50, in ordine e senza buchi. Download scarica un file di testo, per esempio `esp32-nut-2026-11-06-1432.log`, con tutte le righe accumulate dalla pagina nel formato `2026-11-06 14:32:05.123 WARN  [UPS] On battery …`. Se delle righe sono andate perse (raffica di più di 50 righe tra due interrogazioni, oppure pagina in un tab del browser in secondo piano, dove Chrome ed Edge rallentano i timer fino a una volta al minuto), al loro posto compare una riga "N lines lost".
+
+  **Criteri di Accettazione**
+  - [ ] All'apertura il terminale mostra le righe del buffer della scheda, come oggi.
+  - [ ] Le righe nuove si aggiungono finché la pagina è aperta, qualunque scheda della UI sia attiva; tornando su System Logs si trovano tutte, in ordine e senza doppioni.
+  - [ ] La pagina chiede alla scheda solo le righe successive all'ultimo id ricevuto; `/api/logs` senza quel parametro risponde come oggi (JSON, per gli script).
+  - [ ] Se tra due righe ricevute manca un tratto di id, il terminale mostra al posto del buco una riga WARN "N lines lost" con il numero di righe mancanti.
+  - [ ] Ogni riga del terminale mostra data e ora nel formato `[AAAA-MM-GG hh:mm:ss]`: l'ora della scheda nel fuso di Board Settings quando è sincronizzata (US-118), altrimenti quella ricostruita con l'orologio del browser, come oggi (issue #60). Vale anche per le righe scritte dalla pagina stessa ("Device restarted", "N lines lost", …).
+  - [ ] Il terminale tiene al massimo 10.000 righe (costante): oltre, escono le più vecchie. Prima di fissare il valore si misura la memoria del browser a 10.000 righe sulla scheda di test.
+  - [ ] Download scarica un file di testo semplice con tutte le righe accumulate dalla pagina, non solo quelle del buffer della scheda: una riga per riga di log, nel formato `AAAA-MM-GG hh:mm:ss.mmm LIVELLO messaggio`, con la data e l'ora scelte come nel terminale e il livello allineato a 5 caratteri.
+  - [ ] Gli a capo dentro un messaggio diventano spazi, così ogni riga del file è una riga di log.
+  - [ ] Il nome del file contiene l'hostname della scheda e data e ora del download (`<hostname>-AAAA-MM-GG-hhmm.log`), così più download non si sovrascrivono.
+  - [ ] Lo scroll automatico segue le righe nuove solo se l'utente è già in fondo al terminale; se sta leggendo più in alto la vista non si sposta.
+  - [ ] Le righe di un'interrogazione si aggiungono in un colpo solo, e le righe fuori dallo schermo non vengono disegnate, così il terminale resta fluido anche vicino al tetto.
+  - [ ] Il riavvio della scheda (riga "Device restarted", issue #60) funziona come oggi.
+  - [ ] A sessione scaduta l'interrogazione si ferma e si va al login come oggi.
+  - [ ] e2e: righe accumulate cambiando scheda della UI, più di 50 righe, righe perse, data nel terminale con e senza ora della scheda, tetto, Download (formato, a capo, nome del file), scroll. `e2e/logs-viewer.spec.ts` resta verde, tranne il test dell'export JSON di US-118, che si riscrive per il file `.log` mantenendo il controllo sull'ora della scheda; `e2e/responsive.spec.ts` resta verde.
+
+  **Assunzioni**
+  - Nessuna libreria nuova e nessun cambio del server web: la pagina continua a interrogare la scheda ogni 2 secondi (niente WebSocket né SSE, che il server sincrono non regge e che peserebbero sulla flash da 4 MB, issue #93).
+  - Il download non produce più JSON: chi lo vuole lo legge da `/api/logs`, che resta invariato. Il cambio di formato va segnalato nelle note di rilascio.
+  - Le righe accumulate restano solo nella pagina: ricaricandola si riparte dal buffer della scheda.
+  - La sessione non cambia: la UI interroga già `/api/system-status` ogni 3 secondi su tutte le schede, e ogni richiesta valida aggiorna già la sessione.
+  - Su un telefono le righe più lunghe per via della data vanno a capo più spesso: accettato.
+  - Il buffer della scheda resta di 50 righe; la riga di stato dell'UPS più rada (US-129) gli farà coprire molto più tempo.
+history:
+  - status: TODO
+    at: "2026-11-06T22:01:35Z"
