@@ -7,6 +7,7 @@
 #include "board/board_settings.h"
 #include "board/eth_spi_settings.h"
 #include "core/auto_shutdown.h"
+#include "core/task_stacks.h"
 #include "NetLinkInfo.h"
 #include "NutOverrides.h"
 #include "NUTServer.h"
@@ -223,6 +224,9 @@ public:
     static String updateStatusJson(const UpdateStatus& s);
     // Dashboard part of /api/system-status: {"available","latest"}
     static void updateSummaryJson(JsonObject out, const UpdateStatus& s);
+    // "task_stack_free" of the diagnostics of /api/system-status (US-152): {"<task>": bytes},
+    // minimum free stack since the task started; a task that does not exist is left out
+    static void taskStacksJson(JsonObject out, const TaskStackReading* r, size_t n);
     // POST /api/update/settings {"auto_check":bool}: 0, or 400 with {"error"}
     static int checkUpdateSettingsBody(JsonVariantConst body, bool& auto_check, String& response);
     // POST /api/system/restart (US-142): nullptr when the board can restart now, otherwise

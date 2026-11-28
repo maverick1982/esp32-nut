@@ -198,11 +198,6 @@ void USBHostUPS::poll_task(void *arg) {
     vTaskDelete(NULL);
 }
 
-uint32_t USBHostUPS::getPollTaskStackHighWater() const {
-    TaskHandle_t h = _poll_task_handle;
-    return h ? (uint32_t)uxTaskGetStackHighWaterMark(h) : 0;
-}
-
 void USBHostUPS::end() {
     if (!_initialized) return;
 

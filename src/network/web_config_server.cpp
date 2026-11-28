@@ -9,6 +9,7 @@
 #include <ArduinoJson.h>
 #include "core/app_logger.h"
 #include "core/crash_diag.h"
+#include "core/task_stack_probe.h"
 #include "core/log_dispatcher.h"
 #include "network/web_assets.h"
 #include <Update.h>
@@ -257,6 +258,9 @@ void WebConfigServer::loop() {
     }
 
     if (should_restart && (millis() - restart_request_time >= 1000)) {
+        // US-152: the high water marks start again at every boot, and saving the settings,
+        // an OTA upload or a restore end here: their peak is only in this line
+        TaskStackProbe::log("before restart");
         if (ups_source) {
             ups_source->end();
             vTaskDelay(pdMS_TO_TICKS(100));
@@ -899,6 +903,12 @@ void WebConfigServer::handleSystemStatus() {
     doc["uptime_s"] = (uint64_t)(esp_timer_get_time() / 1000000LL);
 
     CrashDiag::fillJson(doc["diagnostics"].to<JsonObject>());
+    // US-152: minimum free stack of the watched tasks, left out if the snapshot fails
+    TaskStackReading stacks[TASK_STACKS_COUNT];
+    if (TaskStackProbe::read(stacks)) {
+        WebApiJson::taskStacksJson(doc["diagnostics"]["task_stack_free"].to<JsonObject>(), stacks,
+                                   TASK_STACKS_COUNT);
+    }
     if (update_service) WebApiJson::updateSummaryJson(doc["update"].to<JsonObject>(), update_service->status());
 
     String response;

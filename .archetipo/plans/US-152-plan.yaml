@@ -1,0 +1,306 @@
+schema: archetipo/plan/v2
+spec_code: US-152
+body: |
+  ---
+  type: plan
+  title: "US-152: Stack dei task nelle diagnostiche e stack di loopTask a 12 KB — Piano di implementazione"
+  description: "Piano di implementazione per US-152"
+  tags: [plan, implementation, US-152]
+  ---
+  # US-152: Stack dei task nelle diagnostiche e stack di loopTask a 12 KB — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-11-28
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 2
+
+  **User Story**
+  Come sviluppatore del firmware, voglio vedere nelle diagnostiche quanto stack resta a ciascun task, e portare `loopTask` da 16 a 12 KB, in modo da recuperare 4 KB con un margine misurato e non stimato.
+
+  **Criteri di Accettazione**
+  - [ ] Le diagnostiche espongono l'high water mark dei task elencati; un task che non esiste non compare o è segnato come assente.
+  - [ ] `ARDUINO_LOOP_STACK_SIZE` passa a 12288 su tutte le schede.
+  - [ ] Giro di prova sull'Eaton (login, salvataggio impostazioni, upload OTA, ripristino della configurazione, export USB, 8 client NUT): stack minimo libero di `loopTask` di almeno 4096 B, riportato nella spec insieme agli altri task.
+  - [ ] Regressione: test nativi ed e2e verdi; nessun reset per stack overflow durante il giro.
+
+  ---
+
+  ## Soluzione tecnica
+
+  Oggi l'high water mark si vede solo in due righe `[DIAG]` ogni 60 s (`src/core/main.cpp:483-493`: `loopTask` con `uxTaskGetStackHighWaterMark(NULL)` e `ups_poll` con `USBHostUPS::getPollTaskStackHighWater()`). La spec chiede sei task in `/api/system-status` e uno stack di `loopTask` più piccolo.
+
+  ### Lettura sicura: un'istantanea di FreeRTOS, non gli handle
+
+  Da US-150 il task `fw_update` nasce solo durante un controllo o un'installazione, e da US-151 il task `log_out` si autodistrugge quando il syslog si spegne. Con `xTaskGetHandle(name)` seguito da `uxTaskGetStackHighWaterMark(h)`, il task può morire tra le due chiamate, e la seconda legge un TCB già liberato. Si usa invece `uxTaskGetSystemState()`: percorre le liste dei task a scheduler sospeso e restituisce per ciascuno nome, stato e `usStackHighWaterMark`. `CONFIG_FREERTOS_USE_TRACE_FACILITY=y` è attiva nelle librerie precompilate di esp32s3, esp32p4 ed esp32p4_es (verificato nei `sdkconfig` di `framework-arduinoespressif32-libs`). In ESP-IDF `StackType_t` è `uint8_t`, quindi il valore è già in byte (come la riga `[DIAG]` di oggi). Le voci in stato `eDeleted`, cioè task autodistrutti che l'IDLE non ha ancora liberato, contano come assenti.
+
+  L'array di `TaskStatus_t` (circa 40 B per task, una ventina di task) si alloca sull'heap al momento della lettura (`uxTaskGetNumberOfTasks() + 4` voci) e si libera subito: niente memoria statica fissa, coerente con l'obiettivo di recuperare heap. Se `malloc` fallisce o l'array risulta troppo piccolo (`uxTaskGetSystemState` restituisce 0), la lettura fallisce e il campo non compare.
+
+  ### Componenti
+
+  - **`include/core/task_stacks.h` (pura, header-only come `twdt_task_list.h`).** Elenco fisso dei task osservati, nell'ordine della spec: `loopTask`, `ups_poll`, `USB HID Host` (nome del task di `lib/usb_host_hid/hid_host.c:1614`), `usb_host_events`, `log_out`, `fw_update`. Tipi: `TaskStackSample { const char* name; uint32_t free_bytes; bool deleted; }` (una voce dell'istantanea) e `TaskStackReading { const char* name; bool present; uint32_t free_bytes; }`. Funzioni: `task_stacks_select(const TaskStackSample*, size_t, TaskStackReading out[TASK_STACKS_COUNT])` che restituisce quanti task sono presenti (confronto esatto con `strcmp`, voci `deleted` ignorate, nessuna allocazione), e `task_stacks_format(const TaskStackReading*, size_t, char* buf, size_t len)` per la riga di log (`loopTask 9876, ups_poll 2100, ...`, solo i presenti, sempre terminata con `\0`, troncata senza overflow).
+  - **`WebApiJson::taskStacksJson(JsonObject out, const TaskStackReading*, size_t)` (`lib/WebApi`).** Scrive un oggetto `{"loopTask": 9876, "ups_poll": 2100, ...}` con solo i task presenti: un task assente non compare (prima opzione del criterio 1).
+  - **`src/core/task_stack_probe.{h,cpp}` (solo firmware).** `bool TaskStackProbe::read(TaskStackReading out[TASK_STACKS_COUNT])` (istantanea → `task_stacks_select`) e `void TaskStackProbe::log(const char* when)`, che scrive con `AppLogger` una riga `[DIAG] Stack free (<when>): ...`.
+  - **`/api/system-status`.** In `WebConfigServer::handleSystemStatus()`, dopo `CrashDiag::fillJson(...)`: `diagnostics.task_stack_free` con `taskStacksJson`, se la lettura riesce. Il JSON cresce di circa 150 B; la pagina interroga l'endpoint ogni 3 s e il costo è trascurabile. La Web UI non cambia.
+  - **Log periodico.** Le due righe `[DIAG]` dello stack in `main.cpp` diventano una sola, `TaskStackProbe::log("60 s")`, con tutti i task (visibile anche via syslog). `USBHostUPS::getPollTaskStackHighWater()` resta senza chiamanti e si toglie (header e cpp).
+  - **Riga prima dei riavvii dalla Web UI.** L'high water mark è il minimo dall'avvio, e i passi pesanti del giro (salvataggio impostazioni, upload OTA, ripristino della configurazione) finiscono con un riavvio: il valore andrebbe perso. In `WebConfigServer::loop()`, nel ramo `should_restart`, `TaskStackProbe::log("before restart")` prima di `ups_source->end()`. I 100 ms di attesa che seguono lasciano uscire la riga sul syslog. Nessun dato in RTC: la riga basta per la misura e costa zero byte fissi.
+  - **Stack di `loopTask`.** `platformio.ini:7`, `-DARDUINO_LOOP_STACK_SIZE=16384` → `12288` in `[env]`. Gli ambienti S3 e P4 lo ereditano con `${env.build_flags}`; nessun altro file ridefinisce la dimensione (verificato con grep su `src`, `lib`, `include`, `boards`, `scripts`). L'ambiente nativo non lo usa.
+
+  ### Alternative scartate
+
+  - `xTaskGetHandle` + `uxTaskGetStackHighWaterMark`: rischio di use-after-free con `log_out` e `fw_update` (vedi sopra).
+  - Getter dell'high water mark nei singoli moduli (`UpdateService`, `LogDispatcher`, `USBHostUPS`): servirebbero lock su ogni proprietario, e il task di `hid_host` e `loopTask` non hanno un proprietario nel nostro codice.
+  - Persistere il minimo in RTC tra un riavvio e l'altro: più codice per una misura che si fa una volta; la riga di log prima del riavvio basta.
+
+  ---
+
+  ## Strategia di test
+
+  - **Nativi (Unity, `env:native`).** Nuova suite `test/test_task_stacks`: scelta dei sei nomi da un'istantanea mista, task mancanti marcati come assenti, voci `eDeleted` ignorate, nomi simili ma diversi (`loopTask2`, `ups_pol`) non presi, formattazione con buffer stretto (nessun overflow, `\0` finale), istantanea vuota. In `test/test_web_api`: `taskStacksJson` con tutti presenti, alcuni assenti (chiave assente) e nessuno presente (oggetto vuoto).
+  - **Build.** Tutti gli ambienti firmware (`esp32-s3-standard`, `arduino-nano-esp32`, gli ambienti P4) compilano con 12288; `pio test -e native` e `-e native-arduino-nano-esp32` verdi.
+  - **E2E (Playwright, regressione).** La UI non cambia e i mock di `/api/system-status` non devono essere aggiornati: si lancia la suite completa (`npx playwright test`) e deve restare verde. Niente nuovi scenari e2e. La `Dimostrazione` è una risposta JSON più una misura sul campo, non un incremento filmabile: nessun video dimostrativo previsto.
+  - **Sul campo (Eaton 3S, solo dopo il sì esplicito dell'utente, installazione via OTA).** Syslog acceso verso un ricevitore UDP sul PC, come nelle prove di US-116 e US-151. Giro: login, salvataggio impostazioni (riavvio → riga "before restart"), upload OTA della stessa immagine (riavvio → riga), ripristino della configurazione (riavvio → riga), poi `scripts/load_test.py` con 8 client NUT, carico web ed export USB ogni 60 s per almeno 10 minuti, infine lettura di `/api/system-status`. Il minimo di `loopTask` è il più basso tra le righe prima dei riavvii e la lettura finale; criterio ≥ 4096 B. Va verificato anche `reset_reason` dopo ogni avvio (nessun `PANIC` per stack overflow). Se `loopTask` scende sotto 4096 B ci si ferma e si riportano i numeri all'utente, senza cambiare dimensioni di propria iniziativa.
+
+  ---
+
+  ## Note
+
+  - **Fuori ambito (dalla spec):** ridurre lo stack degli altri task; con i numeri esposti si deciderà in una spec a parte.
+  - **Riferimento:** 13 192 B liberi su 16 KB dopo 1 h di carico senza OTA né login (`docs/plans/platform-upgrade-idf55.md:323`); a 12 KB lo stesso carico lascerebbe circa 9 KB, ma OTA, login e ripristino non sono mai stati misurati.
+  - **Baseline heap per la prova:** i numeri di US-151 (scheda sulla v2 di US-151, syslog spento). Il syslog acceso durante il giro sposta la heap, non lo stack di `loopTask`.
+  - Risultati della prova in `docs/test-results/US-152/` (cartella in `.gitignore`, solo locale); i numeri vanno anche nella spec (criterio 3).
+tasks:
+  - id: TASK-01
+    title: Logica pura di scelta e formattazione degli stack (include/core/task_stacks.h)
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** header-only puro, senza FreeRTOS né Arduino, che dall'istantanea dei task sceglie i sei task osservati e prepara la riga di log.
+
+      **Leggi:** `include/core/twdt_task_list.h` (stile header-only, commenti in inglese, nessuna allocazione); la sezione Componenti del piano.
+
+      **Modifica:** crea `include/core/task_stacks.h` con:
+      - `#define TASK_STACKS_COUNT 6` e l'elenco `static const char* const TASK_STACKS_WATCHED[TASK_STACKS_COUNT] = {"loopTask", "ups_poll", "USB HID Host", "usb_host_events", "log_out", "fw_update"};` (in un header, `static inline` o `inline constexpr` per evitare simboli doppi).
+      - `struct TaskStackSample { const char* name; uint32_t free_bytes; bool deleted; };`
+      - `struct TaskStackReading { const char* name; bool present; uint32_t free_bytes; };`
+      - `static inline size_t task_stacks_select(const TaskStackSample* snap, size_t n, TaskStackReading out[TASK_STACKS_COUNT])`: per ogni nome osservato `out[i].name = TASK_STACKS_WATCHED[i]`, `present = false`, `free_bytes = 0`; poi per ogni voce non `deleted` con `strcmp` esatto imposta present e free. Restituisce il numero di presenti. `snap == nullptr` con `n == 0` è valido.
+      - `static inline size_t task_stacks_format(const TaskStackReading* r, size_t n, char* buf, size_t len)`: `"loopTask 9876, ups_poll 2100"` solo con i presenti, separatore `", "`, con `snprintf` e troncamento sicuro; con `len > 0` il buffer è sempre terminato; restituisce i caratteri scritti. Nessun presente → stringa `"none"`.
+
+      **Passi:** 1) scrivi l'header con un commento in testa (US-152, perché un'istantanea e non gli handle); 2) compila con la suite di TASK-02.
+
+      **Verifica:** `pio test -e native -f test_task_stacks` (dopo TASK-02).
+
+      **Fatto quando:** l'header compila sia nel nativo sia nel firmware, senza allocazioni.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - include/core/task_stacks.h — nuovo, logica pura
+
+      ## Criteri di Completamento
+      - [ ] Elenco dei sei nomi nell'ordine della spec, con `USB HID Host` scritto come in `lib/usb_host_hid/hid_host.c:1614`
+      - [ ] `task_stacks_select` ignora le voci `deleted` e fa un confronto esatto dei nomi
+      - [ ] `task_stacks_format` non scrive mai oltre `len` e termina sempre il buffer
+      - [ ] Nessuna dipendenza da FreeRTOS, Arduino o heap
+    ref: TASK-01
+  - id: TASK-02
+    title: Test nativi di task_stacks (test/test_task_stacks)
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire `task_stacks_select` e `task_stacks_format` con Unity.
+
+      **Leggi:** `test/test_twdt_task_list/test_main.cpp` (struttura, canary contro gli overflow), `include/core/task_stacks.h`.
+
+      **Modifica:** crea `test/test_task_stacks/test_main.cpp` con almeno questi casi:
+      - istantanea con tutti e sei i task più altri (`IDLE0`, `tiT`, `ipc0`): sei presenti con i valori giusti, ordine dell'output = ordine dell'elenco;
+      - `log_out` e `fw_update` mancanti: `present == false`, ritorno 4;
+      - `fw_update` presente ma `deleted = true`: assente;
+      - nomi simili (`loopTask2`, `ups_pol`, `usb host events`): non presi;
+      - istantanea vuota (`nullptr`, 0): zero presenti, `name` comunque valorizzato;
+      - format con tutti presenti in un buffer grande: stringa esatta attesa;
+      - format con buffer stretto (es. 16 B) dentro una struct con canary: canary intatto, `buf[len-1] == '\\0'`;
+      - format senza presenti: `"none"`.
+
+      **Passi:** 1) scrivi la suite; 2) lancia `pio test -e native -f test_task_stacks`.
+
+      **Verifica:** suite verde; la suite non è in `test_ignore` di `env:native`.
+
+      **Fatto quando:** tutti i casi passano.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_task_stacks/test_main.cpp — nuova suite
+
+      ## Criteri di Completamento
+      - [ ] Casi presenti/assenti/eliminati/nomi simili/vuoto coperti
+      - [ ] Overflow escluso con canary
+      - [ ] `pio test -e native -f test_task_stacks` verde
+    ref: TASK-02
+  - id: TASK-03
+    title: WebApiJson::taskStacksJson e test in test_web_api
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** serializzare le letture in un oggetto JSON con solo i task presenti, coperto dai test nativi.
+
+      **Leggi:** `lib/WebApi/src/WebApiJson.h` (es. `updateSummaryJson`, `networkStatusJson`: firme `static void ...(JsonObject out, ...)`), `lib/WebApi/src/WebApiJson.cpp`, `test/test_web_api/test_main.cpp` (come sono registrati i test).
+
+      **Modifica:**
+      - `WebApiJson.h`: `#include "core/task_stacks.h"` e `static void taskStacksJson(JsonObject out, const TaskStackReading* r, size_t n);` con commento (US-152: `diagnostics.task_stack_free` di GET /api/system-status, byte liberi minimi dall'avvio, i task assenti non compaiono).
+      - `WebApiJson.cpp`: per ogni lettura `present` → `out[r[i].name] = r[i].free_bytes`.
+      - `test/test_web_api/test_main.cpp`: tre test (tutti presenti → 6 chiavi con i valori; `log_out`/`fw_update` assenti → `out["log_out"].isNull()` e 4 chiavi; nessuno presente → oggetto vuoto) registrati con `RUN_TEST`.
+
+      **Passi:** 1) dichiarazione e implementazione; 2) test; 3) `pio test -e native -f test_web_api`.
+
+      **Verifica:** `test_web_api` verde; `pio run -e esp32-s3-standard` compila (l'include `core/task_stacks.h` si risolve con `-I include`).
+
+      **Fatto quando:** i tre test passano e il firmware compila.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - lib/WebApi/src/WebApiJson.h — dichiarazione
+      - lib/WebApi/src/WebApiJson.cpp — implementazione
+      - test/test_web_api/test_main.cpp — tre test nuovi
+
+      ## Criteri di Completamento
+      - [ ] Le chiavi sono i nomi dei task, i valori i byte liberi
+      - [ ] Un task assente non compare
+      - [ ] `pio test -e native -f test_web_api` verde
+    ref: TASK-03
+  - id: TASK-04
+    title: 'TaskStackProbe nel firmware: /api/system-status, log ogni 60 s e prima dei riavvii'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** leggere gli stack con un'istantanea di FreeRTOS ed esporli nell'API e nei log.
+
+      **Leggi:** `src/core/main.cpp:483-493` (righe `[DIAG]` di oggi), `src/network/web_config_server.cpp:244-265` (`loop()`, ramo `should_restart`) e `:874-907` (`handleSystemStatus`), `lib/USBHostUPS/src/USBHostUPS.h:148` e `USBHostUPS.cpp:201-204` (`getPollTaskStackHighWater`), `include/core/app_logger.h`.
+
+      **Modifica:**
+      - Nuovi `src/core/task_stack_probe.h` e `.cpp` (namespace `TaskStackProbe`):
+        - `bool read(TaskStackReading out[TASK_STACKS_COUNT])`: `UBaseType_t cap = uxTaskGetNumberOfTasks() + 4;` `TaskStatus_t* st = (TaskStatus_t*)malloc(cap * sizeof(TaskStatus_t));` se null → `false`; `UBaseType_t n = uxTaskGetSystemState(st, cap, nullptr);` se 0 → free e `false`. Copia in un array `TaskStackSample` (stesso `cap`, sullo stack o nello stesso blocco: `name = st[i].pcTaskName`, `free_bytes = st[i].usStackHighWaterMark`, `deleted = st[i].eCurrentState == eDeleted`), chiama `task_stacks_select`, poi `free`. I puntatori ai nomi non sopravvivono all'array: `out[i].name` punta a `TASK_STACKS_WATCHED`, non all'istantanea.
+        - `void log(const char* when)`: `read` + `task_stacks_format` in un `char line[160]` + `AppLogger::log("INFO", "[DIAG] Stack free (%s): %s", when, line)`; se `read` fallisce, una riga `WARN` con il motivo.
+      - `handleSystemStatus()`: dopo `CrashDiag::fillJson(doc["diagnostics"].to<JsonObject>())` aggiungi `TaskStackReading r[TASK_STACKS_COUNT]; if (TaskStackProbe::read(r)) WebApiJson::taskStacksJson(doc["diagnostics"]["task_stack_free"].to<JsonObject>(), r, TASK_STACKS_COUNT);`.
+      - `WebConfigServer::loop()`, ramo `should_restart && ...`: `TaskStackProbe::log("before restart");` come prima istruzione, prima di `ups_source->end()` (i 100 ms che seguono lasciano uscire la riga).
+      - `main.cpp`: sostituisci le due righe dello stack (loopTask e UPS Poll) con `TaskStackProbe::log("60 s");`; la riga della heap resta. Togli `getPollTaskStackHighWater()` da `USBHostUPS.h/.cpp` dopo un grep che conferma che non ha altri chiamanti (anche in `test/mocks`).
+
+      **Passi:** 1) probe; 2) API; 3) log; 4) rimozione del getter; 5) build.
+
+      **Verifica:** `pio run -e esp32-s3-standard` e `pio run -e arduino-nano-esp32` compilano senza warning nuovi; `pio test -e native` verde (il nativo non compila `src/core`, ma i mock non devono più citare il getter).
+
+      **Fatto quando:** il firmware compila e il codice segue il piano (nessun `xTaskGetHandle`).
+
+      **Blocchi:** se `uxTaskGetSystemState` non fosse disponibile su un ambiente (errore di link), fermati e segnala: la trace facility risulta attiva nei `sdkconfig` di S3, P4 e P4_es.
+
+      ## File Coinvolti
+      - src/core/task_stack_probe.h — nuovo
+      - src/core/task_stack_probe.cpp — nuovo, istantanea con uxTaskGetSystemState
+      - src/network/web_config_server.cpp — campo nell'API e riga prima del riavvio
+      - src/core/main.cpp — una riga [DIAG] con tutti i task al posto delle due attuali
+      - lib/USBHostUPS/src/USBHostUPS.h — togli getPollTaskStackHighWater
+      - lib/USBHostUPS/src/USBHostUPS.cpp — togli getPollTaskStackHighWater
+
+      ## Criteri di Completamento
+      - [ ] `/api/system-status` ha `diagnostics.task_stack_free` con i soli task esistenti
+      - [ ] Le voci `eDeleted` non compaiono, nessun handle usato fuori dall'istantanea
+      - [ ] Array dell'istantanea sull'heap, liberato a ogni lettura
+      - [ ] Riga `[DIAG] Stack free (before restart)` prima di ogni riavvio dalla Web UI
+      - [ ] Build S3 e Nano verdi
+    ref: TASK-04
+  - id: TASK-05
+    title: ARDUINO_LOOP_STACK_SIZE a 12288 e regressione completa
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** portare lo stack di `loopTask` a 12 KB su tutte le schede e verificare la regressione automatica.
+
+      **Leggi:** `platformio.ini` (`[env]` riga 6-7, `[esp32s3_common]` e la sezione P4 con `${env.build_flags}`, nomi degli ambienti P4).
+
+      **Modifica:** `platformio.ini:7` → `-DARDUINO_LOOP_STACK_SIZE=12288`, con un commento di una riga (US-152: 13 192 B liberi su 16 KB dopo 1 h, margine misurato in docs/test-results/US-152).
+
+      **Passi:**
+      1) `grep -rn LOOP_STACK src lib include boards scripts` vuoto (nessun'altra ridefinizione);
+      2) build di tutti gli ambienti firmware: `pio run -e esp32-s3-standard -e arduino-nano-esp32` più gli ambienti P4 elencati in `platformio.ini`;
+      3) test nativi in parallelo come da memoria di progetto: `pio test -e native` e `pio test -e native-arduino-nano-esp32`;
+      4) e2e: `npx playwright test` (suite completa).
+
+      **Verifica:** tutte le build verdi; nativi ed e2e verdi; riporta i conteggi (es. N/N test).
+
+      **Fatto quando:** i tre gruppi sono verdi con 12288.
+
+      **Blocchi:** se un e2e fallisce per i mock di `/api/system-status`, non dovrebbe succedere (la UI non legge il nuovo campo): indaga prima di toccare i mock.
+
+      ## File Coinvolti
+      - platformio.ini — ARDUINO_LOOP_STACK_SIZE 16384 → 12288
+
+      ## Criteri di Completamento
+      - [ ] `ARDUINO_LOOP_STACK_SIZE=12288` in `[env]`, ereditato da tutti gli ambienti firmware
+      - [ ] Build di tutti gli ambienti firmware verdi
+      - [ ] Test nativi verdi (conteggio riportato)
+      - [ ] E2E verdi (conteggio riportato)
+    ref: TASK-05
+  - id: TASK-06
+    title: Giro di prova sull'Eaton 3S e numeri nella spec
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** misurare lo stack minimo libero di tutti i task con il giro della spec e riportarlo.
+
+      **Prima di iniziare:** chiedi all'utente il sì esplicito per la prova sull'UPS reale (regola di progetto). Installa via OTA dalla Web UI, non da COM5. Credenziali della scheda dal file JSON indicato nella memoria di progetto, senza mai stamparle.
+
+      **Leggi:** `scripts/load_test.py` (opzioni `--clients 8`, `--dump-every 60`, `--web-user`), `docs/test-results/US-151/` (come è stato organizzato il ricevitore syslog).
+
+      **Passi:**
+      1) build dev con 12288, upload OTA; avvia un ricevitore syslog UDP sul PC e accendi il syslog dalla Web UI verso di esso;
+      2) login; leggi `/api/system-status` e annota `diagnostics.task_stack_free` e `reset_reason`;
+      3) salva le impostazioni di una pagina (es. Board Settings senza cambi sostanziali) → riga `before restart` sul syslog;
+      4) upload OTA della stessa immagine → riga `before restart`;
+      5) ripristino della configurazione da un backup appena esportato → riga `before restart`;
+      6) `scripts/load_test.py --clients 8 --dump-every 60 --duration 600` con carico web;
+      7) lettura finale di `/api/system-status`; dopo ogni avvio verifica che `reset_reason` non sia `PANIC` e che `last_crash` non compaia.
+
+      **Criterio:** minimo di `loopTask` (il più basso tra le righe prima dei riavvii e la lettura finale) ≥ 4096 B. Se è più basso: fermati e riporta i numeri all'utente, senza cambiare dimensioni.
+
+      **Riporta:** tabella per task (minimo e passo in cui si è visto) in `docs/test-results/US-152/field.md` (solo locale) e un riepilogo nelle Assunzioni di `.archetipo/specs/US-152.yaml` (e, se il testo della spec è duplicato, in `.archetipo/backlog.yaml`). Rimetti il syslog come l'utente lo aveva (spento) a fine prova.
+
+      **Verifica:** i numeri sono nella spec; nessun reset anomalo nel giro.
+
+      **Fatto quando:** criterio 3 e la parte "nessun reset" del criterio 4 sono dimostrati con numeri.
+
+      **Blocchi:** senza il sì dell'utente la prova non si fa: segnala il task come in attesa.
+
+      ## File Coinvolti
+      - docs/test-results/US-152/field.md — risultati (cartella in .gitignore)
+      - .archetipo/specs/US-152.yaml — numeri misurati nelle Assunzioni
+
+      ## Criteri di Completamento
+      - [ ] Sì esplicito dell'utente prima della prova
+      - [ ] Tutti i passi del giro eseguiti su una build con 12288
+      - [ ] Stack minimo libero di `loopTask` ≥ 4096 B, con i valori degli altri task
+      - [ ] Nessun `PANIC`/stack overflow nel giro
+      - [ ] Numeri riportati nella spec
+    ref: TASK-06

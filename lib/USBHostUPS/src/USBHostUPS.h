@@ -144,9 +144,6 @@ public:
     // USB port power cycles since the boot that recovered a stuck control transfer (US-122)
     uint32_t getPortCyclesSinceBoot() const { return _port_cycles.cyclesSinceBoot(); }
 
-    // Free stack of the poll task in bytes (diagnostics)
-    uint32_t getPollTaskStackHighWater() const;
-
     const std::vector<HIDUsageDef>& getUsages() const override { return _hid_parser.getUsages(); }
     const HIDUsageDef* getUsageDef(uint32_t usage) const override { return _hid_parser.getUsageDef(usage); }
     const HIDParser* getHIDParser() const override { return &_hid_parser; }

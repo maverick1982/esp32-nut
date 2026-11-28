@@ -1073,6 +1073,12 @@ void WebApiJson::updateSummaryJson(JsonObject out, const UpdateStatus& s) {
     out["latest"] = s.latest.c_str();
 }
 
+void WebApiJson::taskStacksJson(JsonObject out, const TaskStackReading* r, size_t n) {
+    for (size_t i = 0; r && i < n; i++) {
+        if (r[i].present) out[r[i].name] = r[i].free_bytes;
+    }
+}
+
 int WebApiJson::checkUpdateSettingsBody(JsonVariantConst body, bool& auto_check, String& response) {
     if (!body.is<JsonObjectConst>() || !body["auto_check"].is<bool>()) {
         return sendError(response, 400, "Invalid request");

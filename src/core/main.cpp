@@ -3,6 +3,7 @@
 #include "network/web_config_server.h"
 #include "core/app_logger.h"
 #include "core/crash_diag.h"
+#include "core/task_stack_probe.h"
 #include "core/driver_var_store.h"
 #include <Preferences.h>
 #include "esp_task_wdt.h"
@@ -484,10 +485,8 @@ void loop() {
     static uint32_t last_stack_log = 0;
     if (now - last_stack_log >= 60000) {
         last_stack_log = now;
-        UBaseType_t hwm = uxTaskGetStackHighWaterMark(NULL);
-        AppLogger::log("INFO", "[DIAG] Loop Task Stack High Water Mark: %u bytes", (uint32_t)hwm);
-        AppLogger::log("INFO", "[DIAG] UPS Poll Task Stack High Water Mark: %u bytes",
-                       (unsigned)usb_ups.getPollTaskStackHighWater());
+        // Every watched task in one line (US-152)
+        TaskStackProbe::log("60 s");
         AppLogger::log("INFO", "[DIAG] Heap: free %u, min free %u, largest block %u bytes",
                        (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(),
                        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));

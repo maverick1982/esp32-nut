@@ -6,7 +6,7 @@ epic:
   title: Connettività di Rete e Configurazione
 priority: MEDIUM
 points: 2
-status: TODO
+status: DONE
 body: |
   #### US-152: Stack dei task nelle diagnostiche e stack di loopTask a 12 KB
 
@@ -30,6 +30,30 @@ body: |
   **Assunzioni**
   - **Origine:** `platformio.ini:7`; 13 192 B liberi su 16 KB dopo 1 h di carico (`docs/plans/platform-upgrade-idf55.md:323`), senza OTA né login nella misura.
   - **Fuori ambito:** ridurre lo stack degli altri task; con i numeri esposti si deciderà in una spec a parte.
+
+  **Misura sull'Eaton 3S (2026-11-28, `loopTask` a 12 288 B)**
+  Stack minimo libero in byte, il più basso visto in tutto il giro: tre avvii, righe `before restart`, una riga ogni 60 s e `/api/system-status`. Dettagli in `docs/test-results/US-152/field.md`.
+
+  | Task | Stack | Minimo libero | Dove |
+  |---|---|---|---|
+  | `loopTask` | 12 288 | **7 908** | dopo login, pagine, salvataggi ed export; stabile per 10 min con 8 client NUT |
+  | `ups_poll` | 8 192 | 4 760 | lettura dei report per l'export |
+  | `USB HID Host` | 8 192 | 6 764 | |
+  | `usb_host_events` | 4 096 | 3 060 | |
+  | `log_out` | 4 096 | **484** | avvio con il syslog acceso |
+  | `fw_update` | 12 288 | 7 828 | durante il controllo aggiornamenti (TLS) |
+
+  - Il giro: login, tutte le pagine, salvataggio delle impostazioni NUT, delle variabili personalizzate e di Board Settings (valori identici), export USB, controllo aggiornamenti, Restart dalla Web UI, upload OTA, 10 min di `load_test.py` (8 client NUT compreso Home Assistant, Web UI, export ogni 60 s). Nessun reset anomalo (`SOFTWARE` solo sui riavvii chiesti), nessun `last_crash`.
+  - **Ripristino della configurazione:** il firmware non ha questa funzione. Al suo posto, le scritture delle impostazioni con i valori correnti.
+  - **Da decidere a parte:** `log_out` resta con meno di 500 B liberi all'avvio con il syslog acceso.
 history:
   - status: TODO
     at: "2026-11-27T21:59:21Z"
+  - status: PLANNED
+    at: "2026-11-28T17:53:07Z"
+  - status: IN PROGRESS
+    at: "2026-11-28T17:54:40Z"
+  - status: REVIEW
+    at: "2026-11-28T18:43:35Z"
+  - status: DONE
+    at: "2026-11-28T18:46:22Z"

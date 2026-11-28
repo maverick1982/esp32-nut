@@ -2677,6 +2677,53 @@ void test_update_summary_json(void) {
     TEST_ASSERT_FALSE(doc["available"].as<bool>());
 }
 
+// US-152: diagnostics.task_stack_free of /api/system-status
+static void taskStacks(TaskStackReading r[TASK_STACKS_COUNT], bool log_out, bool fw_update) {
+    const uint32_t free_bytes[TASK_STACKS_COUNT] = {9876, 2100, 5200, 2500, 1500, 7000};
+    for (size_t i = 0; i < TASK_STACKS_COUNT; i++) {
+        r[i].name = TASK_STACKS_WATCHED[i];
+        r[i].present = true;
+        r[i].free_bytes = free_bytes[i];
+    }
+    r[4].present = log_out;
+    r[5].present = fw_update;
+}
+
+void test_task_stacks_json_all_present(void) {
+    TaskStackReading r[TASK_STACKS_COUNT];
+    taskStacks(r, true, true);
+    JsonDocument doc;
+    WebApiJson::taskStacksJson(doc.to<JsonObject>(), r, TASK_STACKS_COUNT);
+    TEST_ASSERT_EQUAL(6, doc.as<JsonObject>().size());
+    TEST_ASSERT_EQUAL_UINT32(9876, doc["loopTask"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(2100, doc["ups_poll"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(5200, doc["USB HID Host"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(2500, doc["usb_host_events"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(1500, doc["log_out"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(7000, doc["fw_update"].as<uint32_t>());
+}
+
+void test_task_stacks_json_leaves_out_absent_tasks(void) {
+    TaskStackReading r[TASK_STACKS_COUNT];
+    taskStacks(r, false, false);
+    JsonDocument doc;
+    WebApiJson::taskStacksJson(doc.to<JsonObject>(), r, TASK_STACKS_COUNT);
+    TEST_ASSERT_EQUAL(4, doc.as<JsonObject>().size());
+    TEST_ASSERT_TRUE(doc["log_out"].isNull());
+    TEST_ASSERT_TRUE(doc["fw_update"].isNull());
+    TEST_ASSERT_EQUAL_UINT32(9876, doc["loopTask"].as<uint32_t>());
+}
+
+void test_task_stacks_json_none_present(void) {
+    TaskStackReading r[TASK_STACKS_COUNT];
+    taskStacks(r, false, false);
+    for (size_t i = 0; i < TASK_STACKS_COUNT; i++) r[i].present = false;
+    JsonDocument doc;
+    WebApiJson::taskStacksJson(doc.to<JsonObject>(), r, TASK_STACKS_COUNT);
+    TEST_ASSERT_TRUE(doc.is<JsonObject>());
+    TEST_ASSERT_EQUAL(0, doc.as<JsonObject>().size());
+}
+
 void test_update_settings_body(void) {
     JsonDocument doc;
     bool auto_check = true;
@@ -2881,6 +2928,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_update_status_json);
     RUN_TEST(test_update_status_json_never_checked);
     RUN_TEST(test_update_summary_json);
+    RUN_TEST(test_task_stacks_json_all_present);
+    RUN_TEST(test_task_stacks_json_leaves_out_absent_tasks);
+    RUN_TEST(test_task_stacks_json_none_present);
     RUN_TEST(test_update_settings_body);
     RUN_TEST(test_restart_allowed_when_idle);
     RUN_TEST(test_restart_blocked_while_downloading);
