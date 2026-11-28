@@ -23,6 +23,8 @@
  *   counted in its stats; the other outputs still get it (ADR 0012).
  * - Rate limit: before the first line an output accepts after a refusal, it gets one
  *   summary line with the number of lines it missed.
+ * - Lifetime (US-151): the queue and the log task exist only while anyWanted(); with
+ *   every output off the task frees both.
  */
 class LogFanout {
 public:
@@ -36,6 +38,14 @@ public:
     }
 
     uint8_t count() const { return _count; }
+
+    // At least one output still needs the queue and the log task (ILogOutput::wanted)
+    bool anyWanted() const {
+        for (uint8_t i = 0; i < _count; i++) {
+            if (_outputs[i]->wanted()) return true;
+        }
+        return false;
+    }
 
     void poll(uint32_t now) {
         for (uint8_t i = 0; i < _count; i++) _outputs[i]->poll(now);

@@ -44,6 +44,9 @@ public:
     // Its own lines in the System Log are not sent to the syslog server (ADR 0012)
     const char* tag() const override { return "[SYSLOG]"; }
     bool enabled() const override { return _active.enabled; }
+    // Enabled, or new settings not applied yet: poll() must run to apply them, and to tell
+    // the previous server about a disable (US-151). Log task only
+    bool wanted() const override;
     void poll(uint32_t now) override;
     bool ready() const override { return _resolved && networkUp(); }
     bool deliver(const LogRecord& record) override;

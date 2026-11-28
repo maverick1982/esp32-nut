@@ -148,8 +148,11 @@ void setup() {
     CrashDiag::begin();
 
     // Log queue before the first line: the boot log reaches the remote outputs once the
-    // network is up (US-116). The task starts later, when the outputs are configured
-    if (log_dispatcher.init()) AppLogger::setForwarder(&LogDispatcher::forward, &log_dispatcher);
+    // network is up (US-116). The task starts later, when the outputs are configured.
+    // Only with syslog on: off (the default) there is no queue and no task, about 14 KB
+    // of heap; the Web UI creates them when it turns syslog on (US-151)
+    const SyslogSettings boot_syslog = log_settings_store.loadSyslog();
+    if (boot_syslog.enabled) log_dispatcher.open();
 
     // Inizializzazione della porta seriale per il debug diagnostico
     Serial.begin(MONITOR_BAUD_RATE);
@@ -285,10 +288,10 @@ void setup() {
 
     syslog_output.begin(&network_mgr);
     syslog_output.setClock(&ntp_clock);
-    syslog_output.configure(log_settings_store.loadSyslog());
+    syslog_output.configure(boot_syslog);
     log_dispatcher.addOutput(&syslog_output);
-    log_dispatcher.start();
-    web_server.setRemoteLog(&log_settings_store, &syslog_output);
+    if (boot_syslog.enabled) log_dispatcher.start();
+    web_server.setRemoteLog(&log_settings_store, &syslog_output, &log_dispatcher);
     update_service.begin(&network_mgr);
     web_server.setUpdateService(&update_service);
     web_server.setTime(&time_settings_store, &ntp_clock);

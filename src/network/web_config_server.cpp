@@ -9,6 +9,7 @@
 #include <ArduinoJson.h>
 #include "core/app_logger.h"
 #include "core/crash_diag.h"
+#include "core/log_dispatcher.h"
 #include "network/web_assets.h"
 #include <Update.h>
 #include "esp_task_wdt.h"
@@ -602,9 +603,10 @@ void WebConfigServer::handleUpdateSettings() {
     server.send(200, "application/json", "{\"success\":true}");
 }
 
-void WebConfigServer::setRemoteLog(LogSettingsStore* store, SyslogOutput* syslog) {
+void WebConfigServer::setRemoteLog(LogSettingsStore* store, SyslogOutput* syslog, LogDispatcher* dispatcher) {
     log_store = store;
     syslog_output = syslog;
+    log_dispatcher = dispatcher;
 }
 
 void WebConfigServer::handleGetLogging() {
@@ -642,6 +644,13 @@ void WebConfigServer::handleSetLogging() {
     // and tells the syslog server (SyslogChange.h)
     String who = webUiUser();
     syslog_output->configure(next, who.length() > 0 ? who : String("Web UI"));
+    // Syslog on: queue and log task, if they do not exist yet. After configure(), so the
+    // first poll() of a new task finds the settings to apply. Syslog off: the log task
+    // applies it, tells the previous server and frees itself (US-151)
+    if (next.enabled && log_dispatcher && !log_dispatcher->start()) {
+        server.send(503, "application/json", "{\"error\":\"Not enough memory to start remote logging\"}");
+        return;
+    }
     server.send(200, "application/json", "{\"success\":true}");
 }
 

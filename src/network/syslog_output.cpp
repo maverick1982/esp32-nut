@@ -29,6 +29,12 @@ void SyslogOutput::configure(const SyslogSettings& settings, const String& who) 
     _has_pending = true;
 }
 
+bool SyslogOutput::wanted() const {
+    if (_active.enabled) return true;
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _has_pending;
+}
+
 SyslogStatus SyslogOutput::status() const {
     std::lock_guard<std::mutex> lock(_mutex);
     return _status;
@@ -51,6 +57,9 @@ void SyslogOutput::apply(const SyslogSettings& s, const String& who) {
     SyslogChangeLog change = planSyslogChange(_active, s, who);
     // The previous server gets nothing after the change: tell it now, if it is reachable
     if (change.to_old.length() > 0 && _active.enabled && ready()) sendNow(change.to_old.c_str());
+    // Off: NetworkUDP keeps its socket and a 1460-byte buffer until stop(); the next
+    // beginPacket() opens them again (US-151, field test)
+    if (!s.enabled) _udp.stop();
 
     _active = s;
     _enabled_at = millis();

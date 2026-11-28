@@ -47,6 +47,10 @@ public:
     // receive them (ADR 0012)
     virtual const char* tag() const = 0;
     virtual bool enabled() const = 0;
+    // The output needs the log queue and task: enabled, or with a settings change not
+    // applied yet. Called by the log task only; when no output wants them, the task frees
+    // the queue and itself (US-151)
+    virtual bool wanted() const { return enabled(); }
     // Once per log task iteration: apply new settings, refresh name resolution
     virtual void poll(uint32_t now) = 0;
     // false while the output cannot deliver yet (network down, host not resolved)

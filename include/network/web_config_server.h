@@ -28,6 +28,8 @@
 #include "core/time_settings_store.h"
 #include "network/ntp_clock.h"
 
+class LogDispatcher;
+
 class WebConfigServer {
 public:
     WebConfigServer(ConfigManager& config_mgr);
@@ -55,8 +57,8 @@ public:
     // same task as the web server, no lock
     void setNutServer(NUTServer* server);
     // Remote logging of the System Logs page (US-116): settings in NVS, applied live to
-    // the syslog output
-    void setRemoteLog(LogSettingsStore* store, SyslogOutput* syslog);
+    // the syslog output. Turning it on starts the log queue and task (US-151)
+    void setRemoteLog(LogSettingsStore* store, SyslogOutput* syslog, LogDispatcher* dispatcher);
     void setUpdateService(UpdateService* updates);
     // Network time of Board Settings (US-117): settings in NVS, applied live to the clock
     void setTime(TimeSettingsStore* store, NtpClock* clock);
@@ -94,6 +96,7 @@ private:
     NUTServer* nut_server = nullptr;
     LogSettingsStore* log_store = nullptr;
     SyslogOutput* syslog_output = nullptr;
+    LogDispatcher* log_dispatcher = nullptr;
     UpdateService* update_service = nullptr;
     void handleGetUpdate();
     void handleUpdateCheck();

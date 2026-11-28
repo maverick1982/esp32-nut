@@ -12,6 +12,7 @@ public:
     const char* name() const override { return _name; }
     const char* tag() const override { return _tag; }
     bool enabled() const override { return is_enabled; }
+    bool wanted() const override { return wanted_override < 0 ? is_enabled : wanted_override != 0; }
     void poll(uint32_t) override { polls++; }
     bool ready() const override { return is_ready; }
     bool deliver(const LogRecord& r) override {
@@ -22,6 +23,8 @@ public:
     bool is_enabled = true;
     bool is_ready = true;
     bool accept = true;
+    // -1: wanted() follows enabled(); 0 or 1: a pending settings change decides
+    int wanted_override = -1;
     int polls = 0;
     std::vector<std::string> lines;
     void setEnabledAt(uint32_t t) { _enabled_at = t; }
@@ -236,6 +239,49 @@ void test_line_with_another_prefix_is_delivered(void) {
     TEST_ASSERT_EQUAL_STRING("[FAKE] x", a.lines[0].c_str());
 }
 
+// US-151: the queue and the log task exist only while an output wants them
+
+void test_no_outputs_are_not_wanted(void) {
+    LogFanout f;
+    TEST_ASSERT_FALSE(f.anyWanted());
+}
+
+void test_disabled_output_is_not_wanted(void) {
+    LogFanout f;
+    FakeOutput a("syslog");
+    a.is_enabled = false;
+    f.add(&a);
+    TEST_ASSERT_FALSE(f.anyWanted());
+}
+
+void test_enabled_output_is_wanted(void) {
+    LogFanout f;
+    FakeOutput a("syslog");
+    f.add(&a);
+    TEST_ASSERT_TRUE(f.anyWanted());
+}
+
+void test_pending_change_keeps_the_output_wanted(void) {
+    // Turned on from the Web UI, not applied by poll() yet
+    LogFanout f;
+    FakeOutput a("syslog");
+    a.is_enabled = false;
+    a.wanted_override = 1;
+    f.add(&a);
+    TEST_ASSERT_TRUE(f.anyWanted());
+}
+
+void test_one_wanted_output_is_enough(void) {
+    LogFanout f;
+    FakeOutput a("syslog", "[FAKE1]"), b("mqtt", "[FAKE2]");
+    a.is_enabled = false;
+    f.add(&a);
+    f.add(&b);
+    TEST_ASSERT_TRUE(f.anyWanted());
+    b.is_enabled = false;
+    TEST_ASSERT_FALSE(f.anyWanted());
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
     RUN_TEST(test_each_output_has_its_own_level);
@@ -253,5 +299,10 @@ int main(int argc, char **argv) {
     RUN_TEST(test_own_line_is_not_counted_while_the_output_is_not_ready);
     RUN_TEST(test_own_notice_is_still_delivered);
     RUN_TEST(test_line_with_another_prefix_is_delivered);
+    RUN_TEST(test_no_outputs_are_not_wanted);
+    RUN_TEST(test_disabled_output_is_not_wanted);
+    RUN_TEST(test_enabled_output_is_wanted);
+    RUN_TEST(test_pending_change_keeps_the_output_wanted);
+    RUN_TEST(test_one_wanted_output_is_enough);
     return UNITY_END();
 }

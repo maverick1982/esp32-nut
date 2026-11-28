@@ -1,0 +1,315 @@
+schema: archetipo/plan/v2
+spec_code: US-151
+body: |
+  ---
+  type: plan
+  title: "US-151: Coda e task del syslog solo con il syslog acceso — Piano di implementazione"
+  description: "Piano di implementazione per US-151"
+  tags: [plan, implementation, US-151]
+  ---
+  # US-151: Coda e task del syslog solo con il syslog acceso — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-11-28
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 3
+
+  **User Story**
+  Come sviluppatore del firmware, voglio che la coda dei log remoti (40 x 248 B) e il task `log_out` (4 KB) esistano solo quando il syslog è acceso, in modo che chi non usa il syslog (il default) recuperi circa 14 KB di heap.
+
+  **Criteri di Accettazione**
+  - [ ] Con il syslog spento in NVS, dopo l'avvio non esistono né la coda né il task `log_out`.
+  - [ ] Con il syslog acceso in NVS, i log di avvio arrivano come oggi, boot hold di ADR 0012 compreso: nessuna riga persa tra l'avvio e la rete pronta.
+  - [ ] Accendere il syslog dalla Web UI crea coda e task senza riavvio; spegnerlo li libera senza perdere né bloccare chi scrive un log in quel momento (`ups_poll`, `loopTask`).
+  - [ ] Il System Log della Web UI resta identico in tutti i casi.
+  - [ ] Regressione: test nativi di LogCore ed e2e del syslog verdi; prova con un server syslog reale, acceso all'avvio e acceso dopo.
+
+  ---
+
+  ## Soluzione tecnica
+
+  Oggi `setup()` chiama `log_dispatcher.init()` come prima cosa (coda da 40 `LogRecord`, circa 10 KB, più il forwarder di `AppLogger`) e `log_dispatcher.start()` dopo la configurazione delle uscite (task `log_out`, stack 4 KB): tutto vive per sempre, anche con il syslog spento. La coda e il task diventano risorse a vita variabile: nascono quando un'uscita è accesa e si liberano quando nessuna lo è più.
+
+  - **Chi decide lo spegnimento: il task stesso.** Le impostazioni nuove vengono applicate da `SyslogOutput::poll()` nel task `log_out` (ADR 0012), quindi solo il task sa quando l'uscita è davvero spenta, dopo aver mandato la notice di spegnimento al vecchio server (`apply()` → `sendNow(change.to_old)`). Il loopTask non può aspettare il task (DNS da secondi, Task WDT sul loopTask): per questo lo spegnimento è un'autodistruzione del task, non una richiesta con attesa.
+  - **`ILogOutput::wanted()` e `LogFanout::anyWanted()` (pura logica, `lib/LogCore`).** Nuovo metodo virtuale `virtual bool wanted() const { return enabled(); }` in `LogOutput.h`: "all'uscita serve il task", cioè accesa oppure con un cambio di impostazioni non ancora applicato. Chiamato solo dal task di log. `LogFanout::anyWanted()` restituisce true se almeno un'uscita registrata lo vuole; vale anche per la futura uscita MQTT senza altre modifiche. `SyslogOutput::wanted()` = `_active.enabled || _has_pending` (il secondo sotto `_mutex`).
+  - **Ciclo di vita in `LogDispatcher` (`src/core/log_dispatcher.*`).** Un mutex di ciclo di vita (`std::mutex _life`) protegge `_queue` e `_task` contro le corse tra il loopTask che accende e il task che si spegne.
+    - `open()` (sostituisce `init()`): sotto `_life`, se non c'è la coda la crea, azzera `_queue_drops` e `_reported_drops` e imposta `AppLogger::setForwarder(&forward, this)`. Idempotente.
+    - `start()`: sotto `_life`, `open()` interno se serve, poi crea `log_out` se non esiste (stessi parametri di oggi: 4096, priorità 1, `tskNO_AFFINITY`). Se la creazione del task fallisce: forwarder a `nullptr`, coda cancellata, poi la riga `ERROR [LOG] Log task creation failed: remote logging off` (già esistente) e `false`. Idempotente: con il task vivo restituisce true e basta, perché il task vedrà il cambio pendente al prossimo `poll()`.
+    - Nel `run()`, subito dopo `_fanout.poll(now)`: se `!_fanout.anyWanted()` chiama `stopIfIdle()`. Questo prende `_life`, ricontrolla `anyWanted()` (un `configure()` arrivato nel frattempo lo rende di nuovo true e il task continua), poi `AppLogger::setForwarder(nullptr)`, `vQueueDelete(_queue)`, `_queue = nullptr`, `_task = nullptr`, e restituisce true; `run()` esce e `taskEntry()` chiama `vTaskDelete(nullptr)` (lo stack lo libera l'idle task).
+    - **Perché non si perde né si blocca nessuno.** `AppLogger::write()` chiama il forwarder sotto `s_log_mutex`, e `setForwarder()` prende lo stesso mutex: quando `setForwarder(nullptr)` ritorna nessun task è dentro `submit()` e nessuno ci entrerà più, quindi cancellare la coda subito dopo è sicuro. Chi scrive un log (`ups_poll`, `loopTask`) aspetta al massimo la durata di un'assegnazione di due puntatori. Le righe ancora in coda allo spegnimento non hanno più destinatari (nessuna uscita accesa) e sono comunque nel System Log. `submit()` resta senza lock e senza allocazioni (ADR 0012).
+    - **Ordine dei lock**: sempre `_life` → `s_log_mutex` (`start()` e `stopIfIdle()` chiamano `setForwarder()`/`AppLogger::log()` dentro `_life`), mai il contrario: `submit()` non prende `_life`.
+  - **Avvio (`src/core/main.cpp`).** In cima a `setup()`, dopo `CrashDiag::begin()` e prima della prima riga di log, si leggono le impostazioni: `const SyslogSettings boot_syslog = log_settings_store.loadSyslog();` (NVS è già inizializzata da `initArduino()`; `loadSyslog()` non scrive log). Se `boot_syslog.enabled` → `log_dispatcher.open()`, così le righe di avvio restano in coda come oggi. Più avanti `syslog_output.configure(boot_syslog)` (una sola lettura di NVS), `log_dispatcher.addOutput(&syslog_output)` sempre, e `log_dispatcher.start()` solo se `boot_syslog.enabled`. Il boot hold non cambia: `enabledAt()` viene fissato da `apply()` al primo `poll()` del task, come oggi. Con il syslog spento non esistono né coda né task né forwarder.
+  - **Accensione dalla Web UI (`handleSetLogging`).** `setRemoteLog()` riceve anche il `LogDispatcher*` (forward declaration nell'header, include nel `.cpp`). Dopo `saveSyslog()` e `syslog_output->configure(next, who)`, se `next.enabled` il gestore chiama `log_dispatcher->start()`: l'ordine conta, perché il primo `poll()` del task nuovo deve trovare il cambio pendente, applicarlo (notice "enabled" in coda, tenuta dal hold di 60 s) e partire. Se `start()` fallisce (heap frammentata, nessun blocco da 10 KB) la risposta è `503 {"error":"Not enough memory to start remote logging"}`, che la Web UI mostra già come gli altri errori di salvataggio; le impostazioni restano salvate e il prossimo Save o il prossimo avvio riprovano. Con `next.enabled` false il gestore chiama solo `configure()`: lo spegnimento lo fa il task.
+  - **System Log invariato.** `AppLogger` non cambia (buffer, seriale, `getLogsJSON`); il ciclo di vita non scrive righe nuove, salvo la riga di errore già esistente quando il task non si può creare.
+  - **Casi limite.** Spento e riacceso prima che il task faccia `poll()`: il pendente diventa "acceso", `anyWanted()` resta true, nessuno spegnimento. Cambio di host con syslog acceso: solo `configure()`, `start()` è un no-op. Corsa "il task si spegne mentre il loopTask accende": se lo spegnimento prende `_life` per primo, `start()` trova `_task == nullptr` e crea coda e task nuovi; se lo prende `start()` per primo, il ricontrollo di `anyWanted()` vede il pendente e il task resta vivo.
+  - **ADR 0012.** Si aggiorna la decisione (coda creata in cima a `setup()` solo con un'uscita accesa in NVS; creata dalla Web UI all'accensione; il task si libera da solo quando nessuna uscita la vuole) e la conseguenza negativa "circa 14 KB anche con il remote logging spento", che diventa "solo con un'uscita accesa". Nessuna nuova ADR: il meccanismo resta quello di ADR 0012.
+
+  **Alternativa scartata.** Decidere nel `loop()` principale e chiedere al task di fermarsi con un flag: il loopTask dovrebbe aspettare che il task esca da `xQueueReceive` o da una risoluzione DNS (secondi), e ADR 0008/0012 vietano attese di rete sul loopTask. Lasciare la coda e liberare solo il task risparmierebbe 4 KB su 14.
+
+  ## Strategia di test
+
+  - **Nativi (`test/test_log_fanout`).** `anyWanted()` con nessuna uscita (false), con un'uscita spenta (false), accesa (true), spenta ma con `wanted()` true per un cambio pendente (true), e con più uscite di cui una sola voluta (true). Il `FakeOutput` ottiene un campo `is_wanted` opzionale (override di `wanted()` che ricade su `enabled()` se non impostato). Regressione: tutti i test nativi, in particolare `test_log_fanout` e `test_log_core`.
+  - **Build.** Tutti gli ambienti firmware di `platformio.ini` (esp32-s3-standard, arduino-nano-esp32, esp32-p4-eth, esp32-p4-eth-v1), da PowerShell.
+  - **e2e.** La Web UI non cambia: `e2e/remote-logging.spec.ts` e l'intera suite Playwright come regressione (le API sono mockate; l'errore di POST 503 è già coperto dal mock `postStatus`/`postError`). Nessun mockup e nessun video demo: la dimostrazione è una misura di heap sulla scheda, non un flusso filmabile.
+  - **Sul campo (Eaton 3S, scheda di test, solo dopo un sì esplicito dell'utente).** Server syslog reale (listener UDP sul PC). Misure di heap da `[DIAG] Heap` (libera, minima, blocco massimo) prima (build di main) e dopo, con syslog spento; accensione dalla Web UI senza riavvio (righe e notice arrivano, heap scende di circa 14 KB); spegnimento (notice al vecchio server, heap torna su); acceso in NVS con riavvio (tutte le righe di avvio arrivano, `not_ready 0`); raffica di acceso/spento con l'UPS in polling senza crash né Task WDT. Risultati in `docs/test-results/US-151/`.
+
+  ## Note
+
+  - Rischio principale: corsa tra spegnimento del task e accensione dalla Web UI; coperta dal mutex `_life` con ricontrollo e verificata con la raffica di acceso/spento sul campo.
+  - Frammentazione: accendere il syslog dopo giorni di uptime richiede un blocco contiguo da circa 10 KB; il fallimento è gestito (503 + riga ERROR), senza riavvii.
+  - Le note di rilascio e il manuale non fanno parte del piano.
+tasks:
+  - id: TASK-01
+    title: wanted() nelle uscite e LogFanout::anyWanted()
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** dare al task di log un modo puro e testabile per sapere se qualche uscita ha ancora bisogno di coda e task.
+
+      **Leggere:** `lib/LogCore/src/LogOutput.h`, `lib/LogCore/src/LogFanout.h`, ADR 0012 (punto Fanout).
+
+      **Modifiche:**
+      - In `ILogOutput` aggiungere `virtual bool wanted() const { return enabled(); }` con commento: true quando l'uscita è accesa o ha un cambio di impostazioni non ancora applicato; chiamato solo dal task di log; con false per tutte le uscite il task libera coda e se stesso (US-151).
+      - In `LogFanout` aggiungere `bool anyWanted() const` che scorre `_outputs[0.._count)` e restituisce true al primo `wanted()`; false senza uscite.
+      - Aggiornare il commento di classe di `LogFanout` con una riga sul ciclo di vita.
+
+      **Passi:** 1) modificare `LogOutput.h`; 2) modificare `LogFanout.h`; 3) compilare i test nativi esistenti.
+
+      **Verifica:** `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native -f test_log_fanout -f test_log_core` verde senza modificare i test.
+
+      **Fatto:** nessuna dipendenza da piattaforma in `lib/LogCore`, nessun cambiamento di comportamento per le uscite esistenti.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - lib/LogCore/src/LogOutput.h — metodo virtuale `wanted()` con default `enabled()`
+      - lib/LogCore/src/LogFanout.h — `anyWanted()` e commento di classe
+
+      ## Criteri di Completamento
+      - [ ] `ILogOutput::wanted()` esiste con default `enabled()`
+      - [ ] `LogFanout::anyWanted()` esiste ed è senza chiamate di piattaforma
+      - [ ] `test_log_fanout` e `test_log_core` compilano e passano invariati
+    ref: TASK-01
+  - id: TASK-02
+    title: Test nativi di anyWanted()
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire con test nativi la decisione che spegne coda e task.
+
+      **Leggere:** `test/test_log_fanout/test_main.cpp` (FakeOutput, registrazione dei test in fondo al file).
+
+      **Modifiche:**
+      - In `FakeOutput` aggiungere `int wanted_override = -1;` e `bool wanted() const override { return wanted_override < 0 ? is_enabled : wanted_override != 0; }`.
+      - Nuovi test: `test_no_outputs_are_not_wanted` (fanout vuoto → false); `test_disabled_output_is_not_wanted` (is_enabled false → false); `test_enabled_output_is_wanted` (true); `test_pending_change_keeps_the_output_wanted` (is_enabled false, wanted_override 1 → true); `test_one_wanted_output_is_enough` (due uscite, una sola voluta → true; poi spenta anche quella → false).
+      - Registrarli con `RUN_TEST` nel `main`.
+
+      **Passi:** 1) estendere il fake; 2) scrivere i test; 3) eseguire.
+
+      **Verifica:** `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native -f test_log_fanout` verde.
+
+      **Fatto:** i 5 test passano e i test esistenti sono invariati.
+
+      **Blocchi:** TASK-01.
+
+      ## File Coinvolti
+      - test/test_log_fanout/test_main.cpp — fake con `wanted()` e 5 test nuovi
+
+      ## Criteri di Completamento
+      - [ ] I 5 nuovi test esistono e passano
+      - [ ] Nessun test esistente modificato nel comportamento
+    ref: TASK-02
+  - id: TASK-03
+    title: Ciclo di vita di coda e task in LogDispatcher, wanted() del syslog
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coda e task `log_out` creati su richiesta e liberati dal task stesso quando nessuna uscita li vuole, senza corse con chi scrive log o con chi accende.
+
+      **Leggere:** `src/core/log_dispatcher.h`, `src/core/log_dispatcher.cpp`, `src/core/app_logger.cpp` (`setForwarder`, `write` sotto `s_log_mutex`), `src/network/syslog_output.h/.cpp` (`configure`, `poll`, `apply`, `_has_pending`), sezione Soluzione tecnica del piano.
+
+      **Modifiche:**
+      - `LogDispatcher`: rinominare `init()` in `open()`; aggiungere `#include <mutex>` e `std::mutex _life`. `open()` pubblico prende `_life` e chiama un `openLocked()` privato: se `_queue` è null crea la coda (`xQueueCreate(QUEUE_LENGTH, sizeof(LogRecord))`), azzera `_queue_drops` e `_reported_drops`, imposta `AppLogger::setForwarder(&LogDispatcher::forward, this)`; restituisce `_queue != nullptr`.
+      - `start()`: sotto `_life`; `openLocked()` (false → return false); se `_task` esiste return true; crea il task come oggi. Se fallisce: `AppLogger::setForwarder(nullptr, nullptr)`, `vQueueDelete(_queue)`, `_queue = nullptr`, `_task = nullptr`, poi la riga ERROR esistente, return false.
+      - Nuovo privato `bool stopIfIdle()`: sotto `_life`, se `_fanout.anyWanted()` return false; altrimenti `setForwarder(nullptr, nullptr)`, `vQueueDelete(_queue)`, `_queue = nullptr`, `_task = nullptr`, return true.
+      - `run()`: dopo `_fanout.poll(now)`, `if (!_fanout.anyWanted() && stopIfIdle()) return;`. `taskEntry()`: dopo `run()` chiama `vTaskDelete(nullptr)`.
+      - Commenti: aggiornare il commento di classe (coda e task esistono solo con un'uscita voluta, US-151), l'ordine dei lock `_life` → mutex di AppLogger e il motivo per cui la cancellazione della coda dopo `setForwarder(nullptr)` è sicura. `submit()` resta identico (nessun lock, nessuna allocazione).
+      - `SyslogOutput`: `bool wanted() const override` che restituisce `_active.enabled` oppure `_has_pending` letto sotto `_mutex`; commento: chiamato solo dal task di log.
+
+      **Passi:** 1) header del dispatcher; 2) cpp del dispatcher; 3) `wanted()` in syslog_output; 4) build esp32-s3-standard.
+
+      **Verifica:** `~/.platformio/penv/Scripts/pio.exe run -e esp32-s3-standard` da PowerShell (fallirà finché TASK-04 non aggiorna la chiamata a `init()` in main.cpp: fare TASK-04 subito dopo o rinominare nella stessa sessione).
+
+      **Fatto:** nessun percorso prende `_life` dentro `s_log_mutex`; `submit()` invariato; in caso di errore di creazione nessuna coda resta allocata.
+
+      **Blocchi:** TASK-01.
+
+      ## File Coinvolti
+      - src/core/log_dispatcher.h — `open()`, `_life`, `stopIfIdle()`, commenti
+      - src/core/log_dispatcher.cpp — creazione su richiesta, autodistruzione del task, pulizia sul fallimento
+      - src/network/syslog_output.h — dichiarazione `wanted()`
+      - src/network/syslog_output.cpp — implementazione `wanted()`
+
+      ## Criteri di Completamento
+      - [ ] `open()` e `start()` sono idempotenti e protetti da `_life`
+      - [ ] Il task si cancella da solo quando `anyWanted()` è false, dopo aver tolto il forwarder e cancellato la coda
+      - [ ] Un fallimento di `xTaskCreatePinnedToCore` non lascia coda né forwarder
+      - [ ] `SyslogOutput::wanted()` considera il cambio pendente
+      - [ ] `submit()` senza lock né allocazioni
+    ref: TASK-03
+  - id: TASK-04
+    title: Avvio condizionato in setup() e accensione dalla Web UI
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** con il syslog spento in NVS niente coda né task all'avvio; con il syslog acceso tutto come oggi; accensione dalla Web UI senza riavvio.
+
+      **Leggere:** `src/core/main.cpp` (righe ~148-155 e ~280-295), `include/network/web_config_server.h` (`setRemoteLog`, membri `log_store`, `syslog_output`), `src/network/web_config_server.cpp` (`setRemoteLog`, `handleSetLogging`).
+
+      **Modifiche:**
+      - `main.cpp`: in `setup()`, subito dopo `CrashDiag::begin()`, `const SyslogSettings boot_syslog = log_settings_store.loadSyslog();` e `if (boot_syslog.enabled) log_dispatcher.open();` al posto di `if (log_dispatcher.init()) AppLogger::setForwarder(...)` (il forwarder ora lo imposta `open()`). Aggiornare il commento (US-151: solo con il syslog acceso). Più avanti: `syslog_output.configure(boot_syslog);`, `log_dispatcher.addOutput(&syslog_output);` sempre, `if (boot_syslog.enabled) log_dispatcher.start();`, `web_server.setRemoteLog(&log_settings_store, &syslog_output, &log_dispatcher);`.
+      - `web_config_server.h`: forward declaration `class LogDispatcher;`, firma `void setRemoteLog(LogSettingsStore* store, SyslogOutput* syslog, LogDispatcher* dispatcher);`, membro `LogDispatcher* log_dispatcher = nullptr;`.
+      - `web_config_server.cpp`: `#include "core/log_dispatcher.h"`; `setRemoteLog` salva il puntatore; in `handleSetLogging`, dopo `configure(...)`: `if (next.enabled && log_dispatcher && !log_dispatcher->start()) { server.send(503, "application/json", "{\"error\":\"Not enough memory to start remote logging\"}"); return; }`. Commento: l'ordine configure → start fa trovare il cambio pendente al primo poll del task; lo spegnimento lo fa il task da solo.
+
+      **Passi:** 1) main.cpp; 2) header e cpp del web server; 3) build esp32-s3-standard; 4) grep di `init()` residui su `log_dispatcher`.
+
+      **Verifica:** `~/.platformio/penv/Scripts/pio.exe run -e esp32-s3-standard` da PowerShell senza errori né warning nuovi.
+
+      **Fatto:** con `boot_syslog.enabled` false nessuna chiamata a `open()`/`start()` all'avvio; NVS letta una sola volta per il syslog all'avvio.
+
+      **Blocchi:** TASK-03.
+
+      ## File Coinvolti
+      - src/core/main.cpp — lettura anticipata delle impostazioni, `open()`/`start()` condizionati, `setRemoteLog` con il dispatcher
+      - include/network/web_config_server.h — forward declaration, firma e membro
+      - src/network/web_config_server.cpp — `start()` all'accensione, 503 sul fallimento
+
+      ## Criteri di Completamento
+      - [ ] Con il syslog spento in NVS l'avvio non crea coda, forwarder né task
+      - [ ] Con il syslog acceso la coda nasce prima della prima riga di log e il task dopo `configure()`
+      - [ ] Salvare il syslog acceso dalla Web UI chiama `start()` dopo `configure()`; un fallimento risponde 503
+      - [ ] Build esp32-s3-standard ok
+    ref: TASK-04
+  - id: TASK-05
+    title: Build di tutte le schede, test nativi completi ed e2e
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** regressione completa prima della prova sul campo.
+
+      **Leggere:** `platformio.ini` (ambienti), `e2e/remote-logging.spec.ts`.
+
+      **Passi:**
+      1. Da PowerShell: `~/.platformio/penv/Scripts/pio.exe run -e esp32-s3-standard -e arduino-nano-esp32 -e esp32-p4-eth -e esp32-p4-eth-v1`.
+      2. Test nativi completi: `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native` (anche `native-arduino-nano-esp32` se è nella routine abituale).
+      3. e2e: `npx playwright test` (suite intera, almeno `e2e/remote-logging.spec.ts`).
+      4. Annotare dimensioni RAM/flash della build esp32-s3-standard (la RAM statica non deve cambiare in modo apprezzabile: la coda era già dinamica).
+
+      **Verifica:** tutti i comandi verdi; in caso di fallimento correggere e ripetere.
+
+      **Fatto:** quattro build ok, test nativi e Playwright verdi, numeri annotati per `docs/test-results/US-151/build.md`.
+
+      **Blocchi:** TASK-02, TASK-04.
+
+      ## File Coinvolti
+      - docs/test-results/US-151/build.md — esito build, numero test, dimensioni
+
+      ## Criteri di Completamento
+      - [ ] Build ok sui 4 ambienti firmware
+      - [ ] Test nativi tutti verdi
+      - [ ] Playwright verde, `remote-logging.spec.ts` compreso
+      - [ ] `docs/test-results/US-151/build.md` scritto
+    ref: TASK-05
+  - id: TASK-06
+    title: Aggiornare ADR 0012 sul ciclo di vita di coda e task
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** l'ADR descrive il comportamento reale dopo US-151.
+
+      **Leggere:** `docs/adr/0012-remote-log-outputs.md`, `docs/adr/README.md` (riga 0012).
+
+      **Modifiche:**
+      - Punto **Queue**: la coda viene creata in cima a `setup()` solo se un'uscita è accesa in NVS (le righe di avvio restano tenute come prima), oppure all'accensione dalla Web UI.
+      - Punto **Task**: creato all'avvio con un'uscita accesa o all'accensione dalla Web UI; quando nessuna uscita lo vuole (`ILogOutput::wanted()`, `LogFanout::anyWanted()`) toglie il forwarder, cancella la coda e si cancella da solo; il loopTask non lo aspetta mai. Ordine dei lock `_life` → mutex di AppLogger.
+      - **Negative**: "circa 14 KB anche con il remote logging spento" diventa "circa 14 KB solo con un'uscita accesa; accendere dopo giorni di uptime richiede un blocco contiguo di circa 10 KB (fallimento: 503 e riga ERROR)".
+      - **Impact on Agent Implementation**: aggiungere che una nuova uscita implementa `wanted()` se ha impostazioni pendenti, e che le uscite si registrano sempre con `addOutput()` all'avvio, anche spente.
+      - Related: aggiungere US-151. Aggiornare la riga 0012 di `docs/adr/README.md` se cita la coda permanente.
+
+      **Verifica:** rilettura; nessun riferimento rimasto a coda o task permanenti.
+
+      **Fatto:** ADR coerente con il codice.
+
+      **Blocchi:** TASK-04.
+
+      ## File Coinvolti
+      - docs/adr/0012-remote-log-outputs.md — Queue, Task, Negative, Impact, Related
+      - docs/adr/README.md — riga 0012 se serve
+
+      ## Criteri di Completamento
+      - [ ] ADR 0012 descrive coda e task a vita variabile
+      - [ ] La conseguenza negativa sui 14 KB è aggiornata
+      - [ ] US-151 citata tra i riferimenti
+    ref: TASK-06
+  - id: TASK-07
+    title: Prova sul campo con server syslog reale e misure di heap
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** dimostrare sulla scheda di test con l'Eaton 3S il risparmio di heap e il funzionamento del syslog acceso all'avvio e acceso dopo.
+
+      **Blocchi:** TASK-05. **Serve un sì esplicito dell'utente prima di flashare e di toccare l'UPS reale.** Le credenziali della Web UI stanno nel file JSON della scheda di test: mai stamparle.
+
+      **Leggere:** `src/core/main.cpp` (riga `[DIAG] Heap`), `docs/test-results/US-116/field.md` (procedura e listener syslog usati per US-116).
+
+      **Passi:**
+      1. Listener syslog UDP sul PC (script nella scratchpad, porta 514 o altra) che salva le righe con l'ora di arrivo.
+      2. Baseline: build di main (ca4fd40 o successiva) con syslog spento; dopo 10 minuti annotare heap libera, minima e blocco massimo dalle righe `[DIAG] Heap`.
+      3. Flash della build di US-151 (senza erase, NVS conservata), syslog spento: stessa misura. Atteso: heap libera più alta di almeno 13 KB.
+      4. Accendere il syslog dalla Web UI senza riavvio: arrivano la notice "enabled" e le righe successive; la heap scende di circa 14 KB.
+      5. Spegnerlo dalla Web UI: il vecchio server riceve la notice di spegnimento; entro pochi secondi la heap torna al valore del passo 3.
+      6. Raffica: acceso/spento 5-10 volte di seguito con l'UPS in polling; nessun riavvio, nessun Task WDT, nessuna riga persa nel System Log.
+      7. Syslog acceso in NVS e riavvio: tutte le righe di avvio del System Log (da `--- ESP32 NUT Server Initialized ---`) arrivano al server, stato Active, `not_ready 0`.
+      8. Confrontare il System Log della Web UI nei vari casi con quello di prima: stesse righe, nessuna riga nuova del ciclo di vita.
+      9. Lasciare la scheda sulla build di US-151 e segnalarlo all'utente.
+
+      **Verifica:** ogni criterio di accettazione ha un passo con esito annotato.
+
+      **Fatto:** `docs/test-results/US-151/field.md` con tabella delle misure (prima/dopo, spento/acceso) ed esito dei passi; la riga di misura va riportata anche nella spec se l'utente lo chiede.
+
+      ## File Coinvolti
+      - docs/test-results/US-151/field.md — misure di heap ed esito della prova
+
+      ## Criteri di Completamento
+      - [ ] Heap libera a riposo con syslog spento più alta di almeno 13 KB rispetto a main
+      - [ ] Accensione dalla Web UI senza riavvio: righe al server syslog
+      - [ ] Spegnimento: notice al vecchio server e memoria liberata
+      - [ ] Syslog acceso all'avvio: nessuna riga di avvio persa
+      - [ ] Raffica acceso/spento senza riavvii né Task WDT
+      - [ ] Risultati scritti in `docs/test-results/US-151/field.md`
+    ref: TASK-07
