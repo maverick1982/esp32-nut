@@ -355,6 +355,9 @@ void loop() {
     web_server.loop();
     network_mgr.loop();
     ntp_clock.poll(now);
+    // Online update: its task exists only for a check or an install (US-150). Before the
+    // early return for an invalid config, as the permanent task it replaces
+    update_service.loop(now);
 
     // Before the early return for an invalid config (the timer is disabled there anyway)
     if (ap_timeout.isEnabled()) {

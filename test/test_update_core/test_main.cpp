@@ -4,6 +4,7 @@
 #include <ArduinoJson.h>
 #include "FirmwareVersion.h"
 #include "ReleaseInfo.h"
+#include "UpdateJob.h"
 #include "UpdateSchedule.h"
 #include "UpdateStatus.h"
 
@@ -198,6 +199,51 @@ void test_schedule_manual_cooldown(void) {
     TEST_ASSERT_TRUE(s.manualAllowed(1000 + UpdateSchedule::MANUAL_COOLDOWN_MS));
 }
 
+void test_schedule_postpone(void) {
+    UpdateSchedule s;
+    // Postponed before the first due(): no FIRST_CHECK_MS, retried after RETRY_MS
+    uint32_t t = 7000;
+    s.postpone(t);
+    TEST_ASSERT_FALSE(s.due(t + UpdateSchedule::RETRY_MS - 1, true));
+    TEST_ASSERT_TRUE(s.due(t + UpdateSchedule::RETRY_MS, true));
+
+    // The manual cooldown is not touched
+    UpdateSchedule m;
+    m.manualStarted(1000);
+    m.postpone(1000);
+    TEST_ASSERT_FALSE(m.manualAllowed(1000 + UpdateSchedule::MANUAL_COOLDOWN_MS - 1));
+    TEST_ASSERT_TRUE(m.manualAllowed(1000 + UpdateSchedule::MANUAL_COOLDOWN_MS));
+
+    // A check after the postponement schedules the daily one again
+    uint32_t t2 = t + UpdateSchedule::RETRY_MS;
+    s.checked(t2, true);
+    TEST_ASSERT_FALSE(s.due(t2 + UpdateSchedule::INTERVAL_MS - 1, true));
+    TEST_ASSERT_TRUE(s.due(t2 + UpdateSchedule::INTERVAL_MS, true));
+}
+
+// --- Update task job and memory guard (US-150) ---
+
+void test_job_priority(void) {
+    TEST_ASSERT_EQUAL((int)UpdateJob::Install, (int)nextUpdateJob(false, false, true, true, true));
+    TEST_ASSERT_EQUAL((int)UpdateJob::ManualCheck, (int)nextUpdateJob(false, false, false, true, true));
+    TEST_ASSERT_EQUAL((int)UpdateJob::AutoCheck, (int)nextUpdateJob(false, false, false, false, true));
+    TEST_ASSERT_EQUAL((int)UpdateJob::None, (int)nextUpdateJob(false, false, false, false, false));
+}
+
+void test_job_none_while_running_or_restarting(void) {
+    TEST_ASSERT_EQUAL((int)UpdateJob::None, (int)nextUpdateJob(true, false, true, true, true));
+    TEST_ASSERT_EQUAL((int)UpdateJob::None, (int)nextUpdateJob(false, true, true, true, true));
+    TEST_ASSERT_EQUAL((int)UpdateJob::None, (int)nextUpdateJob(true, true, false, false, true));
+}
+
+void test_memory_guard_edges(void) {
+    TEST_ASSERT_TRUE(updateMemoryOk(95 * 1024, 36 * 1024));
+    TEST_ASSERT_FALSE(updateMemoryOk(95 * 1024 - 1, 36 * 1024));
+    TEST_ASSERT_FALSE(updateMemoryOk(95 * 1024, 36 * 1024 - 1));
+    TEST_ASSERT_FALSE(updateMemoryOk(200 * 1024, 20 * 1024));  // enough in total, no block
+    TEST_ASSERT_FALSE(updateMemoryOk(50 * 1024, 50 * 1024));   // the block is the whole heap
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_version_parse);
@@ -212,5 +258,9 @@ int main(int argc, char** argv) {
     RUN_TEST(test_schedule_daily_and_retry);
     RUN_TEST(test_schedule_auto_off_and_wrap);
     RUN_TEST(test_schedule_manual_cooldown);
+    RUN_TEST(test_schedule_postpone);
+    RUN_TEST(test_job_priority);
+    RUN_TEST(test_job_none_while_running_or_restarting);
+    RUN_TEST(test_memory_guard_edges);
     return UNITY_END();
 }

@@ -31,6 +31,13 @@ public:
         _next = now + (ok ? INTERVAL_MS : RETRY_MS);
     }
 
+    // An automatic check that did not start (memory, task): retried like a failed one,
+    // without counting as a check
+    void postpone(uint32_t now) {
+        _scheduled = true;
+        _next = now + RETRY_MS;
+    }
+
     bool manualAllowed(uint32_t now) const {
         return !_manual_used || now - _last_manual >= MANUAL_COOLDOWN_MS;
     }

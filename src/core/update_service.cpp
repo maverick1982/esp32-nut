@@ -7,6 +7,8 @@
 #include <Update.h>
 #include <esp_heap_caps.h>
 #include <mbedtls/sha256.h>
+#include <memory>
+#include <new>
 
 #ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION "dev"
@@ -25,8 +27,6 @@ static const char* kReleaseSuffix = nullptr;
 
 static const char* kNamespace = "update";
 static const char* kKeyAuto = "auto";
-static const size_t MIN_FREE_HEAP = 95 * 1024;
-static const size_t MIN_FREE_BLOCK = 36 * 1024;
 
 static String userAgent() {
     return String("esp32-nut/") + FIRMWARE_VERSION;
@@ -54,7 +54,37 @@ void UpdateService::begin(const AppNetworkManager* network) {
         _status.auto_check = auto_check;
         _schedule.setAuto(auto_check);
     }
-    xTaskCreatePinnedToCore(taskEntry, "fw_update", 12288, this, 1, &_task, tskNO_AFFINITY);
+    // No task here: loop() creates one for each check or install (US-150)
+}
+
+void UpdateService::loop(uint32_t now) {
+    // Once a second, as the permanent task did before
+    if (now - _last_loop < 1000) return;
+    _last_loop = now;
+    bool net = networkUp();
+    UpdateJob job;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_task != nullptr || _status.phase == UpdatePhase::Restarting) return;
+        // due() only without a running job, as before: it also schedules the first check
+        bool auto_due = _schedule.due(now, net);
+        job = nextUpdateJob(false, false, _want_install, _want_check, auto_due);
+        if (job == UpdateJob::None) return;
+        _job = job;
+        if (xTaskCreatePinnedToCore(taskEntry, "fw_update", 12288, this, 1, &_task, tskNO_AFFINITY) == pdPASS) {
+            return;
+        }
+        _task = nullptr;
+        _job = UpdateJob::None;
+    }
+    static const char* kNoTask = "Could not start the update task";
+    if (job == UpdateJob::Install) {
+        failInstall(kNoTask);
+    } else if (job == UpdateJob::ManualCheck) {
+        finishCheck(true, false, ReleaseInfo(), kNoTask);
+    } else {
+        postponeAutoCheck("could not start the update task");
+    }
 }
 
 UpdateStatus UpdateService::status() const {
@@ -123,28 +153,35 @@ void UpdateService::setPhase(UpdatePhase phase, const String& error, uint8_t pro
     _status.progress = progress;
 }
 
+// One job, then the task deletes itself: nothing of it stays while idle (US-150)
 void UpdateService::taskEntry(void* arg) {
-    static_cast<UpdateService*>(arg)->run();
+    UpdateService* self = static_cast<UpdateService*>(arg);
+    UpdateJob job;
+    {
+        std::lock_guard<std::mutex> lock(self->_mutex);
+        job = self->_job;
+    }
+    if (job == UpdateJob::Install) {
+        self->install();
+    } else if (job == UpdateJob::ManualCheck || job == UpdateJob::AutoCheck) {
+        self->check(job == UpdateJob::ManualCheck);
+    }
+    {
+        std::lock_guard<std::mutex> lock(self->_mutex);
+        self->_task = nullptr;
+        self->_job = UpdateJob::None;
+    }
+    vTaskDelete(nullptr);
 }
 
-void UpdateService::run() {
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        bool manual = false, install_now = false, auto_due = false;
-        bool net = networkUp();
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-            if (_status.phase == UpdatePhase::Restarting) continue;
-            manual = _want_check;
-            install_now = _want_install;
-            auto_due = _schedule.due(millis(), net);
-        }
-        if (install_now) {
-            install();
-        } else if (manual || auto_due) {
-            check(manual);
-        }
+void UpdateService::postponeAutoCheck(const char* reason) {
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _status.phase = UpdatePhase::Idle;
+        _status.progress = 0;
+        _schedule.postpone(millis());
     }
+    AppLogger::log("WARN", "[UPDATE] Automatic update check postponed: %s", reason);
 }
 
 void UpdateService::check(bool manual) {
@@ -153,8 +190,20 @@ void UpdateService::check(bool manual) {
     ReleaseInfo info;
     bool ok = false;
 
+    size_t free_heap = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    size_t block = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
     if (!networkUp()) {
         error = "No network connection";
+    } else if (!updateMemoryOk(free_heap, block)) {
+        // Before the TLS session: it takes about 60 KB at its peak
+        if (!manual) {
+            char reason[96];
+            snprintf(reason, sizeof(reason), "not enough free memory (free %u, largest block %u)",
+                     (unsigned)free_heap, (unsigned)block);
+            postponeAutoCheck(reason);
+            return;
+        }
+        error = "Not enough free memory";
     } else {
         String url = String("https://api.github.com/repos/") + NUT_UPDATE_REPO + "/releases/latest";
         HttpsStream http;
@@ -179,7 +228,10 @@ void UpdateService::check(bool manual) {
             error = String("GitHub answered HTTP ") + code;
         }
     }
+    finishCheck(manual, ok, info, error);
+}
 
+void UpdateService::finishCheck(bool manual, bool ok, const ReleaseInfo& info, const String& error) {
     uint32_t now = millis();
     bool log_available = false, log_failure = false, log_recovered = false;
     {
@@ -264,10 +316,14 @@ void UpdateService::install() {
 
     if (Update.isRunning()) return failInstall("Another firmware upload is in progress");
     if (!networkUp()) return failInstall("No network connection");
-    if (heap_caps_get_free_size(MALLOC_CAP_8BIT) < MIN_FREE_HEAP ||
-        heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < MIN_FREE_BLOCK) {
+    if (!updateMemoryOk(heap_caps_get_free_size(MALLOC_CAP_8BIT), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT))) {
         return failInstall("Not enough free memory");
     }
+    // On the heap only while installing (it was a static buffer in .bss, US-150); not on
+    // the 12 KB task stack, which TLS already uses
+    static const size_t kChunk = 4096;
+    std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[kChunk]);
+    if (!buf) return failInstall("Not enough free memory");
 
     HttpsStream http;
     int code = http.open(asset.url.c_str(), "application/octet-stream", userAgent().c_str());
@@ -280,13 +336,12 @@ void UpdateService::install() {
     mbedtls_sha256_init(&sha);
     mbedtls_sha256_starts(&sha, 0);
 
-    static uint8_t buf[4096];
     uint32_t total = 0;
     bool started = false;
     uint8_t last_pct = 255;
     String error;
     for (;;) {
-        int n = http.readChunk(buf, sizeof(buf));
+        int n = http.readChunk(buf.get(), kChunk);
         if (n < 0) {
             error = http.error();
             break;
@@ -297,7 +352,7 @@ void UpdateService::install() {
             error = "Download larger than the release";
             break;
         }
-        mbedtls_sha256_update(&sha, buf, (size_t)n);
+        mbedtls_sha256_update(&sha, buf.get(), (size_t)n);
         if (!started) {
             if (buf[0] != 0xE9) {
                 error = "Not a firmware image";
@@ -309,7 +364,7 @@ void UpdateService::install() {
             }
             started = true;
         }
-        if (Update.write(buf, (size_t)n) != (size_t)n) {
+        if (Update.write(buf.get(), (size_t)n) != (size_t)n) {
             error = String("Flash write failed: ") + Update.errorString();
             break;
         }
