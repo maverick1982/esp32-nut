@@ -34,8 +34,10 @@ bool LogDispatcher::start() {
         AppLogger::log("ERROR", "[LOG] Log queue creation failed: remote logging off");
         return false;
     }
-    // Below the HID task (5) and the USB library task (2): logging never delays the UPS
-    BaseType_t ok = xTaskCreatePinnedToCore(taskEntry, "log_out", 4096, this, 1, &_task, tskNO_AFFINITY);
+    // Below the HID task (5) and the USB library task (2): logging never delays the UPS.
+    // 6 KB of stack: 4 KB left 484 bytes free in US-152, with an IP literal and a healthy
+    // network, before the DNS lookup and the error lines this task logs itself (US-154)
+    BaseType_t ok = xTaskCreatePinnedToCore(taskEntry, "log_out", 6144, this, 1, &_task, tskNO_AFFINITY);
     if (ok != pdPASS) {
         closeLocked();
         AppLogger::log("ERROR", "[LOG] Log task creation failed: remote logging off");

@@ -1,0 +1,61 @@
+schema: archetipo/spec/v2
+code: US-154
+title: Stack del task log_out a 6 KB, misurato anche sui cammini di errore del syslog
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 1
+status: DONE
+body: |
+  #### US-154: Stack del task log_out a 6 KB, misurato anche sui cammini di errore del syslog
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 1 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come sviluppatore del firmware,
+  voglio portare lo stack del task `log_out` da 4096 a 6144 B e misurarlo anche con un nome host, con un server irraggiungibile e con un DNS che fallisce,
+  in modo che chi usa il syslog non rischi un riavvio per stack overflow su un cammino che la prova di US-152 non ha percorso.
+
+  **Dimostrazione**
+  Sull'Eaton, con il syslog acceso, `diagnostics.task_stack_free.log_out` di `/api/system-status` e la riga `[DIAG] Stack free` restano ad almeno 1024 B liberi in ognuno dei casi provati (nome host risolto, server irraggiungibile, nome che non si risolve; avvio con il syslog acceso e accensione dalla Web UI).
+
+  **Criteri di Accettazione**
+  - [ ] Lo stack di `log_out` è 6144 B (`src/core/log_dispatcher.cpp:38`).
+  - [ ] Prova sull'Eaton con il syslog acceso all'avvio e acceso dalla Web UI senza riavvio, per ciascun caso: host indicato con un nome DNS che si risolve; host IP che non risponde; nome che non si risolve (riga `[SYSLOG] Cannot resolve` nel System Log). In tutti i casi `log_out` ha almeno 1024 B liberi; i valori di ogni caso sono riportati nella spec.
+  - [ ] Nessun reset per stack overflow durante la prova (`reset_reason` e `last_crash` di `/api/system-status`).
+  - [ ] Regressione: test nativi ed e2e verdi.
+
+  **Assunzioni**
+  - **Origine:** prova di US-152 (`docs/test-results/US-152/field.md`): 484 B liberi su 4096 all'avvio con il syslog acceso, 572 B con il syslog acceso dalla Web UI. La prova usava un server indicato con il suo IP e una rete sana.
+  - **Dove va lo stack:** due `LogRecord` da 248 B in `LogDispatcher::run()`, il `LogRecord` del riepilogo in `LogFanout::deliver()`, `buf[480]` in `SyslogOutput::deliver()`/`sendNow()`, `host[64]` + `tag[49]` e `snprintf` in `formatSyslogSeverity()`, l'invio UDP di lwIP. Non misurati: `Network.hostByName()` in `resolve()` con un nome vero e, in errore, `AppLogger::log()` chiamato dal task (`buffer[256]` + `board_time[40]`).
+  - **Effetto di uno sforamento:** panic immediato per il watchpoint di fine stack (`CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y`) e riavvio; riguarda solo chi ha il syslog acceso.
+  - **Costo:** +2 KB di heap solo con il syslog acceso: da US-151 il task esiste solo allora.
+  - **Se 6144 B non bastano** per arrivare a 1024 B liberi in un caso, ci si ferma e si riportano i numeri: niente aumenti oltre senza decisione.
+  - **Fuori ambito:** ridurre i buffer sullo stack (riuso del `LogRecord` in `run()`, `buf` come membro di `SyslogOutput`): da tenere per quando il log MQTT (#69) aggiungerà una seconda uscita nello stesso task.
+
+  **Misura sull'Eaton 3S (2026-11-28, `log_out` a 6 144 B)**
+  Stack minimo libero di `log_out` in byte, da `/api/system-status` ogni 0,5 s per 200 s per caso e dalle righe `[DIAG] Stack free (60 s)`, che coincidono. Dettagli in `docs/test-results/US-154/field.md`.
+
+  | Caso | Acceso dalla Web UI | Acceso all'avvio |
+  |---|---|---|
+  | Nome che si risolve (`gastone.fritz.box`) | 2 632 | 2 624 |
+  | IP che non risponde (`192.168.1.250`) | 2 528 | **2 452** |
+  | Nome che non si risolve (`syslog-test.invalid`) | 3 240 | 3 208 |
+
+  - Minimo 2 452 B liberi (3 692 usati), con l'IP che non risponde all'avvio, dopo la riga `[SYSLOG] Send to 192.168.1.250:514 failed`: con 4 096 B sarebbero rimasti circa 400 B.
+  - `[SYSLOG] Cannot resolve syslog-test.invalid` vista nel System Log; con l'IP che non risponde dalla Web UI lwIP non segnala errori di invio (ARP in attesa).
+  - Nessun reset anomalo: `SOFTWARE` solo sui quattro riavvii chiesti, nessun `last_crash`.
+  - **Fuori ambito, da guardare a parte:** in un avvio la heap minima è scesa a 2 476 B durante il controllo aggiornamenti in TLS (negli altri due 42–46 KB), senza errori né riavvii.
+history:
+  - status: TODO
+    at: "2026-11-28T18:53:21Z"
+  - status: PLANNED
+    at: "2026-11-28T18:57:33Z"
+  - status: IN PROGRESS
+    at: "2026-11-28T18:58:35Z"
+  - status: REVIEW
+    at: "2026-11-28T19:31:13Z"
+  - status: DONE
+    at: "2026-11-28T21:32:42Z"
