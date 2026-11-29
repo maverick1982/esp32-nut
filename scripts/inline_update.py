@@ -37,7 +37,7 @@ def inline_update():
     html = html.replace('<link rel="stylesheet" href="shared.css?v=1.1.1">', f'<style>{css_content}</style>')
     html = html.replace('<link rel="stylesheet" href="mobile.css?v=1.1.1">', '')
     html = html.replace('<script src="fflate.min.js?v=1.1.1"></script>', f'<script>{fflate_content}</script>')
-    html = html.replace('<script src="release_check.js?v=1.1.1"></script>', f'<script>{release_check}</script>')
+    html = html.replace('<script src="release_check.js?v=1.2.0"></script>', f'<script>{release_check}</script>')
     
     out_file = os.path.join(data_dir, "update_inlined.html")
     with open(out_file, "w", encoding="utf-8") as f:

@@ -1,4 +1,4 @@
-import { test, expect, Page } from '@playwright/test';
+import { test, expect, Page, Route } from '@playwright/test';
 import { serveIndex, serveUpdatePage } from './support/webui';
 
 // US-155: firmware update check done by the browser. The board only answers GET
@@ -9,6 +9,8 @@ const GITHUB_LATEST = 'https://api.github.com/repos/maverick1982/esp32-nut/relea
 const RELEASE_PAGE = 'https://github.com/maverick1982/esp32-nut/releases/tag/v1.19.0';
 const S3_FILE = 'esp32-nut-v1.19.0-esp32-s3-standard-ota.bin';
 const S3_URL = 'https://github.com/maverick1982/esp32-nut/releases/download/v1.19.0/' + S3_FILE;
+const PAGES_URL = 'https://maverick1982.github.io/esp32-nut/v1.19.0/esp32-s3-standard/firmware.bin';
+const S3_SIZE = 4096;
 
 type Json = Record<string, unknown>;
 
@@ -32,11 +34,28 @@ function release(over: Json = {}): Json {
     html_url: RELEASE_PAGE,
     assets: [
       { name: 'esp32-nut-v1.19.0-esp32-p4-eth-ota.bin', browser_download_url: 'https://github.com/maverick1982/esp32-nut/releases/download/v1.19.0/esp32-nut-v1.19.0-esp32-p4-eth-ota.bin' },
-      { name: S3_FILE, browser_download_url: S3_URL },
+      { name: S3_FILE, browser_download_url: S3_URL, size: S3_SIZE },
       { name: 'esp32-nut-v1.19.0-esp32-s3-standard.zip', browser_download_url: 'https://github.com/maverick1982/esp32-nut/releases/download/v1.19.0/esp32-nut-v1.19.0-esp32-s3-standard.zip' },
     ],
     ...over,
   };
+}
+
+// GitHub Pages of the web installer: the file of the board in the folder of the release
+async function mockPages(page: Page, handler: (route: Route) => Promise<void> | void) {
+  await page.route(PAGES_URL, handler);
+}
+
+// POST /update of the board: the bodies it received
+function captureUpload(page: Page) {
+  const bodies: Buffer[] = [];
+  page.route('**/update', route => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.fallback();
+    bodies.push(req.postDataBuffer() ?? Buffer.alloc(0));
+    return route.fulfill({ status: 200, contentType: 'text/plain', body: 'OK' });
+  });
+  return { bodies };
 }
 
 type GithubReply = { status?: number; json?: unknown; headers?: Record<string, string>; abort?: boolean };
@@ -164,21 +183,102 @@ test.describe('Firmware update check from the browser', () => {
     expect(githubRequests).toBe(2);
   });
 
-  test('OTA page links the release file of this board, no install button', async ({ page }) => {
+  test('OTA page offers to install the release file of this board', async ({ page }) => {
     await page.goto('http://esp32.local/update');
     await expect(page.locator('#ouCurrent')).toHaveText('v1.18.0');
     await expect(page.locator('#ouLatest a')).toHaveText('v1.19.0');
     await expect(page.locator('#ouLatest a')).toHaveAttribute('href', RELEASE_PAGE);
     await expect(page.locator('#ouLatest')).toContainText('published 2026-12-02');
     await expect(page.locator('#ouChecked')).toHaveText(await cachedCheckTime(page));
-    await expect(page.locator('#ouMsg')).toHaveText('Firmware v1.19.0 is available. Download the file for this board, then drop it below.');
+    await expect(page.locator('#ouMsg')).toHaveText('Firmware v1.19.0 is available. Install it here, or download the file for this board and drop it below.');
+    await expect(page.locator('#ouInstall')).toHaveText('Install v1.19.0');
     const download = page.locator('#ouDownload');
     await expect(download).toBeVisible();
     await expect(download).toHaveText('Download v1.19.0 for this board');
     await expect(download).toHaveAttribute('href', S3_URL);
-    await expect(page.locator('#btnInstallUpdate')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /install/i })).toHaveCount(0);
     expect(posts).toEqual([]);
+  });
+
+  test('Install downloads the file from GitHub Pages and uploads it to the board', async ({ page }) => {
+    const firmware = Buffer.alloc(S3_SIZE, 0x5A);
+    firmware[0] = 0xE9;
+    let pagesRequests = 0;
+    await mockPages(page, route => {
+      pagesRequests++;
+      return route.fulfill({ status: 200, body: firmware, headers: { 'Access-Control-Allow-Origin': '*' } });
+    });
+    const upload = captureUpload(page);
+    await page.goto('http://esp32.local/update');
+    expect(pagesRequests).toBe(0);
+    await page.locator('#ouInstall').click();
+    await expect(page.locator('#statusMessage')).toContainText('Update complete');
+    expect(pagesRequests).toBe(1);
+    expect(upload.bodies).toHaveLength(1);
+    expect(upload.bodies[0].includes(firmware)).toBe(true);
+    expect(upload.bodies[0].toString('latin1')).toContain('filename="firmware.bin"');
+  });
+
+  test('Install: a download of the wrong size is not uploaded', async ({ page }) => {
+    await mockPages(page, route => route.fulfill({
+      status: 200, body: Buffer.alloc(S3_SIZE - 1, 0xE9), headers: { 'Access-Control-Allow-Origin': '*' },
+    }));
+    const upload = captureUpload(page);
+    await page.goto('http://esp32.local/update');
+    await page.locator('#ouInstall').click();
+    await expect(page.locator('#ouMsg')).toHaveText('The downloaded file does not have the size of the release file. Use the download link, then drop the file below.');
+    await expect(page.locator('#ouInstall')).toBeEnabled();
+    await expect(page.locator('#ouDownload')).toHaveAttribute('href', S3_URL);
+    expect(upload.bodies).toHaveLength(0);
+  });
+
+  test('Install: a failed download falls back to the release link', async ({ page }) => {
+    const upload = captureUpload(page);
+    await mockPages(page, route => route.abort());
+    await page.goto('http://esp32.local/update');
+    await page.locator('#ouInstall').click();
+    await expect(page.locator('#ouMsg')).toHaveText('Could not download the file from this browser. Use the download link, then drop the file below.');
+    await expect(page.locator('#ouDownload')).toBeVisible();
+
+    await page.unroute(PAGES_URL);
+    await mockPages(page, route => route.fulfill({ status: 404, body: 'Not Found', headers: { 'Access-Control-Allow-Origin': '*' } }));
+    await page.locator('#ouInstall').click();
+    await expect(page.locator('#ouMsg')).toHaveText('The download answered HTTP 404. Use the download link, then drop the file below.');
+    expect(upload.bodies).toHaveLength(0);
+  });
+
+  test('a pre-release or a file without a size has the link only', async ({ page }) => {
+    githubReply = { json: release({
+      tag_name: 'v1.19.0-rc1',
+      assets: [{ name: 'esp32-nut-v1.19.0-rc1-esp32-s3-standard-ota.bin', size: S3_SIZE,
+        browser_download_url: 'https://github.com/maverick1982/esp32-nut/releases/download/v1.19.0-rc1/esp32-nut-v1.19.0-rc1-esp32-s3-standard-ota.bin' }],
+    }) };
+    await page.goto('http://esp32.local/update');
+    await expect(page.locator('#ouMsg')).toHaveText('Firmware v1.19.0-rc1 is available. Download the file for this board, then drop it below.');
+    await expect(page.locator('#ouInstall')).toBeHidden();
+    await expect(page.locator('#ouDownload')).toBeVisible();
+
+    githubReply = { json: release({
+      assets: [{ name: S3_FILE, browser_download_url: S3_URL }],
+    }) };
+    await page.locator('#btnCheckUpdate').click();
+    await expect(page.locator('#ouMsg')).toHaveText('Firmware v1.19.0 is available. Download the file for this board, then drop it below.');
+    await expect(page.locator('#ouInstall')).toBeHidden();
+  });
+
+  test('Install: the folder of the board comes from the file name of /api/update', async ({ page }) => {
+    info = boardInfo({ ota_asset_template: 'esp32-nut-{tag}-ota.bin' });
+    githubReply = { json: release({ assets: [{ name: 'esp32-nut-v1.19.0-ota.bin', size: S3_SIZE,
+      browser_download_url: 'https://github.com/maverick1982/esp32-nut/releases/download/v1.19.0/esp32-nut-v1.19.0-ota.bin' }] }) };
+    const urls: string[] = [];
+    await page.route('https://maverick1982.github.io/**', route => {
+      urls.push(route.request().url());
+      return route.fulfill({ status: 200, body: Buffer.alloc(S3_SIZE, 0xE9), headers: { 'Access-Control-Allow-Origin': '*' } });
+    });
+    captureUpload(page);
+    await page.goto('http://esp32.local/update');
+    await page.locator('#ouInstall').click();
+    await expect(page.locator('#statusMessage')).toContainText('Update complete');
+    expect(urls).toEqual([PAGES_URL]);
   });
 
   test('OTA page: up to date, and a dev build is never offered an update', async ({ page }) => {
