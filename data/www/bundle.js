@@ -2059,9 +2059,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (elStatus) elStatus.innerText = data['ups.status'] || '--';
 
         if (elCharge) {
-            const charge = data['battery.charge'];
-            elCharge.innerText = charge ?? '--';
-            if (barCharge) barCharge.style.width = `${charge ?? 0}%`;
+            const charge = data['battery.charge'] || 0;
+            elCharge.innerText = charge;
+            if (barCharge) barCharge.style.width = `${charge}%`;
         }
 
         if (elLoad) {
@@ -2339,13 +2339,22 @@ document.addEventListener('DOMContentLoaded', () => {
             // Q* UPS whose USB transport is not ported yet (issues #91 and #28): _unsupported is
             // "Q* UPS (USB transport: sgs)", shown as "Q* UPS recognized (USB transport: ...)".
             // krauler, fabula, hunnox and cypress are ported: those UPS units never get here.
+            // A USB serial device (ADR 0014) is "USB serial: XR21V141x (04E2:1410)": recognized and
+            // opened, but no UPS protocol runs on a serial device yet.
             const unsupportedBanner = document.getElementById('unsupported-ups-banner');
             if (unsupportedBanner) {
                 if (data._unsupported) {
-                    const device = String(data._unsupported).replace(/^(.*?) \(/, '$1 recognized (');
-                    document.getElementById('unsupported-ups-text').textContent = device +
-                        ': not supported yet. So far only the krauler, fabula, hunnox and cypress USB transports work.' +
-                        'Please open an issue on GitHub and attach the USB Diagnostics export (System Logs tab).';
+                    const text = String(data._unsupported);
+                    let message;
+                    if (text.startsWith('USB serial: ')) {
+                        message = text + ' recognized: no UPS protocol runs on USB serial devices yet. ' +
+                            'The USB Diagnostics export (System Logs tab) shows its interfaces and the bytes received.';
+                    } else {
+                        message = text.replace(/^(.*?) \(/, '$1 recognized (') +
+                            ': not supported yet. So far only the krauler, fabula, hunnox and cypress USB transports work.' +
+                            'Please open an issue on GitHub and attach the USB Diagnostics export (System Logs tab).';
+                    }
+                    document.getElementById('unsupported-ups-text').textContent = message;
                     unsupportedBanner.style.display = 'block';
                 } else {
                     unsupportedBanner.style.display = 'none';
@@ -3064,13 +3073,31 @@ document.addEventListener('DOMContentLoaded', () => {
         loadSettings();
     }
 
-    function renderUpdateNotice(data) {
+    // US-155: the browser asks GitHub for the latest release, once per page load, after the
+    // first /api/system-status that answered. The board never connects to GitHub. No banner
+    // for builds without a release version or with the check turned off in Board Settings
+    let firmwareReleaseChecked = false;
+    async function checkFirmwareRelease() {
+        if (firmwareReleaseChecked) return;
+        firmwareReleaseChecked = true;
         const banner = document.getElementById('update-banner');
-        if (!banner) return;
-        const upd = data.update || {};
-        const show = upd.available === true && typeof upd.latest === 'string' && upd.latest !== '';
-        if (show) banner.textContent = 'Firmware ' + upd.latest + ' is available. Open Firmware OTA to install it.';
-        banner.hidden = !show;
+        if (!banner || !window.ReleaseCheck) return;
+        try {
+            const res = await apiFetch('/api/update', { cache: 'no-store' });
+            if (!res.ok) return;
+            const info = await res.json();
+            if (!info || info.auto_check !== true || info.release_build !== true) return;
+            const result = await ReleaseCheck.latest(info.repo);
+            if (result.ok && ReleaseCheck.isNewer(info.current, result.tag)) {
+                banner.textContent = 'Firmware ' + result.tag + ' is available. Open Firmware OTA to download it.';
+                banner.hidden = false;
+            } else if (!result.ok) {
+                // The detailed message is on the Firmware OTA page
+                console.warn('Firmware update check: ' + ReleaseCheck.errorText(result));
+            }
+        } catch (err) {
+            console.warn('Firmware update check failed', err);
+        }
     }
 
     // Issue #47: surface crash diagnostics without a serial console
@@ -3193,7 +3220,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             renderDiagnostics(data);
             renderUptime(data);
-            renderUpdateNotice(data);
+            checkFirmwareRelease();
             renderNetworkStatus(data.network);
 
             if (lblUps && data.ups) {
@@ -4308,7 +4335,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (activeTab && activeTab.getAttribute('data-target') === 'board') loadBoard();
     }
 
-    // --- Firmware updates section of Board Settings: GET /api/update when the tab opens,
+    // --- Firmware updates section of Board Settings (US-155: "Check for updates when the Web UI
+    // opens", stored on the board for every browser): GET /api/update when the tab opens,
     // POST /api/update/settings on each change of the switch ---
     const fwcheckSwitch = document.getElementById('fwcheck-on');
     if (fwcheckSwitch) {
@@ -4377,7 +4405,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (message === null) {
                 fwcheckOn = on;
                 F('fwcheck-result').className = 'cmd-result success';
-                F('fwcheck-result').textContent = on ? '✓ Daily update check on · saved' : '✓ Daily update check off · saved';
+                F('fwcheck-result').textContent = on ? '✓ Update check on · saved' : '✓ Update check off · saved';
                 fwcheckTimer = setTimeout(() => { F('fwcheck-result').textContent = ''; }, 4000);
             } else {
                 fwcheckError(message);
