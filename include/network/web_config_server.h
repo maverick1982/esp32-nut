@@ -23,7 +23,7 @@
 #include "network/auth_platform.h"
 #include "network/network_manager.h"
 #include "network/syslog_output.h"
-#include "core/update_service.h"
+#include "core/update_settings.h"
 #include "core/log_settings_store.h"
 #include "core/time_settings_store.h"
 #include "network/ntp_clock.h"
@@ -59,7 +59,9 @@ public:
     // Remote logging of the System Logs page (US-116): settings in NVS, applied live to
     // the syslog output. Turning it on starts the log queue and task (US-151)
     void setRemoteLog(LogSettingsStore* store, SyslogOutput* syslog, LogDispatcher* dispatcher);
-    void setUpdateService(UpdateService* updates);
+    // "Check for updates when the Web UI opens" of Board Settings (US-155): the board only
+    // stores it, the browser does the check
+    void setUpdateSettings(UpdateSettings* settings);
     // Network time of Board Settings (US-117): settings in NVS, applied live to the clock
     void setTime(TimeSettingsStore* store, NtpClock* clock);
 
@@ -97,10 +99,8 @@ private:
     LogSettingsStore* log_store = nullptr;
     SyslogOutput* syslog_output = nullptr;
     LogDispatcher* log_dispatcher = nullptr;
-    UpdateService* update_service = nullptr;
+    UpdateSettings* update_settings = nullptr;
     void handleGetUpdate();
-    void handleUpdateCheck();
-    void handleUpdateInstall();
     void handleUpdateSettings();
     void handleGetLogging();
     void handleSetLogging();

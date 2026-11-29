@@ -12,18 +12,18 @@
  *
  * The firmware takes a snapshot of every task with uxTaskGetSystemState(), which walks the
  * task lists with the scheduler suspended, and this file picks the watched tasks out of it.
- * No task handles: log_out (US-151) and fw_update (US-150) delete themselves, and a handle
+ * No task handles: log_out (US-151) deletes itself when syslog is turned off, and a handle
  * taken a moment earlier could point to a freed task. A task deleted but not yet freed by
  * the IDLE task (state eDeleted) counts as absent.
  *
  * Pure logic, no FreeRTOS, no heap: covered by the native tests (test_task_stacks).
  */
 
-#define TASK_STACKS_COUNT 6
+#define TASK_STACKS_COUNT 5
 
 // Order of the spec. "USB HID Host" is the task of lib/usb_host_hid/hid_host.c
 static const char* const TASK_STACKS_WATCHED[TASK_STACKS_COUNT] = {
-    "loopTask", "ups_poll", "USB HID Host", "usb_host_events", "log_out", "fw_update",
+    "loopTask", "ups_poll", "USB HID Host", "usb_host_events", "log_out",
 };
 
 // One task of the snapshot

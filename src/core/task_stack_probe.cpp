@@ -14,8 +14,8 @@ bool read(TaskStackReading out[TASK_STACKS_COUNT]) {
     TaskStackSample* snap = static_cast<TaskStackSample*>(malloc(cap * sizeof(TaskStackSample)));
     bool ok = false;
     if (st && snap) {
-        // Walks the task lists with the scheduler suspended: safe also for log_out and
-        // fw_update, which delete themselves. 0 when the array is too small
+        // Walks the task lists with the scheduler suspended: safe also for log_out, which
+        // deletes itself. 0 when the array is too small
         UBaseType_t n = uxTaskGetSystemState(st, cap, nullptr);
         if (n > 0) {
             for (UBaseType_t i = 0; i < n; i++) {

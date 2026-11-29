@@ -4,8 +4,8 @@ import base64
 DATA_DIR = "data/www"
 
 
-def inline_page(src_name, js_name, out_name):
-    """Inline favicon, bundle.css, logo and the page script into a single HTML file.
+def inline_page(src_name, js_names, out_name):
+    """Inline favicon, bundle.css, logo and the page scripts into a single HTML file.
 
     The placeholders below must match the tags used in the source page exactly.
     """
@@ -39,12 +39,13 @@ def inline_page(src_name, js_name, out_name):
             b64 = base64.b64encode(f.read()).decode("utf-8")
             html = html.replace('<img src="logo.png" alt="Logo">', f'<img src="data:image/png;base64,{b64}" alt="Logo">')
 
-    # Inline JS
-    js_path = os.path.join(DATA_DIR, js_name)
-    if os.path.exists(js_path):
-        with open(js_path, "r", encoding="utf-8") as f:
-            js = f.read()
-            html = html.replace(f'<script src="{js_name}?v=1.2.0"></script>', f'<script>{js}</script>')
+    # Inline JS (US-155: index.html also loads release_check.js, shared with update.html)
+    for js_name in js_names:
+        js_path = os.path.join(DATA_DIR, js_name)
+        if os.path.exists(js_path):
+            with open(js_path, "r", encoding="utf-8") as f:
+                js = f.read()
+                html = html.replace(f'<script src="{js_name}?v=1.2.0"></script>', f'<script>{js}</script>')
 
     out_file = os.path.join(DATA_DIR, out_name)
     with open(out_file, "w", encoding="utf-8") as f:
@@ -54,9 +55,9 @@ def inline_page(src_name, js_name, out_name):
 
 
 def inline_assets():
-    inline_page("index.html", "bundle.js", "index_inlined.html")
+    inline_page("index.html", ["release_check.js", "bundle.js"], "index_inlined.html")
     # US-061: /login page
-    inline_page("login.html", "login.js", "login_inlined.html")
+    inline_page("login.html", ["login.js"], "login_inlined.html")
 
 
 if __name__ == "__main__":

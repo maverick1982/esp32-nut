@@ -2609,114 +2609,83 @@ void test_time_body_dhcp(void) {
     TEST_ASSERT_EQUAL_STRING("{\"error\":\"Server required to enable NTP\"}", out.c_str());
 }
 
-// --- Online firmware update ---
+// --- Firmware update check (US-155: the browser asks GitHub) ---
 
-static UpdateStatus updateStatus() {
-    UpdateStatus s;
-    s.current = "v1.16.0";
-    s.latest = "v1.17.0";
-    s.release_url = "https://github.com/maverick1982/esp32-nut/releases/tag/v1.17.0";
-    s.asset_name = "esp32-nut-v1.17.0-esp32-p4-eth-v1-ota.bin";
-    s.asset_size = 3247719;
-    s.asset_verified = true;
-    s.checked = true;
-    s.last_check_ok = true;
-    s.checked_age_s = 120;
-    s.phase = UpdatePhase::Downloading;
-    s.progress = 42;
-    s.auto_check = true;
-    return s;
+static JsonDocument updateInfo(const char* current, const char* suffix, bool auto_check) {
+    JsonDocument doc;
+    deserializeJson(doc, WebApiJson::updateInfoJson(current, "maverick1982/esp32-nut", suffix, auto_check).c_str());
+    return doc;
 }
 
-void test_update_status_json(void) {
-    JsonDocument doc;
-    deserializeJson(doc, WebApiJson::updateStatusJson(updateStatus()).c_str());
-    TEST_ASSERT_EQUAL_STRING("v1.16.0", doc["current"].as<const char*>());
-    TEST_ASSERT_EQUAL_STRING("v1.17.0", doc["latest"].as<const char*>());
-    TEST_ASSERT_TRUE(doc["available"].as<bool>());
-    TEST_ASSERT_TRUE(doc["installable"].as<bool>());
+void test_update_info_json(void) {
+    JsonDocument doc = updateInfo("v1.18.0", "-esp32-s3-standard", true);
+    TEST_ASSERT_EQUAL(5, doc.as<JsonObject>().size());
+    TEST_ASSERT_EQUAL_STRING("v1.18.0", doc["current"].as<const char*>());
     TEST_ASSERT_TRUE(doc["release_build"].as<bool>());
-    TEST_ASSERT_EQUAL_STRING("esp32-nut-v1.17.0-esp32-p4-eth-v1-ota.bin", doc["asset"]["name"].as<const char*>());
-    TEST_ASSERT_EQUAL(3247719, doc["asset"]["size"].as<int>());
-    TEST_ASSERT_TRUE(doc["asset"]["verified"].as<bool>());
-    TEST_ASSERT_EQUAL(120, doc["checked_age_s"].as<int>());
-    TEST_ASSERT_EQUAL_STRING("downloading", doc["phase"].as<const char*>());
-    TEST_ASSERT_EQUAL(42, doc["progress"].as<int>());
+    TEST_ASSERT_EQUAL_STRING("maverick1982/esp32-nut", doc["repo"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("esp32-nut-{tag}-esp32-s3-standard-ota.bin",
+                             doc["ota_asset_template"].as<const char*>());
     TEST_ASSERT_TRUE(doc["auto_check"].as<bool>());
 }
 
-void test_update_status_json_never_checked(void) {
-    UpdateStatus s = updateStatus();
-    s.latest = "";
-    s.asset_name = "";
-    s.checked = false;
-    s.phase = UpdatePhase::Idle;
-    JsonDocument doc;
-    deserializeJson(doc, WebApiJson::updateStatusJson(s).c_str());
-    TEST_ASSERT_FALSE(doc["available"].as<bool>());
-    TEST_ASSERT_FALSE(doc["installable"].as<bool>());
-    TEST_ASSERT_TRUE(doc["checked_age_s"].isNull());
-    TEST_ASSERT_EQUAL_STRING("idle", doc["phase"].as<const char*>());
-
-    UpdateStatus dev = updateStatus();
-    dev.current = "dev";
-    deserializeJson(doc, WebApiJson::updateStatusJson(dev).c_str());
-    TEST_ASSERT_FALSE(doc["available"].as<bool>());
-    TEST_ASSERT_FALSE(doc["installable"].as<bool>());
+void test_update_info_json_dev(void) {
+    JsonDocument doc = updateInfo("dev", "-esp32-s3-standard", true);
+    TEST_ASSERT_EQUAL_STRING("dev", doc["current"].as<const char*>());
     TEST_ASSERT_FALSE(doc["release_build"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("esp32-nut-{tag}-esp32-s3-standard-ota.bin",
+                             doc["ota_asset_template"].as<const char*>());
 }
 
-void test_update_summary_json(void) {
-    JsonDocument doc;
-    WebApiJson::updateSummaryJson(doc.to<JsonObject>(), updateStatus());
-    TEST_ASSERT_TRUE(doc["available"].as<bool>());
-    TEST_ASSERT_EQUAL_STRING("v1.17.0", doc["latest"].as<const char*>());
-    UpdateStatus same = updateStatus();
-    same.current = "v1.17.0";
-    WebApiJson::updateSummaryJson(doc.to<JsonObject>(), same);
-    TEST_ASSERT_FALSE(doc["available"].as<bool>());
+void test_update_info_json_no_release_files(void) {
+    JsonDocument doc = updateInfo("v1.18.0", nullptr, true);
+    TEST_ASSERT_TRUE(doc["ota_asset_template"].is<const char*>());
+    TEST_ASSERT_EQUAL_STRING("", doc["ota_asset_template"].as<const char*>());
+}
+
+void test_update_info_json_auto_check_off(void) {
+    JsonDocument doc = updateInfo("v1.18.0-rc1", "-esp32-p4-eth", false);
+    TEST_ASSERT_FALSE(doc["auto_check"].as<bool>());
+    TEST_ASSERT_TRUE(doc["release_build"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("esp32-nut-{tag}-esp32-p4-eth-ota.bin", doc["ota_asset_template"].as<const char*>());
 }
 
 // US-152: diagnostics.task_stack_free of /api/system-status
-static void taskStacks(TaskStackReading r[TASK_STACKS_COUNT], bool log_out, bool fw_update) {
-    const uint32_t free_bytes[TASK_STACKS_COUNT] = {9876, 2100, 5200, 2500, 1500, 7000};
+static void taskStacks(TaskStackReading r[TASK_STACKS_COUNT], bool log_out) {
+    const uint32_t free_bytes[TASK_STACKS_COUNT] = {9876, 2100, 5200, 2500, 1500};
     for (size_t i = 0; i < TASK_STACKS_COUNT; i++) {
         r[i].name = TASK_STACKS_WATCHED[i];
         r[i].present = true;
         r[i].free_bytes = free_bytes[i];
     }
     r[4].present = log_out;
-    r[5].present = fw_update;
 }
 
 void test_task_stacks_json_all_present(void) {
     TaskStackReading r[TASK_STACKS_COUNT];
-    taskStacks(r, true, true);
+    taskStacks(r, true);
     JsonDocument doc;
     WebApiJson::taskStacksJson(doc.to<JsonObject>(), r, TASK_STACKS_COUNT);
-    TEST_ASSERT_EQUAL(6, doc.as<JsonObject>().size());
+    TEST_ASSERT_EQUAL(5, doc.as<JsonObject>().size());
     TEST_ASSERT_EQUAL_UINT32(9876, doc["loopTask"].as<uint32_t>());
     TEST_ASSERT_EQUAL_UINT32(2100, doc["ups_poll"].as<uint32_t>());
     TEST_ASSERT_EQUAL_UINT32(5200, doc["USB HID Host"].as<uint32_t>());
     TEST_ASSERT_EQUAL_UINT32(2500, doc["usb_host_events"].as<uint32_t>());
     TEST_ASSERT_EQUAL_UINT32(1500, doc["log_out"].as<uint32_t>());
-    TEST_ASSERT_EQUAL_UINT32(7000, doc["fw_update"].as<uint32_t>());
 }
 
 void test_task_stacks_json_leaves_out_absent_tasks(void) {
     TaskStackReading r[TASK_STACKS_COUNT];
-    taskStacks(r, false, false);
+    taskStacks(r, false);
     JsonDocument doc;
     WebApiJson::taskStacksJson(doc.to<JsonObject>(), r, TASK_STACKS_COUNT);
     TEST_ASSERT_EQUAL(4, doc.as<JsonObject>().size());
     TEST_ASSERT_TRUE(doc["log_out"].isNull());
-    TEST_ASSERT_TRUE(doc["fw_update"].isNull());
     TEST_ASSERT_EQUAL_UINT32(9876, doc["loopTask"].as<uint32_t>());
 }
 
 void test_task_stacks_json_none_present(void) {
     TaskStackReading r[TASK_STACKS_COUNT];
-    taskStacks(r, false, false);
+    taskStacks(r, false);
     for (size_t i = 0; i < TASK_STACKS_COUNT; i++) r[i].present = false;
     JsonDocument doc;
     WebApiJson::taskStacksJson(doc.to<JsonObject>(), r, TASK_STACKS_COUNT);
@@ -2738,25 +2707,13 @@ void test_update_settings_body(void) {
     TEST_ASSERT_EQUAL_STRING("{\"error\":\"Invalid request\"}", out.c_str());
 }
 
-// US-142: POST /api/system/restart is refused only while a firmware update writes the flash
+// US-142: POST /api/system/restart is refused only while a firmware upload writes the flash
 void test_restart_allowed_when_idle(void) {
-    TEST_ASSERT_NULL(WebApiJson::restartBlockedReason(false, UpdatePhase::Idle));
-    TEST_ASSERT_NULL(WebApiJson::restartBlockedReason(false, UpdatePhase::Checking));
-    TEST_ASSERT_NULL(WebApiJson::restartBlockedReason(false, UpdatePhase::Failed));
-}
-
-void test_restart_blocked_while_downloading(void) {
-    TEST_ASSERT_EQUAL_STRING("A firmware update is in progress",
-                             WebApiJson::restartBlockedReason(false, UpdatePhase::Downloading));
-    TEST_ASSERT_EQUAL_STRING("A firmware update is in progress",
-                             WebApiJson::restartBlockedReason(false, UpdatePhase::Restarting));
+    TEST_ASSERT_NULL(WebApiJson::restartBlockedReason(false));
 }
 
 void test_restart_blocked_during_upload(void) {
-    TEST_ASSERT_EQUAL_STRING("A firmware update is in progress",
-                             WebApiJson::restartBlockedReason(true, UpdatePhase::Idle));
-    TEST_ASSERT_EQUAL_STRING("A firmware update is in progress",
-                             WebApiJson::restartBlockedReason(true, UpdatePhase::Failed));
+    TEST_ASSERT_EQUAL_STRING("A firmware update is in progress", WebApiJson::restartBlockedReason(true));
 }
 
 int main(int argc, char **argv) {
@@ -2925,15 +2882,15 @@ int main(int argc, char **argv) {
     RUN_TEST(test_time_json_disabled_has_no_server_fields);
     RUN_TEST(test_time_body_dhcp);
     RUN_TEST(test_diag_read_json_states);
-    RUN_TEST(test_update_status_json);
-    RUN_TEST(test_update_status_json_never_checked);
-    RUN_TEST(test_update_summary_json);
+    RUN_TEST(test_update_info_json);
+    RUN_TEST(test_update_info_json_dev);
+    RUN_TEST(test_update_info_json_no_release_files);
+    RUN_TEST(test_update_info_json_auto_check_off);
     RUN_TEST(test_task_stacks_json_all_present);
     RUN_TEST(test_task_stacks_json_leaves_out_absent_tasks);
     RUN_TEST(test_task_stacks_json_none_present);
     RUN_TEST(test_update_settings_body);
     RUN_TEST(test_restart_allowed_when_idle);
-    RUN_TEST(test_restart_blocked_while_downloading);
     RUN_TEST(test_restart_blocked_during_upload);
     return UNITY_END();
 }

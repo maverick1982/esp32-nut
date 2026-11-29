@@ -19,6 +19,15 @@
 #ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION "dev"
 #endif
+// Release file of this build (US-155: the browser builds the download link from it)
+#ifdef NUT_RELEASE_SUFFIX
+static const char* kReleaseSuffix = NUT_RELEASE_SUFFIX;
+#else
+static const char* kReleaseSuffix = nullptr;
+#endif
+#ifndef NUT_UPDATE_REPO
+#define NUT_UPDATE_REPO "maverick1982/esp32-nut"
+#endif
 
 WebConfigServer::WebConfigServer(ConfigManager& config_mgr) 
     : server(80), config_mgr(config_mgr), is_ap_mode(false),
@@ -123,8 +132,6 @@ void WebConfigServer::begin(bool isAPMode) {
     // Remote logging of the System Logs page (US-116): not public in AuthPolicy (ADR 0009),
     // so protected by the login
     server.on("/api/update", HTTP_GET, guarded([this]() { handleGetUpdate(); }));
-    server.on("/api/update/check", HTTP_POST, guarded([this]() { handleUpdateCheck(); }));
-    server.on("/api/update/install", HTTP_POST, guarded([this]() { handleUpdateInstall(); }));
     server.on("/api/update/settings", HTTP_POST, guarded([this]() { handleUpdateSettings(); }));
     server.on("/api/logging", HTTP_GET, guarded([this]() { handleGetLogging(); }));
     server.on("/api/logging", HTTP_POST, guarded([this]() { handleSetLogging(); }));
@@ -204,11 +211,7 @@ void WebConfigServer::begin(bool isAPMode) {
             // Nessun file ricevuto (body non multipart): niente "OK" e niente riavvio
             if (!ota_upload_started) {
                 server.sendHeader("Connection", "close");
-                if (update_service && update_service->busy()) {
-                    server.send(409, "application/json", "{\"error\":\"An online update is in progress\"}");
-                } else {
-                    server.send(400, "application/json", "{\"error\":\"multipart upload required\"}");
-                }
+                server.send(400, "application/json", "{\"error\":\"multipart upload required\"}");
                 return;
             }
             ota_upload_started = false;
@@ -250,11 +253,6 @@ void WebConfigServer::loop() {
 
     if (recovery.update(millis()) == RecoveryWindow::Event::EXPIRED) {
         AppLogger::log("INFO", "[AUTH] Recovery window closed: expired, the current credentials stay valid");
-    }
-
-    if (update_service && update_service->takeRestartRequest()) {
-        should_restart = true;
-        restart_request_time = millis();
     }
 
     if (should_restart && (millis() - restart_request_time >= 1000)) {
@@ -521,70 +519,27 @@ void WebConfigServer::handleSetEthSpi() {
 
 // --- Remote logging of the System Logs page (US-116, ADR 0012) ---
 
-void WebConfigServer::setUpdateService(UpdateService* updates) {
-    update_service = updates;
+void WebConfigServer::setUpdateSettings(UpdateSettings* settings) {
+    update_settings = settings;
 }
 
+// US-155: what the browser needs to compare this build with the latest GitHub release.
+// The board never connects to GitHub
 void WebConfigServer::handleGetUpdate() {
-    if (!update_service) {
-        server.send(503, "application/json", "{\"error\":\"Online update not available\"}");
+    if (!update_settings) {
+        server.send(503, "application/json", "{\"error\":\"Update check not available\"}");
         return;
     }
     server.sendHeader("Cache-Control", "no-store");
-    server.send(200, "application/json", WebApiJson::updateStatusJson(update_service->status()));
-}
-
-static int updateRequestStatus(UpdateService::Request r, String& response) {
-    switch (r) {
-    case UpdateService::Request::Accepted:
-        response = "{\"success\":true}";
-        return 202;
-    case UpdateService::Request::TooSoon:
-        response = "{\"error\":\"Checked a moment ago, try again in 30 seconds\"}";
-        return 429;
-    case UpdateService::Request::NotInstallable:
-        response = "{\"error\":\"No verified update to install\"}";
-        return 409;
-    default:
-        response = "{\"error\":\"An update check or install is already running\"}";
-        return 409;
-    }
-}
-
-void WebConfigServer::handleUpdateCheck() {
-    if (!requireJson()) return;
-    if (!update_service) {
-        server.send(503, "application/json", "{\"error\":\"Online update not available\"}");
-        return;
-    }
-    String response;
-    int status = updateRequestStatus(update_service->requestCheck(), response);
-    server.send(status, "application/json", response);
-}
-
-void WebConfigServer::handleUpdateInstall() {
-    if (!requireJson()) return;
-    if (!update_service) {
-        server.send(503, "application/json", "{\"error\":\"Online update not available\"}");
-        return;
-    }
-    if (ota_upload_started || Update.isRunning()) {
-        server.send(409, "application/json", "{\"error\":\"A firmware upload is in progress\"}");
-        return;
-    }
-    String response;
-    UpdateService::Request r = update_service->requestInstall();
-    int status = updateRequestStatus(r, response);
-    if (r == UpdateService::Request::Accepted) {
-        AppLogger::log("INFO", String("[UPDATE] Online update started from the Web UI by '") + webUiUser() + "'");
-    }
-    server.send(status, "application/json", response);
+    server.send(200, "application/json",
+                WebApiJson::updateInfoJson(FIRMWARE_VERSION, NUT_UPDATE_REPO, kReleaseSuffix,
+                                           update_settings->autoCheck()));
 }
 
 void WebConfigServer::handleUpdateSettings() {
     if (!requireJson()) return;
-    if (!update_service) {
-        server.send(503, "application/json", "{\"error\":\"Online update not available\"}");
+    if (!update_settings) {
+        server.send(503, "application/json", "{\"error\":\"Update check not available\"}");
         return;
     }
     JsonDocument doc;
@@ -598,11 +553,11 @@ void WebConfigServer::handleUpdateSettings() {
         server.send(status, "application/json", rejected);
         return;
     }
-    if (!update_service->setAutoCheck(auto_check)) {
+    if (!update_settings->setAutoCheck(auto_check)) {
         server.send(500, "application/json", "{\"error\":\"Failed to save settings\"}");
         return;
     }
-    AppLogger::log("INFO", String("[UPDATE] Daily update check ") + (auto_check ? "enabled" : "disabled") + " by '" +
+    AppLogger::log("INFO", String("[UPDATE] Update check when the Web UI opens ") + (auto_check ? "enabled" : "disabled") + " by '" +
                                webUiUser() + "'");
     server.send(200, "application/json", "{\"success\":true}");
 }
@@ -909,7 +864,6 @@ void WebConfigServer::handleSystemStatus() {
         WebApiJson::taskStacksJson(doc["diagnostics"]["task_stack_free"].to<JsonObject>(), stacks,
                                    TASK_STACKS_COUNT);
     }
-    if (update_service) WebApiJson::updateSummaryJson(doc["update"].to<JsonObject>(), update_service->status());
 
     String response;
     serializeJson(doc, response);
@@ -921,8 +875,7 @@ void WebConfigServer::handleSystemStatus() {
 // counting it as a USB recovery restart
 void WebConfigServer::handleSystemRestart() {
     if (!requireJson()) return;
-    UpdatePhase phase = update_service ? update_service->status().phase : UpdatePhase::Idle;
-    const char* blocked = WebApiJson::restartBlockedReason(ota_upload_started || Update.isRunning(), phase);
+    const char* blocked = WebApiJson::restartBlockedReason(ota_upload_started || Update.isRunning());
     if (blocked) {
         AppLogger::log("WARN", "[WEB] Restart refused: %s", blocked);
         JsonDocument err;
@@ -1057,12 +1010,10 @@ void WebConfigServer::handleOTAUpload() {
     if (upload.status == UPLOAD_FILE_START) {
         // uri, metodo e header raccolti sono già disponibili: WebServer analizza gli
         // header prima del body multipart. Senza sessione Update.begin() non parte
-        bool online_update = update_service && update_service->busy();
-        ota_rejected = !authorizedQuiet() || online_update;
+        ota_rejected = !authorizedQuiet();
         ota_upload_started = !ota_rejected;
         if (ota_rejected) {
-            AppLogger::log("WARN", online_update ? "[OTA] Upload rejected: online update in progress"
-                                                 : "[OTA] Upload rejected: not authenticated");
+            AppLogger::log("WARN", "[OTA] Upload rejected: not authenticated");
             return;
         }
         AppLogger::log("INFO", String("[OTA] Upload started: ") + upload.filename);

@@ -937,20 +937,22 @@
                             </div>
                         </section>
 
-                        <!-- Daily firmware update check (every board) -->
+                        <!-- US-155: firmware update check done by the browser when the Web UI opens,
+                             setting stored on the board (every board) -->
                         <section class="board-section" id="fwcheck-section">
                             <div class="cred-section">Firmware updates</div>
 
                             <div class="board-row" id="row-fwcheck">
                                 <div class="board-label">
-                                    <span class="board-name">Check for updates daily</span>
-                                    <span class="board-hint">Once a day the board asks GitHub for the latest
-                                        release and shows a notice when a newer version exists. Updates are
-                                        installed only from the Firmware OTA page.</span>
+                                    <span class="board-name">Check for updates when the Web UI opens</span>
+                                    <span class="board-hint">When you open the Web UI, this browser asks GitHub
+                                        for the latest release (at most every 6 hours) and shows a notice when a
+                                        newer version exists. The board itself never connects to the internet
+                                        for updates.</span>
                                 </div>
                                 <div class="board-control led-toggle">
                                     <label class="switch">
-                                        <input type="checkbox" id="fwcheck-on" aria-label="Check for updates daily" disabled>
+                                        <input type="checkbox" id="fwcheck-on" aria-label="Check for updates when the Web UI opens" disabled>
                                         <span class="slider"></span>
                                     </label>
                                     <span class="led-state" id="fwcheck-state">Off</span>
@@ -1602,6 +1604,7 @@
 
         </main>
     </div>
+    <script src="release_check.js?v=1.2.0"></script>
     <script src="bundle.js?v=1.2.0"></script>
 </body>
 

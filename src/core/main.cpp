@@ -18,7 +18,7 @@
 #include "core/auto_shutdown.h"
 #include "NetBootPlan.h"
 #include "core/log_dispatcher.h"
-#include "core/update_service.h"
+#include "core/update_settings.h"
 #include "core/log_settings_store.h"
 #include "network/syslog_output.h"
 #include "network/ntp_clock.h"
@@ -47,7 +47,7 @@ static std::vector<NutOverride> nut_overrides;
 // Remote logging (US-116, ADR 0012): queue + log task, syslog output, settings in NVS
 // "logout"
 static LogDispatcher log_dispatcher;
-static UpdateService update_service;
+static UpdateSettings update_settings;
 static SyslogOutput syslog_output;
 static LogSettingsStore log_settings_store;
 
@@ -293,8 +293,8 @@ void setup() {
     log_dispatcher.addOutput(&syslog_output);
     if (boot_syslog.enabled) log_dispatcher.start();
     web_server.setRemoteLog(&log_settings_store, &syslog_output, &log_dispatcher);
-    update_service.begin(&network_mgr);
-    web_server.setUpdateService(&update_service);
+    update_settings.begin();
+    web_server.setUpdateSettings(&update_settings);
     web_server.setTime(&time_settings_store, &ntp_clock);
 
     // Inizializzazione della libreria USBHostUPS (sempre attiva)
@@ -359,9 +359,6 @@ void loop() {
     web_server.loop();
     network_mgr.loop();
     ntp_clock.poll(now);
-    // Online update: its task exists only for a check or an install (US-150). Before the
-    // early return for an invalid config, as the permanent task it replaces
-    update_service.loop(now);
 
     // Before the early return for an invalid config (the timer is disabled there anyway)
     if (ap_timeout.isEnabled()) {

@@ -1,0 +1,66 @@
+schema: archetipo/spec/v2
+code: US-155
+title: Controllo aggiornamenti dal browser, niente più TLS né installazione online sulla scheda
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: HIGH
+points: 5
+status: DONE
+body: |
+  #### US-155: Controllo aggiornamenti dal browser, niente più TLS né installazione online sulla scheda
+
+  **Epic:** EP-002 | **Priorità:** HIGH | **Punti:** 5 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente della scheda,
+  voglio che sia la Web UI, dal mio browser, a controllare se c'è un firmware più nuovo e a darmi il link diretto al file giusto per la mia scheda,
+  in modo che la scheda non apra mai una sessione TLS (circa 70 KB di heap) per una funzione marginale, e la memoria resti a NUT e alle funzioni in arrivo (#166, log MQTT #69).
+
+  **Dimostrazione**
+  Con una release più nuova pubblicata, aprendo la Web UI compare il banner `Firmware vX is available`, chiesto dal browser a GitHub. La pagina Firmware OTA mostra la versione installata, l'ultima disponibile e il link diretto al `-ota.bin` di questa scheda; il file scaricato, trascinato nella stessa pagina, aggiorna la scheda come oggi. Sull'Eaton, per 10 minuti dall'avvio, con la Web UI aperta e un controllo fatto, `heap_min_free` resta sopra 100 KB (oggi scende a circa 45 KB a 2 minuti dall'avvio) e il task `fw_update` non esiste più.
+
+  **Criteri di Accettazione**
+  - [ ] La scheda non fa più nessuna connessione TLS o HTTPS: niente controllo dopo l'avvio, ogni 24 ore o ogni ora dopo un fallimento, niente installazione online. Spariscono `POST /api/update/check`, `POST /api/update/install`, il task `fw_update`, il client HTTPS e il bundle dei certificati, e con loro la verifica della SHA-256 sulla scheda. Restano solo gli hash `mbedtls` del login.
+  - [ ] La Web UI chiede l'ultima release a `api.github.com` dal browser: all'apertura della dashboard e della pagina Firmware OTA quando l'impostazione è accesa, e sempre con il pulsante Check now. Il risultato resta in cache nel browser (`localStorage`, quindi vale anche tra ricariche e tab diverse) per 6 ore; Check now la ignora. Anche un fallimento finisce in cache, così una ricarica non ritenta: con 403/429 fino all'ora di `X-RateLimit-Reset` (o 1 ora se manca), con GitHub irraggiungibile per 1 ora.
+  - [ ] `GET /api/update` dà al browser ciò che serve al confronto: versione in esecuzione, se è una build di release e nome del file `-ota.bin` della release per questa scheda. Il confronto delle versioni, fatto nel browser, dà lo stesso esito di oggi (build `dev` mai segnalate come aggiornabili).
+  - [ ] Pagina Firmware OTA: versione installata, ultima versione disponibile con la data, e quando è più nuova il link diretto al `-ota.bin` di questa scheda (preso dagli asset della release) e il link alla pagina della release. Niente pulsante Install. Il caricamento del `.bin` o del `.zip` resta com'è.
+  - [ ] Banner nella dashboard come oggi, con un link alla pagina Firmware OTA. GitHub irraggiungibile, limite di richieste raggiunto (403/429) o release senza il file per questa scheda: un messaggio che dice cosa è successo (nell'ultimo caso, con il link alla pagina della release), la pagina resta usabile.
+  - [ ] Board Settings: l'interruttore del controllo diventa `Check for updates when the Web UI opens`, salvato sulla scheda così vale per tutti i browser; il valore già salvato viene conservato, di default acceso.
+  - [ ] `/api/system-status` non ha più il riassunto `update`; nel System Log non c'è più la riga `[UPDATE] Firmware ... is available`.
+  - [ ] Regressione: test nativi ed e2e verdi; gli e2e degli aggiornamenti simulano GitHub dal lato del browser. I test nativi del codice tolto vanno via con esso.
+  - [ ] Misure sull'Eaton riportate nella spec, confrontate con la build precedente: `heap_min_free` dopo 10 minuti dall'avvio (Web UI aperta, un controllo fatto) e dimensione di `firmware.bin` (flash risparmiata, utile anche per la #93).
+
+  **Assunzioni**
+  - **Decisione del 2026-11-29:** occupare circa 70 KB di SRAM per una funzione marginale, che non fa parte del cuore del progetto, non ha senso. Il TLS va tolto del tutto; l'aggiornamento si fa scaricando lo `.zip` o il `-ota.bin` e trascinandolo nella pagina Firmware OTA, come chi non usava il pulsante Install fa già oggi.
+  - **Origine:** il controllo automatico pesa circa 68 KB sulla heap minima (US-150: 47,8 KB con il controllo acceso, 116,2 KB spento); in US-154 un avvio è sceso a 2 476 B durante il controllo. Il controllo parte 2 minuti dopo ogni avvio, quindi le schede che si riavviano spesso lo ripetono a ogni riavvio.
+  - **Verifica CORS del 2026-11-28:** l'API delle release risponde con `Access-Control-Allow-Origin: *`, quindi il browser può leggerla. Il download del `-ota.bin` non ha CORS, ma un link aperto dall'utente non ne ha bisogno: il browser lo salva come un qualsiasi download.
+  - **Asset di release:** il workflow continua a pubblicare un `-ota.bin` per scheda (#146), ora serve al link diretto; lo `.zip` resta per chi lo preferisce.
+  - **Limite di GitHub:** 60 richieste all'ora per indirizzo IP senza login, condivise da tutti i browser della rete: per questo la cache di 6 ore.
+  - **Cosa si perde:** l'installazione con un clic (#146) e l'avviso per chi non apre mai la Web UI, nemmeno nel System Log o nel syslog.
+  - **API:** `/api/update` e `/api/system-status` sono API interne della Web UI, non documentate; il cambio va citato nelle note di rilascio per chi le usa negli script.
+  - **Fuori ambito:** permesso unico tra le operazioni pesanti.
+
+  **Prova sull'Eaton (2026-11-29)**
+  Scheda S3 di test con Eaton 3S, build del branch (versione `dev`) installata via OTA sopra la build di US-154 (= main 9f5fc41). Un Chromium vero ha aperto la dashboard, poi la pagina Firmware OTA con il controllo automatico e `Check now`, poi è tornato alla dashboard ed è rimasto aperto fino a 605 s di uptime. Nello stesso tempo `/api/system-status` è stato letto ogni 2 s (284 letture).
+  | Misura | main (US-154) | US-155 |
+  |---|---|---|
+  | `heap_min_free` a 10 min | 42,9–46,4 KB nei tre avvii di US-154, 47,8 KB in US-150; 2 476 B in un avvio di US-154 e nella scheda prima dell'OTA (14,8 h di uptime) | **129 928 B** |
+  | `heap_free` a riposo | 143–148 KB | 147 KB (138,7–152,3 KB durante la prova) |
+  | blocco libero più grande | 55 284 B (dopo il controllo TLS) | 104 436 B (minimo letto 90 100 B) |
+  | `firmware.bin` S3 | 2 542 480 B | 2 352 160 B (−190 320; 2 351 952 nella build provata, prima di `Last check` con data e ora) |
+  | `firmware.bin` P4-ETH / P4-ETH v1 / Nano ESP32 | 2 748 128 / 2 755 584 / 2 547 632 B | −280 576 / −280 704 / −190 464 B |
+  - Le righe `[DIAG] Stack free` non hanno più `fw_update` (`loopTask 9176, ups_poll 4760, USB HID Host 6764, usb_host_events 3060`), `/api/system-status` non ha più `update`, `reset_reason` è rimasto `SOFTWARE` (l'OTA) in tutte le letture, mai un `last_crash`.
+  - Dal browser: dashboard senza banner e senza richieste a GitHub (build `dev`); pagina OTA con `Latest release v1.18.0 · published 2026-11-22` e il messaggio delle build senza versione di release, senza link di download. Il file per questa scheda, ricavato dal template `esp32-nut-{tag}-ota.bin` di `/api/update`, è `esp32-nut-v1.18.0-ota.bin` della release vera. In tutto due richieste a GitHub: il controllo all'apertura e `Check now`. Il ritorno alla dashboard non ne ha fatte altre.
+history:
+  - status: TODO
+    at: "2026-11-28T22:59:30Z"
+  - status: PLANNED
+    at: "2026-11-29T09:30:36Z"
+  - status: IN PROGRESS
+    at: "2026-11-29T09:34:58Z"
+  - status: REVIEW
+    at: "2026-11-29T10:27:25Z"
+  - status: DONE
+    at: "2026-11-29T10:57:10Z"

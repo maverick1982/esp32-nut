@@ -16,7 +16,6 @@ static const TaskStackSample ALL[] = {
     {"usb_host_events", 2500, false},
     {"loopTask", 9876, false},
     {"tiT", 1800, false},
-    {"fw_update", 7000, false},
     {"ups_poll", 2100, false},
     {"ipc0", 600, false},
     {"log_out", 1500, false},
@@ -24,9 +23,9 @@ static const TaskStackSample ALL[] = {
 };
 
 void test_all_watched_tasks_in_spec_order(void) {
-    TEST_ASSERT_EQUAL_UINT32(6, task_stacks_select(ALL, sizeof(ALL) / sizeof(ALL[0]), out));
-    const char* names[] = {"loopTask", "ups_poll", "USB HID Host", "usb_host_events", "log_out", "fw_update"};
-    const uint32_t free_bytes[] = {9876, 2100, 5200, 2500, 1500, 7000};
+    TEST_ASSERT_EQUAL_UINT32(5, task_stacks_select(ALL, sizeof(ALL) / sizeof(ALL[0]), out));
+    const char* names[] = {"loopTask", "ups_poll", "USB HID Host", "usb_host_events", "log_out"};
+    const uint32_t free_bytes[] = {9876, 2100, 5200, 2500, 1500};
     for (size_t i = 0; i < TASK_STACKS_COUNT; i++) {
         TEST_ASSERT_EQUAL_STRING(names[i], out[i].name);
         TEST_ASSERT_TRUE(out[i].present);
@@ -45,17 +44,15 @@ void test_missing_tasks_are_absent(void) {
     TEST_ASSERT_EQUAL_STRING("log_out", out[4].name);
     TEST_ASSERT_FALSE(out[4].present);
     TEST_ASSERT_EQUAL_UINT32(0, out[4].free_bytes);
-    TEST_ASSERT_EQUAL_STRING("fw_update", out[5].name);
-    TEST_ASSERT_FALSE(out[5].present);
 }
 
 void test_deleted_task_is_absent(void) {
     const TaskStackSample snap[] = {
         {"loopTask", 9000, false},
-        {"fw_update", 7000, true},
+        {"log_out", 1500, true},
     };
     TEST_ASSERT_EQUAL_UINT32(1, task_stacks_select(snap, 2, out));
-    TEST_ASSERT_FALSE(out[5].present);
+    TEST_ASSERT_FALSE(out[4].present);
 }
 
 void test_similar_names_are_not_taken(void) {
@@ -83,19 +80,19 @@ void test_format_all_present(void) {
     char buf[160];
     size_t n = task_stacks_format(out, TASK_STACKS_COUNT, buf, sizeof(buf));
     TEST_ASSERT_EQUAL_STRING("loopTask 9876, ups_poll 2100, USB HID Host 5200, usb_host_events 2500, "
-                             "log_out 1500, fw_update 7000", buf);
+                             "log_out 1500", buf);
     TEST_ASSERT_EQUAL_UINT32(strlen(buf), n);
 }
 
 void test_format_skips_absent_tasks(void) {
     const TaskStackSample snap[] = {
         {"ups_poll", 2000, false},
-        {"fw_update", 7000, false},
+        {"log_out", 1500, false},
     };
     task_stacks_select(snap, 2, out);
     char buf[64];
     task_stacks_format(out, TASK_STACKS_COUNT, buf, sizeof(buf));
-    TEST_ASSERT_EQUAL_STRING("ups_poll 2000, fw_update 7000", buf);
+    TEST_ASSERT_EQUAL_STRING("ups_poll 2000, log_out 1500", buf);
 }
 
 void test_format_small_buffer_is_cut_without_overflow(void) {
