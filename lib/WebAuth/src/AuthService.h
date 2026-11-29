@@ -62,6 +62,11 @@ public:
     // 500 storage_error (senza cookie) se lo storage non è stato svuotato
     AuthResponse logoutAll();
     bool isAuthenticated(const String& token, uint32_t now);
+    // Set-Cookie che rinnova il Max-Age di una sessione persistente valida (stesso
+    // token, stessi attributi del login), per i caricamenti delle pagine (US-148).
+    // Stringa vuota in AP, nella finestra di recupero, senza credenziali e per token
+    // vuoti, sconosciuti o volatili. Non scrive mai sullo storage
+    String renewalCookie(const String& token, bool ap_mode, uint32_t now, bool recovery = false);
 
 private:
     // Legge username e password (stringhe) e remember opzionale (bool, altrimenti

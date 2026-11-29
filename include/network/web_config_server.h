@@ -147,6 +147,8 @@ private:
     WebServer::THandlerFunction guarded(WebServer::THandlerFunction handler);
     // Valore del cookie di sessione della richiesta corrente
     String sessionToken();
+    // Set-Cookie che rinnova il Max-Age di "Remember me" ai caricamenti delle pagine (US-148)
+    void sendSessionRenewal();
     // Decisione per la richiesta corrente (uri e metodo), senza inviare risposte
     AuthDecision evaluateRequest();
     // false se ha già risposto (302 verso /login o 401 JSON)

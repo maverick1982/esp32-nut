@@ -1,0 +1,166 @@
+schema: archetipo/plan/v2
+spec_code: US-148
+body: |-
+  ## Soluzione Tecnica
+
+  Oggi il cookie `sid` di una sessione persistente riceve `Max-Age=2592000` solo nel 200 del login (`AuthService::login`, `lib/WebAuth/src/AuthService.cpp`) e nella rotazione del cambio password. La scheda non applica alcuna scadenza assoluta alle persistenti (`SessionTable::validate` restituisce `true` senza guardare il tempo e senza scrivere), quindi per avere "30 giorni dall'ultima visita" basta che ogni caricamento di una pagina rimandi lo stesso cookie con un `Max-Age` nuovo. Il browser sposta la scadenza, la tabella e l'NVS non cambiano.
+
+  - **Tipo di sessione dalla validazione**: `SessionTable::validate(const String& token, uint32_t now, bool* persistent = nullptr)`. Lo slot trovato da `findSlot` dice già il tipo (`idx >= kMaxSessions` → persistente); con il puntatore non nullo si scrive `true` solo per una persistente valida, `false` in tutti gli altri casi. Il parametro con default lascia invariate le 98 chiamate esistenti nei test e quella di `AuthService::isAuthenticated`. Nessuna seconda ricerca, nessuna scrittura sullo storage (il commento della classe resta vero).
+  - **Logica pura in AuthService**: nuovo `String renewalCookie(const String& token, bool ap_mode, uint32_t now, bool recovery = false)`, con la stessa forma di `status()`. Restituisce `""` se `ap_mode` o `recovery`, se non ci sono credenziali, se il token è vuoto, sconosciuto o di una sessione volatile; altrimenti `sessionCookie(token, true)`, cioè `sid=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`, identico al cookie del login. Così tutti i criteri (AP, recupero, volatili, token chiusi, zero scritture) si provano nei test nativi.
+  - **HTTP layer**: in `WebConfigServer` un metodo privato `sendSessionRenewal()` calcola `now = millis()`, chiama `auth.renewalCookie(sessionToken(), is_ap_mode, now, recovery.isOpen(now))` e, se il risultato non è vuoto, aggiunge l'header `Set-Cookie`. Si chiama in testa all'handler di `/` e in `handleOTAPage()` (`/update`), prima di `send_P`. Il guard (`guarded` → `authorize`) gira prima dell'handler: con un token non più valido la richiesta finisce nel 302 verso `/login` come oggi e l'handler non viene eseguito; in AP il guard fa passare tutto, ma `renewalCookie` restituisce `""`. Le pagine hanno già `Cache-Control: no-cache, no-store`, quindi nessuna cache conserva il `Set-Cookie`.
+  - **Rotte escluse**: `/login` (pubblica), `/index.html` (301 verso `/`, che rinnova), le API (`/api/*`) non rinnovano. La validazione aggiuntiva per richiesta costa un SHA-256 di 32 byte e la scansione di 16 slot, trascurabile.
+  - **Volatili invariate**: `renewalCookie` non rinnova mai una volatile; la chiamata a `validate` aggiorna il suo `last_seen_ms` allo stesso `now` del guard, quindi la scadenza di 30 minuti di inattività non cambia.
+  - **Documentazione**: PDR 0001 (D2 e il limite accettato "Durata Rimani connesso"), ADR 0009 (sessioni persistenti e header dei cookie) e la voce **Remember me** di `README.md` e `README.it.md` dicono "30 giorni dall'ultima visita" (in inglese "30 days from the last visit"), con lo stesso significato in entrambi i README.
+  - **Fuori perimetro** (dalla spec): espulsione della persistente più vecchia per creazione e non per ultimo uso; opzione per disattivare il login. Anche un tab della dashboard tenuto aperto più di 30 giorni senza mai ricaricare non rinnova il cookie, perché le API non lo rimandano: accettato, non è il caso d'uso di #131.
+
+  ---
+
+  ## Strategia di Test
+
+  La modifica sta tutta in `lib/WebAuth` più due righe nel web server, quindi la copertura è con test nativi Unity in `test/test_web_auth`; la pagina non cambia e non servono test e2e (Playwright serve pagine con le API simulate e non vedrebbe il `Set-Cookie` della scheda).
+
+  - **SessionTable**: `validate` con `persistent` restituisce `true`/`true` per una persistente, `true`/`false` per una volatile, `false`/`false` per un token sconosciuto o vuoto; chiamata senza puntatore come prima.
+  - **Rinnovo di una persistente**: dopo un login con `remember: true`, `renewalCookie` a 1, 10 e 29 giorni restituisce sempre la stringa esatta `sid=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000` con lo stesso token del login; `storage.sessionSaves` resta invariato dopo tutti i rinnovi. Dopo un "riavvio" (nuova `SessionTable` sullo stesso `MemoryStorage` + `begin()`) il rinnovo funziona ancora.
+  - **Nessun rinnovo**: sessione volatile (login senza remember e sessione creata da `createInitialCredentials`), token vuoto, token di lunghezza sbagliata, token di 32 caratteri sconosciuto, token dopo `logout`, dopo `logoutAll`, il vecchio token dopo il cambio password in STA, dopo il reset in AP (`updateCredentials` con `ap_mode`), dopo un'espulsione (9 login persistenti: il primo non si rinnova più).
+  - **AP e recupero**: con una persistente valida, `ap_mode = true` e `recovery = true` danno `""`.
+  - **Regressione**: tutta la suite `test_web_auth` e la suite nativa completa passano; build di `esp32-s3-standard` e `esp32-p4-eth` senza errori.
+  - **Prova sulla scheda** (solo in revisione e solo dopo un sì esplicito dell'utente): login con Remember me sulla scheda di test, ricarica di `/` e `/update`, negli strumenti per sviluppatori la scadenza di `sid` si sposta a 30 giorni da adesso con lo stesso valore; senza Remember me nessun `Max-Age`; dopo Log out la dashboard torna al login. Il video demo, se serve, lo decide `archetipo-review`: l'incremento si vede solo negli strumenti per sviluppatori del browser.
+tasks:
+  - id: TASK-01
+    title: SessionTable::validate con il tipo di sessione e AuthService::renewalCookie
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** logica pura del rinnovo del cookie "Remember me" in `lib/WebAuth`, senza scritture sullo storage.
+
+      **Leggere:** `lib/WebAuth/src/SessionTable.h`, `lib/WebAuth/src/SessionTable.cpp` (`findSlot`, `validate`), `lib/WebAuth/src/AuthService.h`, `lib/WebAuth/src/AuthService.cpp` (`sessionCookie`, `status`, `isAuthenticated`).
+
+      **Passi:**
+      1. `SessionTable.h`: cambiare la firma in `bool validate(const String& token, uint32_t now, bool* persistent = nullptr);` e aggiornare il commento (con `persistent` non nullo vi scrive se la sessione valida è persistente; non scrive mai sullo storage).
+      2. `SessionTable.cpp`: all'inizio, se `persistent` non è nullo, `*persistent = false`; nel ramo `idx >= kMaxSessions` impostare `*persistent = true` prima di `return true`. Nessun altro cambiamento al comportamento.
+      3. `AuthService.h`: dichiarare `String renewalCookie(const String& token, bool ap_mode, uint32_t now, bool recovery = false);` con un commento: cookie `Set-Cookie` che rinnova il Max-Age di una sessione persistente valida (stesso token, stessi attributi del login, US-148); stringa vuota in AP, nella finestra di recupero, senza credenziali e per token vuoti, sconosciuti o volatili; non scrive mai sullo storage.
+      4. `AuthService.cpp`: implementare `renewalCookie`: `if (ap_mode || recovery) return String();` poi `if (!credentials_.hasCredentials() || token.length() == 0) return String();` poi `bool persistent = false; if (!sessions_.validate(token, now, &persistent) || !persistent) return String();` e infine `return sessionCookie(token, true);`.
+
+      **Non modificare:** `login`, `updateCredentials`, `kCookieAttributes`, `kRememberMaxAgeS`, il formato di `sessionCookie`.
+
+      ## File Coinvolti
+      - lib/WebAuth/src/SessionTable.h — firma e commento di validate
+      - lib/WebAuth/src/SessionTable.cpp — out param persistent
+      - lib/WebAuth/src/AuthService.h — dichiarazione renewalCookie
+      - lib/WebAuth/src/AuthService.cpp — implementazione renewalCookie
+
+      ## Verifica
+      Compila con la suite esistente: `pio test -e native -f test_web_auth` (con `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH"` in Git Bash); tutti i test esistenti passano senza modifiche.
+
+      ## Criteri di Completamento
+      - [ ] validate senza terzo argomento si comporta come prima e le chiamate esistenti compilano invariate
+      - [ ] validate con persistent scrive true solo per una persistente valida
+      - [ ] renewalCookie restituisce sessionCookie(token, true) solo per una persistente valida fuori da AP e recupero
+      - [ ] Nessuna nuova chiamata a IAuthStorage nei percorsi di validate e renewalCookie
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-01
+  - id: TASK-02
+    title: Test nativi del rinnovo in test_web_auth
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire con test Unity tutti i criteri di US-148 che riguardano la logica: rinnovo, casi senza rinnovo, AP, recupero, zero scritture dello storage.
+
+      **Leggere:** `test/test_web_auth/test_main.cpp` (fake `FakeCrypto` e `MemoryStorage` con `sessionSaves`, helper `contains` e `cookieToken`, costante `DAY`, `kCreds`, `test_service_login_remember` come modello, registrazione in fondo con `RUN_TEST`).
+
+      **Passi:** aggiungere nella sezione AuthService (o in una nuova sezione `// AuthService: rinnovo Remember me (US-148)`) e registrare con `RUN_TEST`:
+      1. `test_session_validate_reports_persistent`: persistente → validate true e persistent true; volatile → true e false; token sconosciuto di 32 caratteri e token vuoto → false e false; validate senza puntatore invariato.
+      2. `test_service_renewal_persistent`: credenziali create, `sessions.clear()`, login con `remember: true`; salvare `storage.sessionSaves`; `renewalCookie(token, false, now)` a +1, +10 e +29 giorni è uguale (TEST_ASSERT_EQUAL_STRING) a `"sid=" + token + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"`; `sessionSaves` invariato; poi nuova `SessionTable` sullo stesso storage con `begin()` e nuovo `AuthService`: il rinnovo restituisce ancora lo stesso cookie.
+      3. `test_service_renewal_not_for_volatile`: login senza remember e la sessione di `createInitialCredentials` → `""`; la sessione resta autenticata e scade ancora dopo 30 minuti di inattività (`isAuthenticated` a `now + kIdleTimeoutMs + 1` false).
+      4. `test_service_renewal_not_for_closed_tokens`: `""` per token vuoto, `"abc"`, 32 caratteri sconosciuti; per una persistente dopo `logout`, dopo `logoutAll`, per il vecchio token dopo `updateCredentials` in STA (cambio password, rotazione), dopo `updateCredentials` con `ap_mode = true`; dopo 9 login persistenti il token del primo non si rinnova, quello del nono sì.
+      5. `test_service_renewal_ap_and_recovery`: persistente valida; `renewalCookie(token, true, now)` e `renewalCookie(token, false, now, true)` → `""`; lo stesso token fuori da AP e recupero si rinnova ancora.
+
+      ## File Coinvolti
+      - test/test_web_auth/test_main.cpp — nuovi test e registrazione RUN_TEST
+
+      ## Verifica
+      `pio test -e native -f test_web_auth` passa con i nuovi test; poi la suite nativa completa (`pio test -e native`).
+
+      ## Criteri di Completamento
+      - [ ] I cinque test sono registrati e passano
+      - [ ] Il cookie rinnovato è confrontato come stringa esatta, con lo stesso token del login
+      - [ ] sessionSaves non cambia durante i rinnovi
+      - [ ] Suite nativa completa verde
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-02
+  - id: TASK-03
+    title: Set-Cookie di rinnovo nelle pagine / e /update del web server
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** rimandare il cookie rinnovato a ogni caricamento di `/` e `/update` con una sessione persistente valida.
+
+      **Leggere:** `include/network/web_config_server.h` (sezione privata con `sessionToken()` e `sendAuth()`), `src/network/web_config_server.cpp`: handler di `/` (circa riga 97), `handleOTAPage()` (circa riga 991), sezione `// --- Autenticazione (ADR 0009) ---` con `sessionToken()` e `handleAuthStatus()` (uso di `recovery.isOpen(now)`).
+
+      **Passi:**
+      1. Header: dichiarare il metodo privato `void sendSessionRenewal();` accanto a `sessionToken()`, con un commento di una riga (rinnovo del Max-Age di Remember me, US-148).
+      2. Implementarlo nella sezione autenticazione: `uint32_t now = millis(); String cookie = auth.renewalCookie(sessionToken(), is_ap_mode, now, recovery.isOpen(now)); if (cookie.length() > 0) server.sendHeader("Set-Cookie", cookie);`.
+      3. Chiamare `sendSessionRenewal();` come prima istruzione dentro la lambda di `/` e dentro `handleOTAPage()`, prima degli altri `sendHeader` e di `send_P`.
+
+      **Non modificare:** `/login`, `/index.html`, le API, il guard (`authorize`), `sendAuth`.
+
+      ## File Coinvolti
+      - include/network/web_config_server.h — dichiarazione sendSessionRenewal
+      - src/network/web_config_server.cpp — implementazione e chiamate in / e handleOTAPage
+
+      ## Verifica
+      Da PowerShell: `~/.platformio/penv/Scripts/pio.exe run -e esp32-s3-standard` e `-e esp32-p4-eth` senza errori né warning nuovi.
+
+      ## Criteri di Completamento
+      - [ ] / e /update aggiungono Set-Cookie solo quando renewalCookie non è vuoto
+      - [ ] Nessun Set-Cookie nuovo su altre rotte
+      - [ ] Build esp32-s3-standard ed esp32-p4-eth ok
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-03
+  - id: TASK-04
+    title: 'PDR 0001, ADR 0009 e README: 30 giorni dall''ultima visita'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** allineare la documentazione al nuovo significato della durata di Remember me.
+
+      **Leggere:** `docs/pdr/0001-autenticazione-web.md` (D2 riga 52, limite accettato "Durata Rimani connesso" riga 99), `docs/adr/0009-web-ui-authentication.md` (sessioni persistenti righe 76-79, Headers riga 92), `README.md` e `README.it.md` riga 289.
+
+      **Passi:**
+      1. PDR 0001 D2: "la sessione dura **30 giorni dall'ultima visita**" e sopravvive a riavvii e OTA. Limite accettato: i 30 giorni dall'ultima visita li applica il browser, che riceve il cookie rinnovato a ogni caricamento della Web UI; il firmware non scrive nulla a ogni visita.
+      2. ADR 0009, sessioni persistenti: "The 30 days count from the last visit: every load of a Web UI page (`/`, `/update`) with a valid persistent session resends the same token with a fresh `Max-Age`, in neither AP mode nor the recovery window, with no NVS write (US-148)". Headers: aggiungere che il cookie con `Max-Age=2592000` viene rimandato anche al caricamento delle pagine. Seguire lo stile dell'ADR (frasi brevi, inglese).
+      3. README.md riga 289: "the session lasts 30 days from your last visit"; README.it.md riga 289: "la sessione dura 30 giorni dall'ultima visita". Stesso contenuto nei due file.
+
+      ## File Coinvolti
+      - docs/pdr/0001-autenticazione-web.md — D2 e limite accettato
+      - docs/adr/0009-web-ui-authentication.md — sessioni persistenti e header dei cookie
+      - README.md — voce Remember me
+      - README.it.md — voce Remember me
+
+      ## Verifica
+      `git diff` sui quattro file: nessun'altra frase cambiata, README inglese e italiano allineati.
+
+      ## Criteri di Completamento
+      - [ ] PDR 0001 D2 dice 30 giorni dall'ultima visita
+      - [ ] ADR 0009 descrive il rinnovo senza scritture in NVS, escluso in AP e nel recupero
+      - [ ] README.md e README.it.md dicono 30 giorni dall'ultima visita
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-04

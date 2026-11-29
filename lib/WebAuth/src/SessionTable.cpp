@@ -156,11 +156,15 @@ int SessionTable::findSlot(const String& token) {
     return found;
 }
 
-bool SessionTable::validate(const String& token, uint32_t now) {
+bool SessionTable::validate(const String& token, uint32_t now, bool* persistent) {
+    if (persistent) *persistent = false;
     int idx = findSlot(token);
     if (idx < 0) return false;
     // Le persistenti non scadono per inattività e non si scrive sullo storage
-    if ((size_t)idx >= kMaxSessions) return true;
+    if ((size_t)idx >= kMaxSessions) {
+        if (persistent) *persistent = true;
+        return true;
+    }
     Slot& slot = slots_[idx];
     if (isExpired(slot, now)) {
         memset(&slot, 0, sizeof(slot));
