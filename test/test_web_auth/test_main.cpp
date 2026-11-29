@@ -901,34 +901,44 @@ void test_service_status(void) {
 
     AuthResponse r = service.status("", false, 1000);
     TEST_ASSERT_EQUAL(200, r.status);
-    TEST_ASSERT_EQUAL_STRING("{\"configured\":false,\"authenticated\":false,\"ap_mode\":false}", r.body.c_str());
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"configured\":false,\"authenticated\":false,\"ap_mode\":false,\"recovery_method\":\"access_point\"}",
+        r.body.c_str());
 
     r = service.status("", true, 1000);
-    TEST_ASSERT_EQUAL_STRING("{\"configured\":false,\"authenticated\":false,\"ap_mode\":true}", r.body.c_str());
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"configured\":false,\"authenticated\":false,\"ap_mode\":true,\"recovery_method\":\"access_point\"}",
+        r.body.c_str());
 
     TEST_ASSERT_EQUAL(200, service.createInitialCredentials(kCreds, 1000).status);
     sessions.clear();
 
     // Configurato ma non autenticato: nessuno username
     r = service.status("", false, 1000);
-    TEST_ASSERT_EQUAL_STRING("{\"configured\":true,\"authenticated\":false,\"ap_mode\":false}", r.body.c_str());
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"configured\":true,\"authenticated\":false,\"ap_mode\":false,\"recovery_method\":\"access_point\"}",
+        r.body.c_str());
     r = service.status(repeat('a', 32), false, 1000);
     TEST_ASSERT_FALSE(contains(r.body, "username"));
 
     String token = cookieToken(service.login(kCreds, 2000).set_cookie);
     r = service.status(token, false, 3000);
-    TEST_ASSERT_EQUAL_STRING("{\"configured\":true,\"authenticated\":true,\"ap_mode\":false,\"username\":\"admin\"}",
+    TEST_ASSERT_EQUAL_STRING("{\"configured\":true,\"authenticated\":true,\"ap_mode\":false,"
+                             "\"recovery_method\":\"access_point\",\"username\":\"admin\"}",
                              r.body.c_str());
     TEST_ASSERT_TRUE(bodyHasNoSecrets(r, token));
     TEST_ASSERT_EQUAL_STRING("", r.set_cookie.c_str());
 
     r = service.status(token, true, 3000);
-    TEST_ASSERT_EQUAL_STRING("{\"configured\":true,\"authenticated\":true,\"ap_mode\":true,\"username\":\"admin\"}",
+    TEST_ASSERT_EQUAL_STRING("{\"configured\":true,\"authenticated\":true,\"ap_mode\":true,"
+                             "\"recovery_method\":\"access_point\",\"username\":\"admin\"}",
                              r.body.c_str());
 
     // Sessione scaduta
     r = service.status(token, false, 3000 + SessionTable::kIdleTimeoutMs);
-    TEST_ASSERT_EQUAL_STRING("{\"configured\":true,\"authenticated\":false,\"ap_mode\":false}", r.body.c_str());
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"configured\":true,\"authenticated\":false,\"ap_mode\":false,\"recovery_method\":\"access_point\"}",
+        r.body.c_str());
 }
 
 void test_service_logout(void) {
@@ -1507,11 +1517,62 @@ void test_status_recovery_fields(void) {
 
     AuthResponse r = f.service.status("", false, 1000, true, 540);
     TEST_ASSERT_EQUAL_STRING(
-        "{\"configured\":true,\"authenticated\":false,\"ap_mode\":false,\"recovery\":true,\"recovery_remaining_s\":540}",
+        "{\"configured\":true,\"authenticated\":false,\"ap_mode\":false,\"recovery_method\":\"access_point\","
+        "\"recovery\":true,\"recovery_remaining_s\":540}",
         r.body.c_str());
-    // Window closed: no new field, as before
+    // Window closed: no recovery fields, as before (recovery_method is always there, US-149)
     r = f.service.status("", false, 1000);
-    TEST_ASSERT_FALSE(contains(r.body, "recovery"));
+    TEST_ASSERT_FALSE(contains(r.body, "\"recovery\""));
+    TEST_ASSERT_FALSE(contains(r.body, "recovery_remaining_s"));
+}
+
+// --- Recovery method on the login page (US-149) ---
+
+void test_status_recovery_method(void) {
+    AuthFixture f;
+    // Default: access point (boards with Wi-Fi)
+    AuthResponse r = f.service.status("", false, 1000);
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"configured\":false,\"authenticated\":false,\"ap_mode\":false,\"recovery_method\":\"access_point\"}",
+        r.body.c_str());
+
+    // Boards without Wi-Fi: recovery window; nothing else is added
+    f.service.setRecoveryMethod(AuthService::RecoveryMethod::RecoveryWindow);
+    r = f.service.status("", false, 1000);
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"configured\":false,\"authenticated\":false,\"ap_mode\":false,\"recovery_method\":\"recovery_window\"}",
+        r.body.c_str());
+    r = f.service.status("", true, 1000);
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"configured\":false,\"authenticated\":false,\"ap_mode\":true,\"recovery_method\":\"recovery_window\"}",
+        r.body.c_str());
+
+    TEST_ASSERT_EQUAL(200, f.service.createInitialCredentials(kCreds, 1000).status);
+    f.sessions.clear();
+    r = f.service.status("", false, 1000);
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"configured\":true,\"authenticated\":false,\"ap_mode\":false,\"recovery_method\":\"recovery_window\"}",
+        r.body.c_str());
+
+    String token = cookieToken(f.service.login(kCreds, 2000).set_cookie);
+    r = f.service.status(token, false, 3000);
+    TEST_ASSERT_EQUAL_STRING("{\"configured\":true,\"authenticated\":true,\"ap_mode\":false,"
+                             "\"recovery_method\":\"recovery_window\",\"username\":\"admin\"}",
+                             r.body.c_str());
+
+    // Recovery window open
+    r = f.service.status("", false, 3000, true, 540);
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"configured\":true,\"authenticated\":false,\"ap_mode\":false,\"recovery_method\":\"recovery_window\","
+        "\"recovery\":true,\"recovery_remaining_s\":540}",
+        r.body.c_str());
+
+    // Back to the access point
+    f.service.setRecoveryMethod(AuthService::RecoveryMethod::AccessPoint);
+    r = f.service.status("", false, 3000);
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"configured\":true,\"authenticated\":false,\"ap_mode\":false,\"recovery_method\":\"access_point\"}",
+        r.body.c_str());
 }
 
 void test_update_recovery_replaces_without_session(void) {
@@ -2050,6 +2111,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_update_ap_reset);
     RUN_TEST(test_update_ap_errors);
     RUN_TEST(test_status_recovery_fields);
+    RUN_TEST(test_status_recovery_method);
     RUN_TEST(test_update_recovery_replaces_without_session);
     RUN_TEST(test_update_recovery_ignores_wrong_current_password);
     RUN_TEST(test_credentials_unchanged_without_recovery_use);

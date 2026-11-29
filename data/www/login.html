@@ -73,6 +73,36 @@
                     <span class="btn-label">Sign in</span>
                 </button>
             </form>
+
+            <!-- US-149: recovery steps for this board, opened in place (hidden during the recovery window) -->
+            <p class="auth-fineprint" id="forgot-row">
+                <button type="button" class="inline-link" id="link-forgot" aria-expanded="false"
+                    aria-controls="forgot-panel">Forgot your password?</button>
+            </p>
+            <div class="forgot-panel" id="forgot-panel" hidden>
+                <div class="forgot-procedure" id="forgot-wifi" data-method="access_point">
+                    <h3 class="forgot-title">Boards with Wi-Fi (ESP32-S3, Nano ESP32)</h3>
+                    <ol>
+                        <li>Power-cycle the board twice within 3 seconds (double reset).</li>
+                        <li>Connect to the access point <code>NUT_ESP32_Config</code> (password <code>12345678</code>)
+                            and open the Web UI.</li>
+                        <li>Go to the <strong>Web Login</strong> tab and use <strong>Reset credentials</strong>: the
+                            current password is not needed.</li>
+                    </ol>
+                    <p class="forgot-note">While the access point is on, NUT clients cannot reach the board. It goes
+                        back to the home network when restarted, or by itself 10 minutes after the last device leaves
+                        the access point.</p>
+                </div>
+                <div class="forgot-procedure" id="forgot-nowifi" data-method="recovery_window">
+                    <h3 class="forgot-title">Boards without Wi-Fi (ESP32-P4)</h3>
+                    <ol>
+                        <li>Power-cycle the board twice within 3 seconds (double reset).</li>
+                        <li>For the next 10 minutes, reload this page: it lets you create new credentials without the
+                            current password.</li>
+                        <li>If nobody replaces them, the current credentials keep working.</li>
+                    </ol>
+                </div>
+            </div>
         </section>
 
         <!-- Create credentials: first use, no credentials stored; also the recovery window
