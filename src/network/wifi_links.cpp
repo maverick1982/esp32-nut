@@ -18,6 +18,13 @@ void WifiStaLink::begin() {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true); // Consente all'ESP32 di gestire le riconnessioni a basso livello
 
+    // WIFI_FAST_SCAN (the default) stops at the first AP matching the SSID.
+    // With multiple APs on the same SSID (e.g. channels 5 and 13), the device locks
+    // onto whichever channel is scanned first and ignores a stronger AP nearby.
+    // ALL_CHANNEL_SCAN + sort by signal picks the best AP on every connection attempt.
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+
     // US-113: on the STA netif, after WiFi.mode() (which writes the core default name) and
     // before WiFi.begin(), so the first DHCP request carries it. WiFi.STA.setHostname()
     // takes up to 32 characters, WiFi.setHostname() only 31 (NetHostname.h)
