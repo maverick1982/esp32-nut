@@ -1854,6 +1854,132 @@ void test_update_invalid_bodies(void) {
     TEST_ASSERT_EQUAL(200, f.service.updateCredentials(exact, caller, false, 1000).status);
 }
 
+// ---------------------------------------------------------------------------
+// Rinnovo di "Remember me" ai caricamenti delle pagine (US-148)
+// ---------------------------------------------------------------------------
+
+static String expectedRenewal(const String& token) {
+    return String("sid=") + token + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000";
+}
+
+void test_session_validate_reports_persistent(void) {
+    SessionTable sessions(crypto, storage);
+    sessions.begin();
+    String per = sessions.create(1000, true);
+    String vol = sessions.create(1000);
+
+    bool persistent = false;
+    TEST_ASSERT_TRUE(sessions.validate(per, 2000, &persistent));
+    TEST_ASSERT_TRUE(persistent);
+    persistent = true;
+    TEST_ASSERT_TRUE(sessions.validate(vol, 2000, &persistent));
+    TEST_ASSERT_FALSE(persistent);
+    persistent = true;
+    TEST_ASSERT_FALSE(sessions.validate(repeat('a', SessionTable::kTokenLength), 2000, &persistent));
+    TEST_ASSERT_FALSE(persistent);
+    persistent = true;
+    TEST_ASSERT_FALSE(sessions.validate("", 2000, &persistent));
+    TEST_ASSERT_FALSE(persistent);
+
+    // Senza puntatore come prima, e mai una scrittura dello storage
+    TEST_ASSERT_TRUE(sessions.validate(per, 2000));
+    TEST_ASSERT_TRUE(sessions.validate(vol, 2000));
+    TEST_ASSERT_EQUAL(1, storage.sessionSaves);
+}
+
+void test_service_renewal_persistent(void) {
+    AuthFixture f;
+    TEST_ASSERT_EQUAL(200, f.service.createInitialCredentials(kCreds, 1000).status);
+    AuthResponse r = f.service.login(kRemember, 2000);
+    TEST_ASSERT_EQUAL(200, r.status);
+    String token = cookieToken(r.set_cookie);
+    // Lo stesso cookie del login, con lo stesso token
+    TEST_ASSERT_EQUAL_STRING(r.set_cookie.c_str(), expectedRenewal(token).c_str());
+
+    int saves = storage.sessionSaves;
+    const uint32_t visits[] = {2000 + DAY, 2000 + 10 * DAY, 2000 + 29 * DAY};
+    for (size_t i = 0; i < sizeof(visits) / sizeof(visits[0]); i++) {
+        TEST_ASSERT_EQUAL_STRING(expectedRenewal(token).c_str(), f.service.renewalCookie(token, false, visits[i]).c_str());
+    }
+    TEST_ASSERT_EQUAL(saves, storage.sessionSaves);
+    TEST_ASSERT_EQUAL(1, f.sessions.persistentCount());
+
+    // Dopo un riavvio la sessione si rinnova ancora, senza scritture
+    AuthFixture rebooted;
+    TEST_ASSERT_EQUAL_STRING(expectedRenewal(token).c_str(), rebooted.service.renewalCookie(token, false, 500).c_str());
+    TEST_ASSERT_EQUAL(saves, storage.sessionSaves);
+}
+
+void test_service_renewal_not_for_volatile(void) {
+    AuthFixture f;
+    String initial = cookieToken(f.service.createInitialCredentials(kCreds, 1000).set_cookie);
+    String vol = cookieToken(f.service.login(kCreds, 1000).set_cookie);
+    int saves = storage.sessionSaves;
+
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie(initial, false, 2000).c_str());
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie(vol, false, 2000).c_str());
+    TEST_ASSERT_EQUAL(saves, storage.sessionSaves);
+
+    // Restano sessioni volatili con la scadenza per inattività di oggi
+    TEST_ASSERT_TRUE(f.service.isAuthenticated(vol, 2000));
+    TEST_ASSERT_FALSE(f.service.isAuthenticated(vol, 2000 + SessionTable::kIdleTimeoutMs + 1));
+    TEST_ASSERT_FALSE(f.service.isAuthenticated(initial, 2000 + SessionTable::kIdleTimeoutMs + 1));
+}
+
+void test_service_renewal_not_for_closed_tokens(void) {
+    AuthFixture f;
+    TEST_ASSERT_EQUAL(200, f.service.createInitialCredentials(kCreds, 1000).status);
+
+    // Token vuoti, malformati o sconosciuti
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie("", false, 2000).c_str());
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie("abc", false, 2000).c_str());
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie(repeat('a', SessionTable::kTokenLength), false, 2000).c_str());
+
+    // Dopo il logout
+    String per = cookieToken(f.service.login(kRemember, 2000).set_cookie);
+    TEST_ASSERT_EQUAL_STRING(expectedRenewal(per).c_str(), f.service.renewalCookie(per, false, 2000).c_str());
+    TEST_ASSERT_EQUAL(200, f.service.logout(per).status);
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie(per, false, 3000).c_str());
+
+    // Dopo il logout di tutti i dispositivi
+    per = cookieToken(f.service.login(kRemember, 3000).set_cookie);
+    TEST_ASSERT_EQUAL(200, f.service.logoutAll().status);
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie(per, false, 4000).c_str());
+
+    // Dopo l'espulsione: 9 persistenti, la prima non si rinnova più
+    String first = cookieToken(f.service.login(kRemember, 4000).set_cookie);
+    String last;
+    for (size_t i = 0; i < SessionTable::kMaxPersistentSessions; i++) {
+        last = cookieToken(f.service.login(kRemember, 4001 + i).set_cookie);
+    }
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie(first, false, 5000).c_str());
+    TEST_ASSERT_EQUAL_STRING(expectedRenewal(last).c_str(), f.service.renewalCookie(last, false, 5000).c_str());
+
+    // Dopo il cambio password in STA: il vecchio token del chiamante è chiuso
+    AuthResponse r = f.service.updateCredentials(kNewCreds, last, false, 6000);
+    TEST_ASSERT_EQUAL(200, r.status);
+    String fresh = cookieToken(r.set_cookie);
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie(last, false, 6000).c_str());
+    TEST_ASSERT_EQUAL_STRING(expectedRenewal(fresh).c_str(), f.service.renewalCookie(fresh, false, 6000).c_str());
+
+    // Dopo il reset delle credenziali in AP
+    r = f.service.updateCredentials("{\"username\":\"admin\",\"password\":\"password1\"}", "", true, 7000);
+    TEST_ASSERT_EQUAL(200, r.status);
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie(fresh, false, 7000).c_str());
+}
+
+void test_service_renewal_ap_and_recovery(void) {
+    AuthFixture f;
+    TEST_ASSERT_EQUAL(200, f.service.createInitialCredentials(kCreds, 1000).status);
+    String per = cookieToken(f.service.login(kRemember, 1000).set_cookie);
+
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie(per, true, 2000).c_str());
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie(per, false, 2000, true).c_str());
+    TEST_ASSERT_EQUAL_STRING("", f.service.renewalCookie(per, true, 2000, true).c_str());
+    // Fuori da AP e recupero lo stesso token si rinnova ancora
+    TEST_ASSERT_EQUAL_STRING(expectedRenewal(per).c_str(), f.service.renewalCookie(per, false, 2000).c_str());
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
     RUN_TEST(test_username_length_limits);
@@ -1936,5 +2062,10 @@ int main(int argc, char **argv) {
     RUN_TEST(test_update_sta_invalid_new_values);
     RUN_TEST(test_update_sta_sessions_not_closed);
     RUN_TEST(test_update_invalid_bodies);
+    RUN_TEST(test_session_validate_reports_persistent);
+    RUN_TEST(test_service_renewal_persistent);
+    RUN_TEST(test_service_renewal_not_for_volatile);
+    RUN_TEST(test_service_renewal_not_for_closed_tokens);
+    RUN_TEST(test_service_renewal_ap_and_recovery);
     return UNITY_END();
 }

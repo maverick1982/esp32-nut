@@ -95,6 +95,7 @@ void WebConfigServer::begin(bool isAPMode) {
 
     // Serve explicitly the index.html on root
     server.on("/", HTTP_GET, guarded([this]() {
+        sendSessionRenewal();
         server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
         server.sendHeader("Pragma", "no-cache");
         server.sendHeader("Expires", "-1");
@@ -989,6 +990,7 @@ void WebConfigServer::logVariableRejected(const String& body, bool with_value, c
 }
 
 void WebConfigServer::handleOTAPage() {
+    sendSessionRenewal();
     server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     server.sendHeader("Content-Encoding", "gzip");
     server.send_P(200, "text/html", (const char*)web_asset_update_inlined_html, web_asset_update_inlined_html_len);
@@ -1065,6 +1067,14 @@ WebServer::THandlerFunction WebConfigServer::guarded(WebServer::THandlerFunction
 
 String WebConfigServer::sessionToken() {
     return AuthPolicy::extractCookie(server.header("Cookie"), AuthService::kSessionCookie);
+}
+
+void WebConfigServer::sendSessionRenewal() {
+    // Solo sessioni persistenti valide, mai in AP né nella finestra di recupero; nessuna
+    // scrittura in NVS: i 30 giorni ripartono nel browser
+    uint32_t now = millis();
+    String cookie = auth.renewalCookie(sessionToken(), is_ap_mode, now, recovery.isOpen(now));
+    if (cookie.length() > 0) server.sendHeader("Set-Cookie", cookie);
 }
 
 AuthDecision WebConfigServer::evaluateRequest() {

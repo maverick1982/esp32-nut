@@ -76,7 +76,7 @@ Chosen options: **P3**, **S2** and **T2**.
 * **Persistent** sessions ("remember me"):
   - up to 8, held in RAM and written to the `sessions` blob only on login, logout, logout-all and password change, never on ordinary requests, so there is no flash wear;
   - when the table is full, the oldest entry is evicted;
-  - **absolute expiry is not enforced server-side** (no clock). The 30 days come from the cookie `Max-Age`. Server-side revocation is by logout, logout-all, password change, eviction, or a credential reset in AP.
+  - **absolute expiry is not enforced server-side** (no clock). The 30 days come from the cookie `Max-Age` and count from the last visit: every load of a Web UI page (`/`, `/update`) with a valid persistent session resends the same token with a fresh `Max-Age`, except in AP mode and during the recovery window. The renewal writes nothing to NVS (US-148). Server-side revocation is by logout, logout-all, password change, eviction, or a credential reset in AP.
 * Credential change: all sessions are cleared, the caller's session is kept in STA, and in AP all of them are cleared.
 
 **Login throttling (`LoginThrottle`)**
@@ -89,7 +89,7 @@ Chosen options: **P3**, **S2** and **T2**.
 
 **Headers**
 * `collectHeaders` gains `Cookie`.
-* Cookies are set as `sid=<hex>; Path=/; HttpOnly; SameSite=Strict`, plus `Max-Age=2592000` for "remember me". Logout sends `Max-Age=0`.
+* Cookies are set as `sid=<hex>; Path=/; HttpOnly; SameSite=Strict`, plus `Max-Age=2592000` for "remember me". The page loads of a persistent session send the same cookie again, so the 30 days restart. Logout sends `Max-Age=0`.
 
 **Guard**
 * Every `server.on()` handler is registered through one wrapper, `guarded(handler)`. A route can only be public if it is listed explicitly.

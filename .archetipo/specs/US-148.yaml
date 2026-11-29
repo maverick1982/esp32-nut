@@ -6,7 +6,7 @@ epic:
   title: Connettività di Rete e Configurazione
 priority: MEDIUM
 points: 3
-status: TODO
+status: DONE
 body: |
   #### US-148: "Remember me" rinnovato a ogni visita della Web UI
 
@@ -37,3 +37,11 @@ body: |
 history:
   - status: TODO
     at: "2026-11-23T19:02:30Z"
+  - status: PLANNED
+    at: "2026-11-29T14:25:54Z"
+  - status: IN PROGRESS
+    at: "2026-11-29T14:36:45Z"
+  - status: REVIEW
+    at: "2026-11-29T14:45:01Z"
+  - status: DONE
+    at: "2026-11-29T16:42:17Z"

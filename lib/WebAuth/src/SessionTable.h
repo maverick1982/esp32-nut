@@ -27,8 +27,9 @@ public:
     // Nuova sessione: restituisce il token esadecimale (32 caratteri)
     String create(uint32_t now, bool persistent = false);
     // Valida il token; per le volatili aggiorna last_seen e libera quelle scadute.
-    // Non scrive mai sullo storage
-    bool validate(const String& token, uint32_t now);
+    // Con persistent non nullo vi scrive se la sessione valida è persistente (false
+    // in tutti gli altri casi, US-148). Non scrive mai sullo storage
+    bool validate(const String& token, uint32_t now, bool* persistent = nullptr);
     // false solo se si è rimossa una persistente e il salvataggio è fallito
     bool remove(const String& token);
     // Chiude tutte le sessioni, volatili e persistenti, e svuota lo storage;
