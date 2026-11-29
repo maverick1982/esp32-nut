@@ -2140,6 +2140,35 @@ body.auth-page {
     line-height: 1.5;
 }
 
+/* Login page: "Forgot your password?" steps (US-149) */
+.forgot-panel {
+    margin-top: 0.75rem;
+    padding: 0.9rem 1rem;
+    background: rgba(0, 0, 0, 0.25);
+    border: 1px solid var(--bg-panel-border);
+    border-radius: var(--border-radius);
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    line-height: 1.5;
+}
+.forgot-panel[hidden], .forgot-procedure[hidden], .forgot-title[hidden] { display: none; }
+.forgot-procedure + .forgot-procedure {
+    margin-top: 1rem;
+    padding-top: 0.9rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+.forgot-title {
+    margin: 0 0 0.5rem;
+    color: var(--text-primary);
+    font-size: 0.82rem;
+    font-weight: 500;
+}
+.forgot-panel ol { margin: 0; padding-left: 1.2rem; list-style: decimal; }
+.forgot-panel li + li { margin-top: 0.35rem; }
+.forgot-panel code { color: var(--text-primary); font-family: var(--font-mono); }
+.forgot-panel strong { color: var(--text-primary); font-weight: 500; }
+.forgot-note { margin-top: 0.6rem; font-size: 0.75rem; }
+
 /* Sidebar session row: under the Wi-Fi / UPS indicators, hidden in AP mode */
 .sidebar-session {
     display: flex;

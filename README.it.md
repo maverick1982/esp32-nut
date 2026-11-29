@@ -295,7 +295,7 @@ La Web UI è protetta da nome utente e password.
 - **Modalità Access Point** (doppio reset entro 3 secondi): la Web UI è accessibile senza login, come prima. Dà accesso completo: credenziali, impostazioni NUT, OTA, comandi e parametri dell'UPS. Tieni la finestra Access Point breve.
 - ⚠️ **HTTP in chiaro**: la Web UI è servita in HTTP, quindi le password viaggiano non cifrate sulla rete. Usala su una rete locale fidata e non riutilizzare una password usata altrove.
 - **Cambiare le credenziali**: apri la scheda **Web Login** (barra laterale, dopo **Board Settings**), inserisci la password attuale e il nuovo nome utente/password. Il salvataggio disconnette tutti gli altri dispositivi; quello in uso resta connesso.
-- **Password dimenticata**:
+- **Password dimenticata** (il link **Forgot your password?** sotto il form di accesso mostra i passi per la tua scheda, anche per l'ESP32-P4, che non ha l'access point):
   1. Doppio reset entro 3 secondi: la scheda si avvia come access point `NUT_ESP32_Config` (password `12345678`).
   2. Collegati, apri la Web UI e vai alla scheda **Web Login**.
   3. Imposta le nuove credenziali con **Reset credentials** (senza la password attuale). Tutte le sessioni vengono chiuse.

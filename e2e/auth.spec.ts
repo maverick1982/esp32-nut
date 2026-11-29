@@ -36,6 +36,10 @@ interface AuthMock {
   /** US-091: recovery window open (board without Wi-Fi after a double reset) */
   recovery: boolean;
   recoveryRemainingS: number;
+  /** US-149: recovery_method in the status ("access_point" / "recovery_window"), omitted when undefined */
+  recoveryMethod?: string;
+  /** US-149: the status answers 500 */
+  statusFails: boolean;
 }
 
 function defaultMock(): AuthMock {
@@ -56,6 +60,8 @@ function defaultMock(): AuthMock {
     createRace: null,
     recovery: false,
     recoveryRemainingS: 0,
+    recoveryMethod: undefined,
+    statusFails: false,
   };
 }
 
@@ -66,11 +72,15 @@ let mock: AuthMock;
 async function mockApi(page: Page) {
   await page.route('**/api/auth/status', route => {
     mock.statusHits++;
+    if (mock.statusFails) {
+      return route.fulfill({ status: 500, json: { error: 'internal' } });
+    }
     const body: Record<string, unknown> = {
       configured: mock.configured,
       authenticated: mock.authenticated,
       ap_mode: mock.apMode,
     };
+    if (mock.recoveryMethod !== undefined) body.recovery_method = mock.recoveryMethod;
     if (mock.authenticated) body.username = USER;
     if (mock.recovery) {
       body.recovery = true;
@@ -534,5 +544,113 @@ test.describe('Recovery window on boards without Wi-Fi (US-091)', () => {
     await expect(page.locator('#create-title')).toHaveText('Create credentials');
     await expect(page.locator('#create-badge')).toHaveText('First use');
     await expect(page.locator('#recovery-signin')).toBeHidden();
+  });
+});
+
+test.describe('Forgot your password (US-149)', () => {
+  test.beforeEach(async ({ page }) => {
+    mock = defaultMock();
+    await serveIndex(page);
+    await serveLogin(page);
+    await mockApi(page);
+  });
+
+  test('boards with Wi-Fi: the link opens and closes the access point steps on the page', async ({ page }) => {
+    mock.recoveryMethod = 'access_point';
+    await page.goto(LOGIN);
+    await expect(page.locator('#view-signin')).toBeVisible();
+    await expect.poll(() => mock.statusHits).toBeGreaterThanOrEqual(1);
+
+    const link = page.locator('#link-forgot');
+    const panel = page.locator('#forgot-panel');
+    await expect(link).toBeVisible();
+    await expect(link).toHaveText('Forgot your password?');
+    await expect(link).toHaveAttribute('aria-expanded', 'false');
+    await expect(panel).toBeHidden();
+
+    await link.click();
+    await expect(panel).toBeVisible();
+    await expect(link).toHaveAttribute('aria-expanded', 'true');
+    const wifi = page.locator('#forgot-wifi');
+    await expect(wifi).toBeVisible();
+    await expect(wifi).toContainText('twice within 3 seconds');
+    await expect(wifi).toContainText('NUT_ESP32_Config');
+    await expect(wifi).toContainText('12345678');
+    await expect(wifi).toContainText('Web Login');
+    await expect(wifi).toContainText('Reset credentials');
+    await expect(wifi).toContainText('NUT clients cannot reach the board');
+    await expect(wifi).toContainText('10 minutes after the last device leaves');
+    await expect(page.locator('#forgot-nowifi')).toBeHidden();
+    // One procedure: no titles
+    await expect(page.locator('.forgot-title')).toHaveCount(2);
+    await expect(page.locator('.forgot-title').first()).toBeHidden();
+    await expect(page.locator('.forgot-title').last()).toBeHidden();
+
+    await link.click();
+    await expect(panel).toBeHidden();
+    await expect(link).toHaveAttribute('aria-expanded', 'false');
+    await expect(page).toHaveURL(LOGIN);
+  });
+
+  test('boards without Wi-Fi: the recovery window steps', async ({ page }) => {
+    mock.recoveryMethod = 'recovery_window';
+    await page.goto(LOGIN);
+    await expect.poll(() => mock.statusHits).toBeGreaterThanOrEqual(1);
+
+    await page.locator('#link-forgot').click();
+    const noWifi = page.locator('#forgot-nowifi');
+    await expect(noWifi).toBeVisible();
+    await expect(noWifi).toContainText('twice within 3 seconds');
+    await expect(noWifi).toContainText('10 minutes');
+    await expect(noWifi).toContainText('without the current password');
+    await expect(noWifi).toContainText('current credentials keep working');
+    await expect(page.locator('#forgot-wifi')).toBeHidden();
+    await expect(page.locator('.forgot-title').last()).toBeHidden();
+    await expect(page).toHaveURL(LOGIN);
+  });
+
+  for (const c of [
+    { name: 'no recovery_method in the status', fails: false },
+    { name: 'status request failed', fails: true },
+  ]) {
+    test(`no status (${c.name}): both procedures with their titles`, async ({ page }) => {
+      mock.statusFails = c.fails;
+      await page.goto(LOGIN);
+      await expect.poll(() => mock.statusHits).toBeGreaterThanOrEqual(1);
+      await expect(page.locator('#view-signin')).toBeVisible();
+
+      await page.locator('#link-forgot').click();
+      await expect(page.locator('#forgot-wifi')).toBeVisible();
+      await expect(page.locator('#forgot-nowifi')).toBeVisible();
+      await expect(page.locator('.forgot-title').first()).toHaveText('Boards with Wi-Fi (ESP32-S3, Nano ESP32)');
+      await expect(page.locator('.forgot-title').last()).toHaveText('Boards without Wi-Fi (ESP32-P4)');
+      await expect(page.locator('.forgot-title').first()).toBeVisible();
+      await expect(page.locator('.forgot-title').last()).toBeVisible();
+    });
+  }
+
+  test('the link is not offered on first use', async ({ page }) => {
+    mock.configured = false;
+    mock.recoveryMethod = 'access_point';
+    await page.goto(LOGIN);
+    await expect(page.locator('#view-create')).toBeVisible();
+    await expect(page.locator('#create-title')).toHaveText('Create credentials');
+    await expect(page.locator('#link-forgot')).toBeHidden();
+    await expect(page.locator('#forgot-panel')).toBeHidden();
+  });
+
+  test('the link is not offered during the recovery window, not even on Sign in', async ({ page }) => {
+    mock.recovery = true;
+    mock.recoveryRemainingS = 600;
+    mock.recoveryMethod = 'recovery_window';
+    await page.goto(LOGIN);
+    await expect(page.locator('#create-title')).toHaveText('Reset credentials');
+    await expect(page.locator('#link-forgot')).toBeHidden();
+
+    await page.locator('#link-signin').click();
+    await expect(page.locator('#view-signin')).toBeVisible();
+    await expect(page.locator('#forgot-row')).toBeHidden();
+    await expect(page.locator('#link-forgot')).toBeHidden();
+    await expect(page.locator('#forgot-panel')).toBeHidden();
   });
 });

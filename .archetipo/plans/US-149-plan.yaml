@@ -1,0 +1,211 @@
+schema: archetipo/plan/v2
+spec_code: US-149
+body: |-
+  ## Soluzione Tecnica
+
+  La procedura di recupero non cambia (PDR 0001 D6, PDR 0002 D5, US-091): la spec la rende visibile nella pagina `/login`. Servono un campo nuovo in `/api/auth/status` e un pannello apribile sotto il form "Sign in".
+
+  - **Campo `recovery_method`**: `GET /api/auth/status` restituisce sempre `"recovery_method":"access_point"` (schede con Wi-Fi) oppure `"recovery_method":"recovery_window"` (schede senza Wi-Fi), in ogni stato (configurato o no, autenticato o no, AP, finestra aperta). Posizione nel JSON: subito dopo `ap_mode`, prima di `username` e dei campi `recovery*`. Il valore dice solo se la scheda ha il Wi-Fi: niente modello, niente dati di rete (rischio accettato nella spec).
+  - **Logica in `lib/WebAuth`**: `AuthService` riceve `enum class RecoveryMethod : uint8_t { AccessPoint, RecoveryWindow };` (dentro la classe) e `void setRecoveryMethod(RecoveryMethod m)`, membro privato `recovery_method_` con default `AccessPoint`. `status()` scrive il campo dal membro. La firma di `status()` non cambia: niente sesto parametro, così le chiamate esistenti restano invariate. La libreria non conosce le schede: il valore lo imposta il web server.
+  - **Web server**: in `WebConfigServer::begin()` una riga `auth.setRecoveryMethod(board().has_wifi ? AuthService::RecoveryMethod::AccessPoint : AuthService::RecoveryMethod::RecoveryWindow);`, prima della registrazione delle rotte. `board().has_wifi` è lo stesso criterio che già toglie `/api/wifi/connect` e decide la finestra di recupero (US-091/092): ESP32-S3 (anche con W5500) e Nano ESP32 → access point; ESP32-P4 → finestra.
+  - **Pagina di login** (`data/www/login.html`, `login.js`, `bundle.css`): dentro `#view-signin`, dopo il `</form>`, un paragrafo `#forgot-row` (classe `auth-fineprint`) con il bottone `#link-forgot` (classe `inline-link`, `type="button"`, `aria-expanded="false"`, `aria-controls="forgot-panel"`, testo `Forgot your password?`) e il pannello `#forgot-panel` (`hidden`) con due blocchi: `#forgot-wifi` (`data-method="access_point"`) e `#forgot-nowifi` (`data-method="recovery_window"`). Ogni blocco ha un titolo `h3` (`Boards with Wi-Fi (ESP32-S3, Nano ESP32)` e `Boards without Wi-Fi (ESP32-P4)`) e una lista `ol`. Il click sul link apre/chiude il pannello e aggiorna `aria-expanded`; nessuna navigazione, l'URL non cambia. Non serve un mockup: è un blocco apribile dentro la card esistente, con stili `auth-*` già presenti.
+  - **Scelta della procedura** in `loadStatus()`: `status.recovery_method === 'access_point'` → solo Wi-Fi; `=== 'recovery_window'` → solo senza Wi-Fi; qualunque altro caso (fetch fallita, risposta non ok, `{}`, valore sconosciuto) → entrambe. I titoli `h3` si vedono solo quando le procedure sono due (con una sola il titolo è superfluo); la logica sta in una funzione `applyRecoveryMethod(method)` che imposta `hidden` sui blocchi e sui titoli. Il valore di default prima della risposta è "entrambe".
+  - **Dove il link non compare**: il form "Create credentials" (primo uso e finestra di recupero) sta in `#view-create`, quindi il link, che sta in `#view-signin`, non c'è. Durante la finestra di recupero l'utente può passare a "Sign in" con `#link-signin`: lì `#forgot-row` e `#forgot-panel` sono nascosti (`hidden = recoveryMode`, impostato in `applyCreateMode`).
+  - **Testi** (inglese, come la Web UI). Schede con Wi-Fi: 1) `Power-cycle the board twice within 3 seconds (double reset).` 2) `Connect to the access point <code>NUT_ESP32_Config</code> (password <code>12345678</code>) and open the Web UI.` 3) `Go to the <strong>Web Login</strong> tab and use <strong>Reset credentials</strong>: the current password is not needed.` più una nota (`auth-fineprint` dentro il blocco): `While the access point is on, NUT clients cannot reach the board. It goes back to the home network when restarted, or by itself 10 minutes after the last device leaves the access point.` Schede senza Wi-Fi: 1) `Power-cycle the board twice within 3 seconds (double reset).` 2) `For the next 10 minutes, reload this page: it lets you create new credentials without the current password.` 3) `If nobody replaces them, the current credentials keep working.`
+  - **Pagine incorporate**: dopo le modifiche a `data/www/*` si esegue a mano `python scripts/embed_web.py` (rigenera `login_inlined.html`, `index_inlined.html`, `include/network/web_assets.h` e il suo hash; il pre-script di PlatformIO non lo fa).
+  - **Documentazione**: ADR 0009 (riga 109, campi di `/api/auth/status`) aggiunge `recovery_method`; README.md e README.it.md, voce **Forgotten password** / **Password dimenticata**, citano il link della pagina di login. Il manuale utente è fuori dal piano.
+  - **Fuori perimetro**: cambiare la procedura (durate, AP, password dell'AP), mostrare l'IP dell'AP o il modello della scheda, una pagina separata di recupero.
+
+  ---
+
+  ## Strategia di Test
+
+  - **Test nativi (Unity, `test/test_web_auth`)**: le 7 stringhe esatte di `test_service_status` e `test_status_recovery_fields` si aggiornano con `"recovery_method":"access_point"` dopo `ap_mode` (default). Nuovo `test_status_recovery_method`: default `access_point` senza credenziali, configurato non autenticato, autenticato (con `username` dopo il campo), in AP; dopo `setRecoveryMethod(RecoveryWindow)` le stesse risposte con `recovery_window`, e con la finestra aperta il JSON esatto `{"configured":true,"authenticated":false,"ap_mode":false,"recovery_method":"recovery_window","recovery":true,"recovery_remaining_s":540}`; `setRecoveryMethod(AccessPoint)` riporta `access_point`. Le stringhe esatte provano che il campo non aggiunge altro (niente modello, niente rete).
+  - **E2E Playwright (`e2e/auth.spec.ts`)**, framework già presente, pagine reali servite da `e2e/support/webui.ts` e API simulate con `page.route`. Il mock di `/api/auth/status` riceve `recoveryMethod?: string` (scritto nel body solo se definito) e `statusFails: boolean` (risposta 500). Scenari, nel nuovo `test.describe('Forgot your password (US-149)')`:
+    1. scheda con Wi-Fi: `#link-forgot` visibile con testo `Forgot your password?`, pannello nascosto; click → pannello visibile, `aria-expanded="true"`, `#forgot-wifi` visibile con `NUT_ESP32_Config`, `12345678`, `Web Login`, `Reset credentials`, `NUT clients cannot reach`, `10 minutes`; `#forgot-nowifi` nascosto; titoli nascosti; secondo click → pannello nascosto, `aria-expanded="false"`; URL sempre `http://esp32.local/login`;
+    2. scheda senza Wi-Fi: dopo il click solo `#forgot-nowifi`, con `3 seconds`, `10 minutes`, `without the current password`, `keep working`;
+    3. stato assente: con `{}` (nessun campo) e con lo status in 500 compaiono entrambe le procedure con i due titoli;
+    4. vista di creazione: con `configured: false` il link non è visibile; con la finestra di recupero aperta il link non è visibile né nella vista "Reset credentials" né dopo `#link-signin` nella vista "Sign in".
+    I test esistenti di `auth.spec.ts` devono restare verdi (il catch-all risponde `{}` e la pagina mostra entrambe le procedure solo se si apre il pannello).
+  - **Regressione**: suite nativa completa; `npx playwright test e2e/auth.spec.ts` e poi la suite e2e completa; build `esp32-s3-standard` ed `esp32-p4-eth` da PowerShell.
+  - **Demo**: incremento filmabile (link e passi nella pagina di login con lo stato mockato); se e come registrarla lo decide `archetipo-review`.
+  - **Prova sulla scheda** (solo in revisione e solo dopo un sì esplicito dell'utente): sulla scheda di test ESP32-S3, `/api/auth/status` contiene `"recovery_method":"access_point"` e la pagina di login mostra solo la procedura con Wi-Fi.
+tasks:
+  - id: TASK-01
+    title: Campo recovery_method in AuthService::status e impostazione dal web server
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** `/api/auth/status` dice il metodo di recupero della scheda (`access_point` o `recovery_window`), senza altri dati.
+
+      **Leggere:** `lib/WebAuth/src/AuthService.h` (commento e firma di `status`, sezione private), `lib/WebAuth/src/AuthService.cpp` (`AuthService::status`, circa riga 225), `include/network/web_config_server.h`, `src/network/web_config_server.cpp` (`begin`, riga 65; uso di `board().has_wifi` a riga 114).
+
+      **Passi:**
+      1. `AuthService.h`, parte pubblica: `enum class RecoveryMethod : uint8_t { AccessPoint, RecoveryWindow };` con commento (metodo di recupero delle credenziali dimenticate: access point sulle schede con Wi-Fi, finestra di recupero su quelle senza, US-091/US-149) e `void setRecoveryMethod(RecoveryMethod m) { recovery_method_ = m; }`. Parte privata: `RecoveryMethod recovery_method_ = RecoveryMethod::AccessPoint;` (inizializzatore di membro non statico: compatibile con GCC 5.1).
+      2. Aggiornare il commento di `status`: `{configured, authenticated, ap_mode, recovery_method[, username]}`, più `recovery` e `recovery_remaining_s` con la finestra aperta.
+      3. `AuthService.cpp`, in `status()`: subito dopo `doc["ap_mode"] = ap_mode;` aggiungere `doc["recovery_method"] = recovery_method_ == RecoveryMethod::RecoveryWindow ? "recovery_window" : "access_point";`.
+      4. `web_config_server.cpp`, in `begin()` prima della registrazione delle rotte: `auth.setRecoveryMethod(board().has_wifi ? AuthService::RecoveryMethod::AccessPoint : AuthService::RecoveryMethod::RecoveryWindow);` con un commento di una riga (US-149).
+
+      **Non modificare:** la firma di `status()`, l'ordine degli altri campi, `handleAuthStatus()`, `AuthPolicy`.
+
+      ## File Coinvolti
+      - lib/WebAuth/src/AuthService.h — enum RecoveryMethod, setter, membro, commento di status
+      - lib/WebAuth/src/AuthService.cpp — campo recovery_method in status()
+      - src/network/web_config_server.cpp — setRecoveryMethod in begin()
+
+      ## Verifica
+      In Git Bash con `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH"`: `pio test -e native -f test_web_auth` compila (i test con le stringhe esatte falliranno finché TASK-02 non li aggiorna: è atteso).
+
+      ## Criteri di Completamento
+      - [ ] status() scrive recovery_method dopo ap_mode in ogni stato
+      - [ ] Default access_point, recovery_window dopo setRecoveryMethod(RecoveryWindow)
+      - [ ] begin() imposta il metodo da board().has_wifi
+      - [ ] Nessun altro campo nuovo nella risposta
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-01
+  - id: TASK-02
+    title: Test nativi di recovery_method in test_web_auth
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** provare il campo nuovo con stringhe JSON esatte, che dimostrano anche che non rivela altro.
+
+      **Leggere:** `test/test_web_auth/test_main.cpp`: `test_service_status` (righe 895-932), `test_status_recovery_fields` (righe 1503-1515), `AuthFixture`, `kCreds`, `cookieToken`, registrazione `RUN_TEST` in fondo.
+
+      **Passi:**
+      1. Aggiornare le 7 stringhe esatte (righe 904, 907, 914, 920, 926, 931, 1510) inserendo `\"recovery_method\":\"access_point\"` subito dopo `\"ap_mode\":<bool>` (prima di `username` e di `recovery`).
+      2. Nuovo `test_status_recovery_method` nella sezione US-091 (o in una sezione `// --- Recovery method on the login page (US-149) ---`), con `AuthFixture`:
+         - senza credenziali: body esatto `{"configured":false,"authenticated":false,"ap_mode":false,"recovery_method":"access_point"}`;
+         - `setRecoveryMethod(AuthService::RecoveryMethod::RecoveryWindow)`: stesso stato → `..."recovery_method":"recovery_window"}`; in AP (`ap_mode = true`) → `"ap_mode":true,"recovery_method":"recovery_window"`;
+         - credenziali create, `sessions.clear()`, login: autenticato → `{"configured":true,"authenticated":true,"ap_mode":false,"recovery_method":"recovery_window","username":"admin"}`;
+         - finestra aperta (`status("", false, now, true, 540)`) → `{"configured":true,"authenticated":false,"ap_mode":false,"recovery_method":"recovery_window","recovery":true,"recovery_remaining_s":540}`;
+         - `setRecoveryMethod(AccessPoint)` → di nuovo `access_point`.
+      3. Registrare il test con `RUN_TEST`.
+
+      ## File Coinvolti
+      - test/test_web_auth/test_main.cpp — stringhe aggiornate, nuovo test e RUN_TEST
+
+      ## Verifica
+      `pio test -e native -f test_web_auth` verde; poi la suite nativa completa `pio test -e native` (stesso PATH di TASK-01).
+
+      ## Criteri di Completamento
+      - [ ] Le 7 stringhe esistenti includono recovery_method e passano
+      - [ ] test_status_recovery_method registrato e verde, con confronti di stringhe esatte
+      - [ ] Suite nativa completa verde
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-02
+  - id: TASK-03
+    title: Link "Forgot your password?" e pannello dei passi nella pagina di login, pagine rigenerate
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** sotto il form "Sign in" un link apre e chiude, senza navigare, i passi di recupero adatti alla scheda.
+
+      **Leggere:** `data/www/login.html` (sezione `#view-signin`, righe 20-76; `#recovery-signin` riga 150), `data/www/login.js` (`applyCreateMode`, `loadStatus`, listener di `#link-signin`), `data/www/bundle.css` (`.auth-fineprint` riga 2127, `.inline-link` riga 2262, `.auth-lead`), `scripts/inline_web.py`, `scripts/embed_web.py`.
+
+      **Passi:**
+      1. `login.html`, dentro `#view-signin` dopo `</form>`: `<p class="auth-fineprint" id="forgot-row"><button type="button" class="inline-link" id="link-forgot" aria-expanded="false" aria-controls="forgot-panel">Forgot your password?</button></p>` e `<div class="forgot-panel" id="forgot-panel" hidden>` con due blocchi `<div class="forgot-procedure" id="forgot-wifi" data-method="access_point">` e `id="forgot-nowifi" data-method="recovery_window"`, ciascuno con `<h3 class="forgot-title">` (`Boards with Wi-Fi (ESP32-S3, Nano ESP32)` / `Boards without Wi-Fi (ESP32-P4)`) e una `<ol>` con i testi esatti della sezione Soluzione Tecnica del piano; nel blocco Wi-Fi anche la nota `<p class="auth-fineprint">` sull'access point. Commento HTML di una riga (US-149).
+      2. `bundle.css`, vicino agli stili `auth-*`: `.forgot-panel` (margine sopra, testo `var(--text-secondary)`, `font-size: 0.82rem`, `line-height: 1.5`), `.forgot-procedure + .forgot-procedure` (spazio), `.forgot-title` (`font-size: 0.85rem`, `color: var(--text-primary)`), `.forgot-panel ol` (padding a sinistra, spazio tra le voci), `.forgot-panel code`/`strong` come in `.net-section .auth-fineprint code`; `#forgot-row` senza bordo superiore duplicato se serve. Regola `[hidden]` esplicita se un display la sovrascrive.
+      3. `login.js`: funzione `applyRecoveryMethod(method)`: `wifi = method !== 'recovery_window'`, `nowifi = method !== 'access_point'`; `#forgot-wifi.hidden = !wifi`, `#forgot-nowifi.hidden = !nowifi`; i `.forgot-title` hanno `hidden = !(wifi && nowifi)`. Chiamata all'avvio con `undefined` (entrambe) e in `loadStatus()` con `status.recovery_method` (stringa o undefined; con fetch fallita `status` resta `{}`). Listener su `#link-forgot`: inverte `#forgot-panel.hidden` e imposta `aria-expanded`. In `applyCreateMode(recovery, …)`: `#forgot-row.hidden = recovery` e, se `recovery`, anche `#forgot-panel.hidden = true` con `aria-expanded="false"`.
+      4. Da `D:\esp32-nut`: `python scripts/embed_web.py` (rigenera `data/www/login_inlined.html`, `data/www/index_inlined.html`, `include/network/web_assets.h`, `include/network/.web_assets.hash`).
+
+      **Non modificare:** il form di login, `#view-create`, le chiamate API esistenti, `?v=1.2.0` nei tag (gli script di inline li cercano esattamente).
+
+      ## File Coinvolti
+      - data/www/login.html — link e pannello in #view-signin
+      - data/www/login.js — applyRecoveryMethod, toggle, nascondere in recupero
+      - data/www/bundle.css — stili del pannello
+      - data/www/login_inlined.html — rigenerato
+      - data/www/index_inlined.html — rigenerato (stesso bundle.css)
+      - include/network/web_assets.h — rigenerato
+      - include/network/.web_assets.hash — rigenerato
+
+      ## Verifica
+      Da PowerShell: `~/.platformio/penv/Scripts/pio.exe run -e esp32-s3-standard` e `-e esp32-p4-eth` senza errori. `npx playwright test e2e/auth.spec.ts`: i test esistenti restano verdi.
+
+      ## Criteri di Completamento
+      - [ ] Il link apre e chiude il pannello senza cambiare URL, con aria-expanded coerente
+      - [ ] access_point → solo Wi-Fi, recovery_window → solo senza Wi-Fi, altro → entrambe con i titoli
+      - [ ] Link nascosto nella finestra di recupero anche nella vista Sign in; assente nella vista di creazione
+      - [ ] Testi in inglese come nel piano
+      - [ ] Pagine incorporate rigenerate, build S3 e P4 ok
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-03
+  - id: TASK-04
+    title: Test e2e Playwright del link e dei passi di recupero
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire con Playwright link, passi per i due tipi di scheda, stato assente e assenza del link nella creazione e nel recupero.
+
+      **Leggere:** `e2e/auth.spec.ts` (`AuthMock`, `defaultMock`, `mockApi`, describe US-091), `e2e/support/webui.ts` (`serveLogin`, catch-all che risponde `{}`).
+
+      **Passi:**
+      1. `AuthMock`: aggiungere `recoveryMethod?: string` e `statusFails: boolean` (default `undefined` e `false`). Nel route di `/api/auth/status`: se `statusFails` → `route.fulfill({ status: 500, json: { error: 'internal' } })`; altrimenti scrivere `body.recovery_method = mock.recoveryMethod` dopo `ap_mode` solo se definito.
+      2. Nuovo `test.describe('Forgot your password (US-149)')` con lo stesso `beforeEach` del describe US-091, e i test:
+         - `boards with Wi-Fi: the link opens and closes the access point steps on the page`: `recoveryMethod = 'access_point'`; link visibile con testo `Forgot your password?`, `#forgot-panel` nascosto; click → visibile, `aria-expanded` `true`, `#forgot-wifi` visibile e contiene `NUT_ESP32_Config`, `12345678`, `Web Login`, `Reset credentials`, `NUT clients cannot reach`, `10 minutes`; `#forgot-nowifi` nascosto; `.forgot-title` nascosti; secondo click → pannello nascosto, `aria-expanded` `false`; `toHaveURL(LOGIN)`.
+         - `boards without Wi-Fi: the recovery window steps`: `recoveryMethod = 'recovery_window'`; dopo il click `#forgot-nowifi` visibile con `3 seconds`, `10 minutes`, `without the current password`, `keep working`; `#forgot-wifi` nascosto.
+         - `no status: both procedures`: due casi (campo assente; `statusFails = true`), dopo il click entrambi i blocchi e i due titoli visibili.
+         - `the link is not offered while creating credentials`: `configured = false` → `#view-create` visibile e `#link-forgot` non visibile; `recovery = true`, `recoveryRemainingS = 600` → `#link-forgot` non visibile, poi `#link-signin` → `#view-signin` visibile e `#forgot-row` nascosto.
+
+      ## File Coinvolti
+      - e2e/auth.spec.ts — mock esteso e nuovo describe
+
+      ## Verifica
+      `npx playwright test e2e/auth.spec.ts` verde, poi la suite e2e completa `npx playwright test`.
+
+      ## Criteri di Completamento
+      - [ ] I quattro scenari (con i due casi di stato assente) sono presenti e verdi
+      - [ ] I test esistenti di auth.spec.ts restano verdi
+      - [ ] Suite e2e completa verde
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-04
+  - id: TASK-05
+    title: 'ADR 0009 e README: campo recovery_method e link della pagina di login'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** documentare il campo nuovo e far sapere ai lettori dei README che la pagina di login mostra i passi.
+
+      **Leggere:** `docs/adr/0009-web-ui-authentication.md` (riga 109), `README.md` e `README.it.md` (voce **Forgotten password** / **Password dimenticata**, riga 298).
+
+      **Passi:**
+      1. ADR 0009 riga 109: aggiungere `recovery_method` (`access_point` on boards with Wi-Fi, `recovery_window` on boards without, US-149) all'elenco dei campi, con una frase: it only tells whether the board has Wi-Fi, which its behaviour reveals anyway. Stile dell'ADR (inglese, frasi brevi).
+      2. README.md, voce **Forgotten password**: aggiungere in testa o in coda alla voce una frase: the **Forgot your password?** link under the sign-in form shows these steps for your board. README.it.md, stessa posizione: il link **Forgot your password?** sotto il form di accesso mostra questi passi per la tua scheda. Stesso contenuto nei due file.
+
+      ## File Coinvolti
+      - docs/adr/0009-web-ui-authentication.md — campi di /api/auth/status
+      - README.md — voce Forgotten password
+      - README.it.md — voce Password dimenticata
+
+      ## Verifica
+      `git diff` sui tre file: nessun'altra frase cambiata, README inglese e italiano allineati.
+
+      ## Criteri di Completamento
+      - [ ] ADR 0009 elenca recovery_method con i due valori
+      - [ ] README.md e README.it.md citano il link della pagina di login, allineati
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-05

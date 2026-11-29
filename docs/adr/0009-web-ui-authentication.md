@@ -106,7 +106,7 @@ Chosen options: **P3**, **S2** and **T2**.
 **Public routes**
 * `GET /login`: a self-contained page, inlined by the existing `scripts/embed_web.py` pipeline like `update.html`.
 * `POST /api/auth/login` `{username, password, remember}` → 200 with `Set-Cookie`, 401, or 429.
-* `GET /api/auth/status` → `{configured, authenticated, username, ap_mode}`. It never reveals whether a username exists.
+* `GET /api/auth/status` → `{configured, authenticated, username, ap_mode, recovery_method}`. It never reveals whether a username exists. `recovery_method` is `access_point` on boards with Wi-Fi and `recovery_window` on boards without (US-149): the login page uses it to show the recovery steps behind "Forgot your password?". It only tells whether the board has Wi-Fi, which its behaviour reveals anyway.
 * `POST /api/auth/logout` (current session). Public and idempotent: it removes the session named by the cookie, if any, and always answers 200 with the clearing cookie, so an already expired session can still log out cleanly. It cannot affect another session, because it only acts on the caller's own cookie (`SameSite=Strict`, JSON content type required).
 
 **Authenticated routes**
