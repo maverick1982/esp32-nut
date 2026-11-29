@@ -6,7 +6,7 @@ epic:
   title: Connettività di Rete e Configurazione
 priority: MEDIUM
 points: 3
-status: TODO
+status: DONE
 body: |
   #### US-150: Controllo aggiornamenti senza task permanente e con la guardia di memoria
 
@@ -33,7 +33,16 @@ body: |
   - **Origine:** analisi della heap del 2026-11-27 (`update_service.cpp:57`, `:267-268`, `:283`); la PR #166 costa 8-12 KB di heap.
   - **Ipotesi da verificare:** il minimo di 48-50 KB su main viene dalla sessione TLS di `check()` (46-52 KB).
   - **Misura del 2026-11-28 (conferma l'ipotesi):** sull'Eaton 3S con la build di prova hotplug-v2 (S3, main e8194b3 + i branch di #36 e #163), campionando `/api/system-status` ogni secondo, la heap minima non si muove nei ricollegamenti USB (86-88 KB) e crolla solo a uptime 123-125 s, cioè al primo controllo automatico (`FIRST_CHECK_MS`, 2 minuti dopo la rete): heap libera 107 → 47 KB per circa 2 s, minima 22,9 KB, blocco massimo 31,7 KB; poi di nuovo 107 KB. La sessione TLS di `check()` pesa quindi circa 60 KB al picco. In tre avvii la minima è finita a 22,9, 26,1 e 28,6 KB, sempre 2-3 minuti dopo l'avvio; probabilmente da lì viene anche il minimo di 35,8 KB misurato sulla PR #166.
+  - **Misura dopo l'implementazione (2026-11-28, `docs/test-results/US-150/field.md`):** Eaton 3S, un avvio per configurazione, letture a 10 minuti. main: libera 106,7 KB, minima 42,3 KB, blocco massimo 52,2 KB. US-150: libera 124,1 KB (+17,4 KB), minima 47,8 KB, blocco 67,6 KB. US-150 con il controllo automatico spento: libera 124,2 KB, minima 116,2 KB, blocco 81,9 KB, quindi la sessione TLS del controllo pesa circa 68 KB sulla heap minima. Controllo manuale ok (heap uguale prima e dopo); installazione online non provata (nessuna release per una build `dev`).
   - **Fuori ambito:** dimensioni dei buffer mbedTLS e `custom_sdkconfig`.
 history:
   - status: TODO
     at: "2026-11-27T21:59:21Z"
+  - status: PLANNED
+    at: "2026-11-28T15:41:17Z"
+  - status: IN PROGRESS
+    at: "2026-11-28T15:42:59Z"
+  - status: REVIEW
+    at: "2026-11-28T16:41:08Z"
+  - status: DONE
+    at: "2026-11-28T16:44:44Z"

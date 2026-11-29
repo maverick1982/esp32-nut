@@ -3,6 +3,7 @@
 #include "network/web_config_server.h"
 #include "core/app_logger.h"
 #include "core/crash_diag.h"
+#include "core/task_stack_probe.h"
 #include "core/driver_var_store.h"
 #include <Preferences.h>
 #include "esp_task_wdt.h"
@@ -17,7 +18,7 @@
 #include "core/auto_shutdown.h"
 #include "NetBootPlan.h"
 #include "core/log_dispatcher.h"
-#include "core/update_service.h"
+#include "core/update_settings.h"
 #include "core/log_settings_store.h"
 #include "network/syslog_output.h"
 #include "network/ntp_clock.h"
@@ -46,7 +47,7 @@ static std::vector<NutOverride> nut_overrides;
 // Remote logging (US-116, ADR 0012): queue + log task, syslog output, settings in NVS
 // "logout"
 static LogDispatcher log_dispatcher;
-static UpdateService update_service;
+static UpdateSettings update_settings;
 static SyslogOutput syslog_output;
 static LogSettingsStore log_settings_store;
 
@@ -148,8 +149,11 @@ void setup() {
     CrashDiag::begin();
 
     // Log queue before the first line: the boot log reaches the remote outputs once the
-    // network is up (US-116). The task starts later, when the outputs are configured
-    if (log_dispatcher.init()) AppLogger::setForwarder(&LogDispatcher::forward, &log_dispatcher);
+    // network is up (US-116). The task starts later, when the outputs are configured.
+    // Only with syslog on: off (the default) there is no queue and no task, about 14 KB
+    // of heap; the Web UI creates them when it turns syslog on (US-151)
+    const SyslogSettings boot_syslog = log_settings_store.loadSyslog();
+    if (boot_syslog.enabled) log_dispatcher.open();
 
     // Inizializzazione della porta seriale per il debug diagnostico
     Serial.begin(MONITOR_BAUD_RATE);
@@ -285,12 +289,12 @@ void setup() {
 
     syslog_output.begin(&network_mgr);
     syslog_output.setClock(&ntp_clock);
-    syslog_output.configure(log_settings_store.loadSyslog());
+    syslog_output.configure(boot_syslog);
     log_dispatcher.addOutput(&syslog_output);
-    log_dispatcher.start();
-    web_server.setRemoteLog(&log_settings_store, &syslog_output);
-    update_service.begin(&network_mgr);
-    web_server.setUpdateService(&update_service);
+    if (boot_syslog.enabled) log_dispatcher.start();
+    web_server.setRemoteLog(&log_settings_store, &syslog_output, &log_dispatcher);
+    update_settings.begin();
+    web_server.setUpdateSettings(&update_settings);
     web_server.setTime(&time_settings_store, &ntp_clock);
 
     // Inizializzazione della libreria USBHostUPS (sempre attiva)
@@ -492,10 +496,8 @@ void loop() {
     static uint32_t last_stack_log = 0;
     if (now - last_stack_log >= 60000) {
         last_stack_log = now;
-        UBaseType_t hwm = uxTaskGetStackHighWaterMark(NULL);
-        AppLogger::log("INFO", "[DIAG] Loop Task Stack High Water Mark: %u bytes", (uint32_t)hwm);
-        AppLogger::log("INFO", "[DIAG] UPS Poll Task Stack High Water Mark: %u bytes",
-                       (unsigned)usb_ups.getPollTaskStackHighWater());
+        // Every watched task in one line (US-152)
+        TaskStackProbe::log("60 s");
         AppLogger::log("INFO", "[DIAG] Heap: free %u, min free %u, largest block %u bytes",
                        (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(),
                        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));

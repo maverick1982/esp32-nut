@@ -149,7 +149,7 @@ Some UPS units show up on USB as HID devices but send their data with a protocol
 - **Not supported yet**: Q\* UPS units with other USB adapters (`phoenix`, `ippon`, `sgs`, … in NUT, for example Mustek Powermust `06da:0003` and GE EP series). The board recognizes them and the Web UI says they are not supported yet.
 
 > [!NOTE]
-> UPS units with a USB-to-serial adapter (USB CDC, CH340, …) or a proprietary protocol are not supported.
+> UPS units with a USB-to-serial adapter (USB CDC, CH340, …) or a proprietary protocol are not supported yet. A UPS with a USB CDC-ACM port or an XR21V1410 bridge (`04e2:1410`, for example the APC SRV2KI-E) is recognized: the Web UI says it is not supported yet, the System Log shows its USB interfaces, and the USB Diagnostics export has a `serial` section. No UPS protocol runs on it yet ([ADR 0014](docs/adr/0014-usb-serial-transport.md)).
 
 ## 📸 Screenshots
 
@@ -286,7 +286,7 @@ The Web UI is protected by a username and password.
 - **Rules**: username of 1-32 printable characters, password of 8-64 bytes (8-64 plain ASCII characters; accented letters and emoji take 2-4 bytes each). The password is stored as a salted PBKDF2-SHA256 hash, never in clear text.
 - **Everything requires login**: every page and API, firmware OTA update included.
 - **Session**: it ends after 30 minutes without requests (an open UI keeps polling, so it stays signed in while it is open) and at every reboot. Use the **Log out** button in the sidebar to sign out.
-- **Remember me**: tick it when you sign in and the session lasts 30 days, surviving reboots and firmware updates. At most 8 devices can be remembered: signing in on a 9th disconnects the oldest one.
+- **Remember me**: tick it when you sign in and the session lasts 30 days from your last visit, surviving reboots and firmware updates. At most 8 devices can be remembered: signing in on a 9th disconnects the oldest one.
 - **Log out of all devices**: the sidebar button closes every session, remembered ones included.
 - **Wrong passwords**: after 5 wrong passwords in a row, each further attempt has to wait 1 s, then 2, 4… up to 60 s. There is no permanent lockout, and NUT keeps running meanwhile.
 - **Shutdown commands**: load and shutdown commands (`load.off`, `shutdown.*`, …) can be run from the **UPS Commands** page after a confirmation, in Access Point mode too.
@@ -295,7 +295,7 @@ The Web UI is protected by a username and password.
 - **Access Point mode** (double reset within 3 seconds): the Web UI is open without login, as before. It gives full access: credentials, NUT settings, OTA, UPS commands and settings. Keep the Access Point window short.
 - ⚠️ **Plain HTTP**: the Web UI is served over HTTP, so passwords travel unencrypted on the network. Use it on a trusted LAN and don't reuse a password you use elsewhere.
 - **Change credentials**: open the **Web Login** tab (sidebar, after **Board Settings**), enter the current password and the new username/password. Saving signs out every other device; the current one stays signed in.
-- **Forgotten password**:
+- **Forgotten password** (the **Forgot your password?** link under the sign-in form shows the steps for your board, ESP32-P4 included, which has no access point):
   1. Double reset within 3 seconds: the board starts as access point `NUT_ESP32_Config` (password `12345678`).
   2. Connect to it, open the Web UI and go to the **Web Login** tab.
   3. Set the new credentials with **Reset credentials** (no current password needed). All sessions are closed.

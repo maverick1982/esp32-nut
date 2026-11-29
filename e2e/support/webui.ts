@@ -41,6 +41,16 @@ async function routeApiCatchAll(page: Page): Promise<void> {
   });
 }
 
+/**
+ * US-155: the Web UI asks GitHub for the latest release from the browser. By
+ * default every request to api.github.com is aborted (the page then shows its
+ * "Could not reach GitHub" message), so no test reaches the real GitHub by
+ * mistake; tests that need a release register their own route afterwards.
+ */
+async function routeGithubCatchAll(page: Page): Promise<void> {
+  await page.route('https://api.github.com/**', route => route.abort());
+}
+
 // bundle.css, logo and favicon: used by both the main page and /login
 async function routeCommonAssets(page: Page): Promise<void> {
   await page.route('**/bundle.css*', route =>
@@ -56,15 +66,19 @@ async function routeCommonAssets(page: Page): Promise<void> {
  *
  * - API catch-all (see `routeApiCatchAll`)
  * - `http://esp32.local/` -> data/www/index.html
- * - `bundle.css` / `bundle.js` (any `?v=` query) -> data/www
+ * - `bundle.css` / `release_check.js` / `bundle.js` (any `?v=` query) -> data/www
+ * - GitHub catch-all (see `routeGithubCatchAll`)
  * - `logo.png` / `favicon.ico` -> real files (empty body if missing)
  */
 export async function serveIndex(page: Page): Promise<void> {
   await routeApiCatchAll(page);
+  await routeGithubCatchAll(page);
 
   await page.route('http://esp32.local/', route =>
     fulfillFile(route, 'index.html', 'text/html'));
   await routeCommonAssets(page);
+  await page.route('**/release_check.js*', route =>
+    fulfillFile(route, 'release_check.js', 'application/javascript'));
   await page.route('**/bundle.js*', route =>
     fulfillFile(route, 'bundle.js', 'application/javascript'));
 }
@@ -107,7 +121,9 @@ export async function serveLogin(page: Page): Promise<void> {
  * - `shared.css?v=…` placeholder -> bundle.css + shared_ota.css concatenated,
  *   exactly like inline_update.py does.
  * - `mobile.css?v=…` placeholder -> empty CSS (inline_update.py drops it).
- * - `fflate.min.js?v=…` -> data/www/fflate.min.js (the glob accepts the query).
+ * - `fflate.min.js?v=…` and `release_check.js?v=…` -> data/www (the glob
+ *   accepts the query).
+ * - GitHub catch-all (see `routeGithubCatchAll`).
  */
 export async function serveUpdatePage(page: Page): Promise<void> {
   const serveUpdateHtml = (route: Route) => {
@@ -129,4 +145,7 @@ export async function serveUpdatePage(page: Page): Promise<void> {
     route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
   await page.route('**/fflate.min.js*', route =>
     fulfillFile(route, 'fflate.min.js', 'application/javascript'));
+  await page.route('**/release_check.js*', route =>
+    fulfillFile(route, 'release_check.js', 'application/javascript'));
+  await routeGithubCatchAll(page);
 }

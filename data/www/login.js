@@ -25,6 +25,25 @@
         }
         $('recovery-signin').hidden = !recovery;
         $('btn-create').querySelector('.btn-label').textContent = createLabel();
+        // US-149: no "Forgot your password?" while the recovery window is open
+        $('forgot-row').hidden = recovery;
+        if (recovery) setForgotOpen(false);
+    }
+
+    // ---------- Forgot your password? (US-149) ----------
+    function setForgotOpen(open) {
+        $('forgot-panel').hidden = !open;
+        $('link-forgot').setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
+    // "access_point" (boards with Wi-Fi) or "recovery_window" (boards without);
+    // anything else, a missing status included, shows both procedures with their titles
+    function applyRecoveryMethod(method) {
+        const wifi = method !== 'recovery_window';
+        const noWifi = method !== 'access_point';
+        $('forgot-wifi').hidden = !wifi;
+        $('forgot-nowifi').hidden = !noWifi;
+        document.querySelectorAll('.forgot-title').forEach((h) => { h.hidden = !(wifi && noWifi); });
     }
 
     function goHome() {
@@ -79,6 +98,7 @@
             goHome();
             return;
         }
+        applyRecoveryMethod(status.recovery_method);
         applyCreateMode(status.recovery === true, status.recovery_remaining_s);
         if (recoveryMode) {
             showView('create');
@@ -303,6 +323,8 @@
     // US-091: during the recovery window the current credentials still work
     $('link-signin').addEventListener('click', () => showView('signin'));
 
+    $('link-forgot').addEventListener('click', () => setForgotOpen($('forgot-panel').hidden));
+
     // ---------- Show / hide password ----------
     document.querySelectorAll('[data-toggle]').forEach((b) => {
         b.addEventListener('click', () => {
@@ -318,5 +340,6 @@
     if (new URLSearchParams(window.location.search).get('expired') === '1') {
         $('signin-expired').hidden = false;
     }
+    applyRecoveryMethod(undefined);
     loadStatus();
 })();

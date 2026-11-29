@@ -1,0 +1,40 @@
+schema: archetipo/spec/v2
+code: US-156
+title: Allocazioni fallite, heap totale e minimo per operazione nelle diagnostiche e nell'export
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 3
+status: TODO
+body: |
+  #### US-156: Allocazioni fallite, heap totale e minimo per operazione nelle diagnostiche e nell'export
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come sviluppatore del firmware,
+  voglio che la scheda registri ogni allocazione di memoria fallita e il minimo di heap raggiunto durante ciascuna operazione pesante,
+  in modo da sapere se e dove la memoria finisce sulle schede degli utenti, invece di dedurlo da un solo minimo globale.
+
+  **Dimostrazione**
+  In `/api/system-status` (`diagnostics`) e nell'export USB Diagnostics compaiono la heap totale, le allocazioni fallite (quante, e per l'ultima dimensione, task e uptime) e il minimo di heap di ogni operazione pesante con l'uptime in cui è stato misurato. Sull'Eaton, dopo un'installazione OTA dal browser e un export USB, i due minimi sono valorizzati; con una build di prova che chiede un blocco impossibile il contatore sale e la riga WARN compare nel System Log.
+
+  **Criteri di Accettazione**
+  - [ ] `diagnostics.heap_total`: dimensione totale della heap a 8 bit, accanto a `heap_free`, `heap_min_free` e `heap_largest_block`.
+  - [ ] Allocazioni fallite: contatore dall'avvio e, per l'ultima, dimensione richiesta, capacità chieste, nome del task e uptime. Al momento del fallimento non si alloca memoria; il dato sopravvive a un riavvio software, così si vede anche quando il fallimento ha causato il riavvio.
+  - [ ] Una riga `WARN [MEM] Allocation failed ...` nel System Log, al massimo una ogni 60 secondi, con il numero di quelle non scritte.
+  - [ ] Minimo di heap per operazione, almeno per: upload OTA dal browser, installazione online, lettura dei report per l'export, download dell'export, controllo aggiornamenti sulla scheda finché esiste. Per ognuna l'ultimo minimo e l'uptime della misura; un'operazione che parte mentre un'altra è già in misura non viene misurata ed è segnata come tale.
+  - [ ] Gli stessi dati nell'export USB Diagnostics (`usb_diagnostics.json`), il file che gli utenti allegano alle issue.
+  - [ ] Regressione: test nativi ed e2e verdi; la logica di registrazione (contatore, limite delle righe, sovrapposizione delle operazioni) ha test nativi.
+  - [ ] Prova sull'Eaton riportata nella spec: valori dopo un upload OTA e un export; build di prova con l'allocazione impossibile, contatore e riga nel System Log, poi build normale.
+
+  **Assunzioni**
+  - **Origine:** oggi la scheda espone solo heap libera, minimo dall'avvio e blocco più grande; in US-154 il minimo è sceso a 2 476 B senza poter dire chi aveva preso la memoria. Il framework precompilato ha spenti task tracking e heap tracing, quindi l'attribuzione per task resta fuori.
+  - **API disponibili senza ricompilare ESP-IDF** (verificate in `esp_heap_caps.h` del framework): `heap_caps_register_failed_alloc_callback`, `heap_caps_get_total_size`, `heap_caps_monitor_local_minimum_free_size_start/stop`. La finestra del minimo è una sola per tutta la scheda: da qui la regola sulle operazioni sovrapposte.
+  - **Costo:** poche centinaia di byte di RAM statica, nessun task in più.
+  - **Fuori ambito:** build di profilazione con `custom_sdkconfig`, permesso unico tra le operazioni pesanti, budget di memoria (ADR), che userà questi numeri.
+history:
+  - status: TODO
+    at: "2026-11-28T22:59:30Z"

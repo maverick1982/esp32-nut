@@ -1,6 +1,8 @@
 #include "WebApiJson.h"
 #include "NUTServer.h"
 #include "NetHostname.h"
+#include "FirmwareVersion.h"
+#include "ReleaseInfo.h"
 #include <string.h>
 
 String WebApiJson::generateUpsVars(IUpsSource* usb_ups, const std::vector<NutOverride>* overrides) {
@@ -1038,39 +1040,25 @@ int WebApiJson::checkTimeBody(JsonVariantConst body, const TimeSettings& current
     return 0;
 }
 
-// --- Online firmware update ---
+// --- Firmware update check (US-155: done by the browser) ---
 
-String WebApiJson::updateStatusJson(const UpdateStatus& s) {
+String WebApiJson::updateInfoJson(const char* current, const char* repo, const char* asset_suffix,
+                                  bool auto_check) {
     JsonDocument doc;
-    doc["current"] = s.current.c_str();
-    doc["latest"] = s.latest.c_str();
-    doc["available"] = updateAvailable(s.current, s.latest);
-    doc["installable"] = updateInstallable(s);
-    doc["release_build"] = isReleaseBuild(s.current);
-    doc["release_url"] = s.release_url.c_str();
-    JsonObject asset = doc["asset"].to<JsonObject>();
-    asset["name"] = s.asset_name.c_str();
-    asset["size"] = s.asset_size;
-    asset["verified"] = s.asset_verified;
-    doc["checked"] = s.checked;
-    doc["last_check_ok"] = s.last_check_ok;
-    if (s.checked) {
-        doc["checked_age_s"] = s.checked_age_s;
-    } else {
-        doc["checked_age_s"] = nullptr;
-    }
-    doc["error"] = s.error.c_str();
-    doc["phase"] = updatePhaseName(s.phase);
-    doc["progress"] = s.progress;
-    doc["auto_check"] = s.auto_check;
+    doc["current"] = current ? current : "";
+    doc["release_build"] = isReleaseBuild(current);
+    doc["repo"] = repo ? repo : "";
+    doc["ota_asset_template"] = releaseAssetName(String("{tag}"), asset_suffix).c_str();
+    doc["auto_check"] = auto_check;
     std::string out;
     serializeJson(doc, out);
     return String(out.c_str());
 }
 
-void WebApiJson::updateSummaryJson(JsonObject out, const UpdateStatus& s) {
-    out["available"] = updateAvailable(s.current, s.latest);
-    out["latest"] = s.latest.c_str();
+void WebApiJson::taskStacksJson(JsonObject out, const TaskStackReading* r, size_t n) {
+    for (size_t i = 0; r && i < n; i++) {
+        if (r[i].present) out[r[i].name] = r[i].free_bytes;
+    }
 }
 
 int WebApiJson::checkUpdateSettingsBody(JsonVariantConst body, bool& auto_check, String& response) {
@@ -1081,9 +1069,6 @@ int WebApiJson::checkUpdateSettingsBody(JsonVariantConst body, bool& auto_check,
     return 0;
 }
 
-const char* WebApiJson::restartBlockedReason(bool upload_running, UpdatePhase phase) {
-    if (upload_running || phase == UpdatePhase::Downloading || phase == UpdatePhase::Restarting) {
-        return "A firmware update is in progress";
-    }
-    return nullptr;
+const char* WebApiJson::restartBlockedReason(bool upload_running) {
+    return upload_running ? "A firmware update is in progress" : nullptr;
 }

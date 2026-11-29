@@ -1,0 +1,182 @@
+schema: archetipo/plan/v2
+spec_code: US-154
+body: |
+  ---
+  type: plan
+  title: "US-154: Stack del task log_out a 6 KB, misurato anche sui cammini di errore del syslog — Piano di implementazione"
+  description: "Piano di implementazione per US-154"
+  tags: [plan, implementation, US-154]
+  ---
+  # US-154: Stack del task log_out a 6 KB, misurato anche sui cammini di errore del syslog — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-11-28
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 1
+
+  **User Story**
+  Come sviluppatore del firmware, voglio portare lo stack del task `log_out` da 4096 a 6144 B e misurarlo anche con un nome host, con un server irraggiungibile e con un DNS che fallisce, in modo che chi usa il syslog non rischi un riavvio per stack overflow su un cammino che la prova di US-152 non ha percorso.
+
+  **Criteri di Accettazione**
+  - [ ] Lo stack di `log_out` è 6144 B (`src/core/log_dispatcher.cpp:38`).
+  - [ ] Prova sull'Eaton con il syslog acceso all'avvio e acceso dalla Web UI senza riavvio, per ciascun caso: nome DNS che si risolve; IP che non risponde; nome che non si risolve (riga `[SYSLOG] Cannot resolve`). In tutti i casi `log_out` ha almeno 1024 B liberi; valori riportati nella spec.
+  - [ ] Nessun reset per stack overflow durante la prova (`reset_reason`, `last_crash`).
+  - [ ] Regressione: test nativi ed e2e verdi.
+
+  ---
+
+  ## Soluzione tecnica
+
+  ### Il cambio
+
+  Una sola riga: in `LogDispatcher::start()` (`src/core/log_dispatcher.cpp:38`) il terzo argomento di `xTaskCreatePinnedToCore(taskEntry, "log_out", 4096, ...)` diventa `6144`, con un commento breve che rimanda alla misura (484 B liberi su 4096 in US-152, cammini DNS ed errore non misurati). Priorità (1), affinità (`tskNO_AFFINITY`) e ciclo di vita del task (US-151: esiste solo mentre un'uscita lo vuole) non cambiano. Il costo è +2 KB di heap solo con il syslog acceso.
+
+  Non si introduce una costante pubblica: nessun test nativo legge lo stack di `log_out` (`test/test_task_stacks` e `test/test_web_api` usano 1500 come valore di esempio dell'high water mark, non la dimensione). Fuori ambito per la spec: ridurre i buffer sullo stack (`LogRecord` in `run()`, `buf[480]` di `SyslogOutput`).
+
+  ### Documentazione di architettura
+
+  L'ADR 0012 (`docs/adr/0012-remote-log-outputs.md:32`) dice «`log_out` (4096 bytes of stack, ...)». Va portato a 6144 con il riferimento a US-154 e alla misura, nello stesso stile dell'annotazione «Lifetime (US-151)» già presente. La riga dell'indice `docs/adr/README.md` non cita la dimensione e resta com'è.
+
+  ### Cammini da misurare (perché la prova di US-152 non bastava)
+
+  - **Nome che si risolve:** `SyslogOutput::resolve()` (`src/network/syslog_output.cpp:122`) chiama `Network.hostByName()` sul task `log_out`; con un IP letterale (`_is_literal`) il ramo non si percorre mai, ed è quello che è successo in US-152.
+  - **Nome che non si risolve:** stesso `hostByName()` più `setState()` (costruzione di `String`) e `AppLogger::log("WARN", "[SYSLOG] Cannot resolve ...")` chiamato **dal task stesso** (`buffer[256]` + `board_time[40]` sullo stack di `log_out`). Il tentativo si ripete ogni `RESOLVE_RETRY_MS`.
+  - **IP che non risponde:** invio UDP verso un indirizzo senza nessuno dietro. Avvertenza: con un IP della stessa sottorete lwIP di solito accoda il pacchetto in attesa dell'ARP e `sendto` restituisce successo, quindi il ramo `[SYSLOG] Send to ... failed` (`syslog_output.cpp:202`) può non scattare. Si misura comunque, e nei risultati si scrive se la riga di errore è comparsa o no; non si forza il guasto in altri modi.
+
+  ### Scelta degli host per la prova
+
+  - **Nome che si risolve:** un nome risolto dal DNS locale del router che punti al PC con il listener UDP. Prima della prova si verifica dal PC con `nslookup`. Niente servizi DNS esterni tipo nip.io, che manderebbero fuori l'IP della rete; se il router non risolve nessun nome locale, ci si ferma e si chiede all'utente.
+  - **IP che non risponde:** un indirizzo libero della LAN (verificato con un ping senza risposta e con l'assenza nella tabella ARP del PC).
+  - **Nome che non si risolve:** un nome del dominio riservato `.invalid` (RFC 6761), per esempio `syslog-test.invalid`.
+
+  ---
+
+  ## Strategia di test
+
+  - **Regressione automatica:** test nativi (`pio test -e native`, con la toolchain mingw nel PATH) ed e2e Playwright (`e2e/`) devono restare verdi; build di tutti gli ambienti firmware del `platformio.ini` (da PowerShell). Non servono test nuovi: il cambio è una costante passata a FreeRTOS, non verificabile in nativo.
+  - **Prova sul campo (criterio principale):** sull'Eaton 3S con la scheda di test (192.168.1.126), 3 casi × 2 modi di accensione = 6 misure. Per ogni caso: `diagnostics.task_stack_free.log_out` da `/api/system-status` letto ogni 0,3-1 s nella fase di accensione e poi periodicamente, più le righe `[DIAG] Stack free` del System Log/syslog; ogni caso dura almeno 3 minuti (più tentativi di risoluzione e almeno due righe `[DIAG]` da 60 s). Si verificano `reset_reason` e `last_crash` dopo ogni caso. Credenziali dal file della scheda, mai stampate.
+  - **Regola di stop:** se in un caso `log_out` scende sotto 1024 B liberi con 6144 B, ci si ferma e si riportano i numeri, senza aumentare oltre.
+  - **Consenso:** la prova sull'UPS reale parte solo dopo un sì esplicito dell'utente.
+  - **E2E/demo:** la spec non cambia la UI; nessun nuovo scenario e2e e nessun video demo atteso (la `Dimostrazione` è una misura sul campo, non un flusso filmabile).
+
+  ---
+
+  ## Rischi e note
+
+  - La prova di accensione all'avvio richiede un riavvio con il syslog già configurato su ciascun host: è un Restart da Board Settings, come in US-152.
+  - La rete della prova passa dall'Eaton (router alimentato dall'UPS): un blackout durante la prova toglie la rete anche a Claude.
+  - A fine prova la scheda torna con il syslog spento e sull'host di prima, sulla build di US-154.
+tasks:
+  - id: TASK-01
+    title: Stack di log_out a 6144 B e ADR 0012 allineato
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** portare lo stack del task `log_out` da 4096 a 6144 B e allineare la documentazione di architettura.
+
+      **Da leggere:** `src/core/log_dispatcher.cpp` (funzione `LogDispatcher::start()`), `docs/adr/0012-remote-log-outputs.md` (riga 32, punto «Task.»).
+
+      **Modifiche:**
+      1. In `src/core/log_dispatcher.cpp:38` sostituire `4096` con `6144` nella chiamata `xTaskCreatePinnedToCore(taskEntry, "log_out", ...)`. Aggiungere sopra un commento di una riga in inglese, come gli altri del file: dimensione scelta su misura (US-152: 484 B liberi su 4096; il lookup DNS e il log degli errori dal task non erano misurati). Non cambiare priorità, affinità né altro.
+      2. Nell'ADR 0012 cambiare «`log_out` (4096 bytes of stack, priority 1, no core affinity)» in «`log_out` (6144 bytes of stack since US-154, priority 1, no core affinity)», aggiungendo mezza frase sul motivo (minimo misurato di 484 B liberi su 4096 in US-152, con i cammini DNS ed errore non coperti). Non toccare altre parti dell'ADR.
+
+      **Verifica:** `grep -n "log_out" src/core/log_dispatcher.cpp` mostra 6144; build `~/.platformio/penv/Scripts/pio.exe run -e esp32-s3-standard` da PowerShell senza errori.
+
+      **Fatto quando:** i criteri qui sotto sono spuntati.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - src/core/log_dispatcher.cpp — stack di `log_out` da 4096 a 6144 con commento
+      - docs/adr/0012-remote-log-outputs.md — dimensione dello stack aggiornata con il riferimento a US-154
+
+      ## Criteri di Completamento
+      - [ ] `xTaskCreatePinnedToCore` di `log_out` usa 6144
+      - [ ] ADR 0012 riporta 6144 B e il motivo
+      - [ ] Build esp32-s3-standard verde
+    ref: TASK-01
+  - id: TASK-02
+    title: 'Regressione: test nativi, e2e e build di tutte le schede'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** dimostrare che il cambio non rompe nulla.
+
+      **Da leggere:** `platformio.ini` (elenco degli ambienti), `package.json`/`playwright.config.*` per il comando e2e.
+
+      **Passi:**
+      1. Test nativi: in Git Bash `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native` (si possono dividere in gruppi paralleli come al solito). Tutti verdi.
+      2. E2E: suite Playwright di `e2e/` col comando del progetto. Tutta verde.
+      3. Build da PowerShell di tutti gli ambienti firmware di `platformio.ini`; annotare la dimensione dell'immagine di esp32-s3-standard (deve restare praticamente uguale: cambia solo una costante).
+      4. Riportare i conteggi (test passati/totali, e2e passati/totali, ambienti compilati) in `docs/test-results/US-154/build.md`, nello stile di `docs/test-results/US-151/build.md`.
+
+      **Verifica:** zero fallimenti; il file dei risultati esiste.
+
+      **Fatto quando:** criteri spuntati.
+
+      **Blocchi:** se un test fallisce per motivi estranei (flaky o preesistente), verificarlo su main prima di proseguire e scriverlo nei risultati.
+
+      ## File Coinvolti
+      - docs/test-results/US-154/build.md — nuovo: risultati di test nativi, e2e e build
+
+      ## Criteri di Completamento
+      - [ ] Test nativi tutti verdi
+      - [ ] E2E tutti verdi
+      - [ ] Tutti gli ambienti compilano
+      - [ ] Risultati riportati in docs/test-results/US-154/build.md
+    ref: TASK-02
+  - id: TASK-03
+    title: 'Prova sul campo sull''Eaton: 3 casi di host × 2 modi di accensione'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** misurare lo stack minimo libero di `log_out` con 6144 B sui cammini che US-152 non ha percorso, e verificare che non ci siano reset per stack overflow.
+
+      **Prerequisito obbligatorio:** chiedere all'utente un sì esplicito prima di toccare la scheda/l'UPS. Senza il sì il task resta TODO.
+
+      **Da leggere:** `docs/test-results/US-152/field.md` (metodo e script), `src/network/syslog_output.cpp` (`resolve()` riga 122, `deliver()` circa riga 185), memoria sulle credenziali OTA (file JSON, mai stamparlo).
+
+      **Preparazione:**
+      1. OTA della build di US-154 sulla scheda di test (192.168.1.126) e verifica della versione.
+      2. Listener UDP sul PC (porta 514, come `hw/syslog_rx.py` di US-152) e script di lettura di `/api/system-status` (`diagnostics.task_stack_free.log_out`, `reset_reason`, `last_crash`) ogni 0,3-1 s, con le credenziali lette dal file.
+      3. Scelta degli host: (A) un nome del DNS locale del router che risolve all'IP del PC, verificato con `nslookup` (niente servizi DNS esterni; se non ce n'è nessuno, fermarsi e chiedere all'utente); (B) un IP libero della LAN, verificato con un ping senza risposta; (C) `syslog-test.invalid`.
+
+      **Passi, per ciascun host A, B, C:**
+      1. *Acceso dalla Web UI senza riavvio:* con il syslog spento, impostare l'host e accendere il syslog dalla Web UI; registrare `log_out` per almeno 3 minuti (almeno due righe `[DIAG] Stack free` da 60 s e, per C, più tentativi di risoluzione).
+      2. *Acceso all'avvio:* con la stessa configurazione, Restart da Board Settings; registrare `log_out` dai primi secondi (boot hold, prima risoluzione) per almeno 3 minuti.
+      3. Dopo ogni passo: `reset_reason` e `last_crash`; per C, verificare la riga `[SYSLOG] Cannot resolve` nel System Log; per B, annotare se compare la riga `[SYSLOG] Send to ... failed` (con un IP della stessa sottorete lwIP può non segnalare l'errore: va scritto, non forzato).
+
+      **Regola di stop:** se in un caso `log_out` scende sotto 1024 B liberi, fermarsi, riportare i numeri e chiedere all'utente; non aumentare lo stack oltre 6144.
+
+      **Chiusura:** riportare syslog spento e l'host di prima; scheda lasciata sulla build di US-154. Scrivere `docs/test-results/US-154/field.md` (stile di US-152: data, scheda, firmware, metodo, tabella 3 casi × 2 modi con il minimo di `log_out`, righe di errore viste, reset) con i file grezzi accanto, senza credenziali. Riportare la tabella dei valori anche nella spec (sezione dei risultati/assunzioni) come chiede il criterio.
+
+      **Verifica:** 6 misure presenti, tutte ≥ 1024 B; nessun reset anomalo.
+
+      **Blocchi:** consenso dell'utente; nome DNS locale disponibile; rete sotto l'Eaton (un blackout toglie la rete).
+
+      ## File Coinvolti
+      - docs/test-results/US-154/field.md — nuovo: metodo e tabella dei 6 casi
+      - docs/test-results/US-154/ — file grezzi (status.jsonl, syslog ricevuto, run.txt)
+      - .archetipo/specs/US-154.yaml — valori di ogni caso riportati nella spec
+
+      ## Criteri di Completamento
+      - [ ] Sì esplicito dell'utente prima della prova
+      - [ ] 3 host × 2 modi di accensione misurati, `log_out` ≥ 1024 B liberi in ciascuno
+      - [ ] Riga `[SYSLOG] Cannot resolve` vista nel caso C
+      - [ ] Nessun reset per stack overflow (`reset_reason`, `last_crash`)
+      - [ ] Risultati in docs/test-results/US-154/field.md e valori nella spec
+      - [ ] Scheda lasciata con il syslog spento sulla build di US-154
+    ref: TASK-03

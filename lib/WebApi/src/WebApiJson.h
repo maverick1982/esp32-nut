@@ -7,11 +7,11 @@
 #include "board/board_settings.h"
 #include "board/eth_spi_settings.h"
 #include "core/auto_shutdown.h"
+#include "core/task_stacks.h"
 #include "NetLinkInfo.h"
 #include "NutOverrides.h"
 #include "NUTServer.h"
 #include "SyslogSettings.h"
-#include "UpdateStatus.h"
 #include "SyslogStatus.h"
 #include "TimeSettings.h"
 #include "TimeStatus.h"
@@ -217,18 +217,20 @@ public:
     // GET /api/logging (US-116): {"syslog":{enabled,host,port,protocol,facility,
     // min_level,rate},"status":{"syslog":{state,target,error,sent,failed,rate_limited,
     // not_ready}},"options":{protocols,facilities,levels,rate_min,rate_max}}
-    // GET /api/update: {"current","latest","available","installable","release_build","release_url",
-    // "asset":{"name","size","verified"},"checked","last_check_ok","checked_age_s",
-    // "error","phase","progress","auto_check"}
-    static String updateStatusJson(const UpdateStatus& s);
-    // Dashboard part of /api/system-status: {"available","latest"}
-    static void updateSummaryJson(JsonObject out, const UpdateStatus& s);
+    // GET /api/update (US-155): {"current","release_build","repo","ota_asset_template",
+    // "auto_check"}. What the browser needs to compare with the latest GitHub release:
+    // ota_asset_template is the release file of this board with "{tag}" in place of the tag,
+    // "" when the build has no release files (asset_suffix null)
+    static String updateInfoJson(const char* current, const char* repo, const char* asset_suffix,
+                                 bool auto_check);
+    // "task_stack_free" of the diagnostics of /api/system-status (US-152): {"<task>": bytes},
+    // minimum free stack since the task started; a task that does not exist is left out
+    static void taskStacksJson(JsonObject out, const TaskStackReading* r, size_t n);
     // POST /api/update/settings {"auto_check":bool}: 0, or 400 with {"error"}
     static int checkUpdateSettingsBody(JsonVariantConst body, bool& auto_check, String& response);
     // POST /api/system/restart (US-142): nullptr when the board can restart now, otherwise
-    // the message of the 409. A firmware upload in progress, or an online update that is
-    // writing the flash or already restarting, blocks it
-    static const char* restartBlockedReason(bool upload_running, UpdatePhase phase);
+    // the message of the 409. A firmware upload in progress blocks it
+    static const char* restartBlockedReason(bool upload_running);
 
     static String remoteLogJson(const SyslogSettings& syslog, const SyslogStatus& status);
     // POST /api/logging: {"syslog":{...}} with any of the fields above; the others keep

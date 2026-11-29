@@ -76,7 +76,7 @@ Chosen options: **P3**, **S2** and **T2**.
 * **Persistent** sessions ("remember me"):
   - up to 8, held in RAM and written to the `sessions` blob only on login, logout, logout-all and password change, never on ordinary requests, so there is no flash wear;
   - when the table is full, the oldest entry is evicted;
-  - **absolute expiry is not enforced server-side** (no clock). The 30 days come from the cookie `Max-Age`. Server-side revocation is by logout, logout-all, password change, eviction, or a credential reset in AP.
+  - **absolute expiry is not enforced server-side** (no clock). The 30 days come from the cookie `Max-Age` and count from the last visit: every load of a Web UI page (`/`, `/update`) with a valid persistent session resends the same token with a fresh `Max-Age`, except in AP mode and during the recovery window. The renewal writes nothing to NVS (US-148). Server-side revocation is by logout, logout-all, password change, eviction, or a credential reset in AP.
 * Credential change: all sessions are cleared, the caller's session is kept in STA, and in AP all of them are cleared.
 
 **Login throttling (`LoginThrottle`)**
@@ -89,7 +89,7 @@ Chosen options: **P3**, **S2** and **T2**.
 
 **Headers**
 * `collectHeaders` gains `Cookie`.
-* Cookies are set as `sid=<hex>; Path=/; HttpOnly; SameSite=Strict`, plus `Max-Age=2592000` for "remember me". Logout sends `Max-Age=0`.
+* Cookies are set as `sid=<hex>; Path=/; HttpOnly; SameSite=Strict`, plus `Max-Age=2592000` for "remember me". The page loads of a persistent session send the same cookie again, so the 30 days restart. Logout sends `Max-Age=0`.
 
 **Guard**
 * Every `server.on()` handler is registered through one wrapper, `guarded(handler)`. A route can only be public if it is listed explicitly.
@@ -106,7 +106,7 @@ Chosen options: **P3**, **S2** and **T2**.
 **Public routes**
 * `GET /login`: a self-contained page, inlined by the existing `scripts/embed_web.py` pipeline like `update.html`.
 * `POST /api/auth/login` `{username, password, remember}` → 200 with `Set-Cookie`, 401, or 429.
-* `GET /api/auth/status` → `{configured, authenticated, username, ap_mode}`. It never reveals whether a username exists.
+* `GET /api/auth/status` → `{configured, authenticated, username, ap_mode, recovery_method}`. It never reveals whether a username exists. `recovery_method` is `access_point` on boards with Wi-Fi and `recovery_window` on boards without (US-149): the login page uses it to show the recovery steps behind "Forgot your password?". It only tells whether the board has Wi-Fi, which its behaviour reveals anyway.
 * `POST /api/auth/logout` (current session). Public and idempotent: it removes the session named by the cookie, if any, and always answers 200 with the clearing cookie, so an already expired session can still log out cleanly. It cannot affect another session, because it only acts on the caller's own cookie (`SameSite=Strict`, JSON content type required).
 
 **Authenticated routes**

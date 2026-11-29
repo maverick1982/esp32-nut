@@ -25,7 +25,15 @@ public:
     // Durata del cookie "Remember me": 30 giorni
     static constexpr uint32_t kRememberMaxAgeS = 2592000;
 
+    // Metodo di recupero delle credenziali dimenticate: access point sulle schede con
+    // Wi-Fi, finestra di recupero su quelle senza (US-091). Esposto da status() per i
+    // passi della pagina di login (US-149)
+    enum class RecoveryMethod : uint8_t { AccessPoint, RecoveryWindow };
+
     AuthService(CredentialStore& credentials, SessionTable& sessions, LoginThrottle& throttle);
+
+    // Lo imposta il web server dalla scheda; default AccessPoint
+    void setRecoveryMethod(RecoveryMethod m) { recovery_method_ = m; }
 
     // POST /api/auth/login {username, password[, remember]}: 400, 409, 429 con
     // retry_after (throttle attivo, senza verificare la password), 401 o 200
@@ -52,8 +60,9 @@ public:
     // niente cookie nuovo e il vecchio token resta valido)
     AuthResponse updateCredentials(const String& body, const String& token, bool ap_mode, uint32_t now,
                                    bool recovery = false);
-    // GET /api/auth/status: {configured, authenticated, ap_mode[, username]}, più
-    // recovery e recovery_remaining_s solo con la finestra di recupero aperta (US-091)
+    // GET /api/auth/status: {configured, authenticated, ap_mode, recovery_method[, username]},
+    // più recovery e recovery_remaining_s solo con la finestra di recupero aperta (US-091).
+    // recovery_method è "access_point" o "recovery_window" (US-149)
     AuthResponse status(const String& token, bool ap_mode, uint32_t now, bool recovery = false,
                         uint32_t recovery_remaining_s = 0);
     // POST /api/auth/logout: idempotente, cancella sempre il cookie
@@ -62,6 +71,11 @@ public:
     // 500 storage_error (senza cookie) se lo storage non è stato svuotato
     AuthResponse logoutAll();
     bool isAuthenticated(const String& token, uint32_t now);
+    // Set-Cookie che rinnova il Max-Age di una sessione persistente valida (stesso
+    // token, stessi attributi del login), per i caricamenti delle pagine (US-148).
+    // Stringa vuota in AP, nella finestra di recupero, senza credenziali e per token
+    // vuoti, sconosciuti o volatili. Non scrive mai sullo storage
+    String renewalCookie(const String& token, bool ap_mode, uint32_t now, bool recovery = false);
 
 private:
     // Legge username e password (stringhe) e remember opzionale (bool, altrimenti
@@ -83,6 +97,7 @@ private:
     CredentialStore& credentials_;
     SessionTable& sessions_;
     LoginThrottle& throttle_;
+    RecoveryMethod recovery_method_ = RecoveryMethod::AccessPoint;
 };
 
 #endif

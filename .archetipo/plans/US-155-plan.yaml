@@ -1,0 +1,416 @@
+schema: archetipo/plan/v2
+spec_code: US-155
+body: |-
+  ---
+  type: plan
+  title: "US-155: Controllo aggiornamenti dal browser, niente più TLS né installazione online sulla scheda — Piano di implementazione"
+  description: "Piano di implementazione per US-155"
+  tags: [plan, implementation, US-155]
+  ---
+  # US-155: Controllo aggiornamenti dal browser, niente più TLS né installazione online sulla scheda — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-11-29
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** HIGH | **Punti:** 5
+
+  Vedi la spec US-155: la Web UI chiede l'ultima release a GitHub dal browser, la scheda non apre più nessuna sessione TLS, sparisce l'installazione online.
+
+  ---
+
+  ## Soluzione tecnica
+
+  La scheda smette di parlare con GitHub: restano solo i dati che il browser non può sapere (versione in esecuzione, nome del file per questa scheda, repository, impostazione). Tutto il resto (richiesta, cache, confronto, messaggi) va in un modulo JavaScript condiviso tra la dashboard e la pagina Firmware OTA.
+
+  ### Firmware: cosa sparisce
+  - `src/core/update_service.{h,cpp}` (task `fw_update`, controllo dopo 2 min / 24 h / 1 h, installazione con SHA-256) e `src/network/https_stream.{h,cpp}` (client `esp_http_client` con bundle dei certificati): file cancellati. Nessun altro codice usa `HttpsStream`; `mbedtls` resta solo per gli hash del login (WebAuth).
+  - Route `POST /api/update/check` e `POST /api/update/install` e i loro handler; la richiesta di riavvio dopo l'installazione (`takeRestartRequest()` in `WebConfigServer::loop`); il controllo `update_service->busy()` sull'upload OTA (`/update` POST e `handleOTAUpload`); `update_service.loop(now)` in `main.cpp`.
+  - `/api/system-status` perde l'oggetto `update` (`WebApiJson::updateSummaryJson` cancellata).
+  - `lib/UpdateCore`: cancellati `UpdateJob.h`, `UpdateSchedule.h`, `UpdateStatus.h` e la parte di `ReleaseInfo` che legge il JSON di GitHub (`releaseJsonFilter`, `parseRelease`, `ReleaseInfo`, `ReleaseAsset`). Restano `FirmwareVersion.h` (con `isReleaseBuild()` spostata qui da `UpdateStatus.h`) e `releaseAssetName()` (in `ReleaseInfo.h/.cpp`, rinominabili `ReleaseAsset.h/.cpp` solo se non complica i test). Descrizione di `library.json` aggiornata.
+  - `include/core/task_stacks.h`: `fw_update` esce da `TASK_STACKS_WATCHED`, `TASK_STACKS_COUNT` da 6 a 5; commenti aggiornati (`src/core/task_stack_probe.cpp`).
+  - `WebApiJson::restartBlockedReason(bool upload_running, UpdatePhase)` diventa `restartBlockedReason(bool upload_running)`: senza installazione online l'unico caso è l'upload in corso.
+
+  ### Firmware: cosa resta o cambia
+  - Nuovo `src/core/update_settings.{h,cpp}`, classe `UpdateSettings` senza task: `begin()` legge da NVS namespace `update` chiave `auto` (stessa chiave di oggi, default `true`, quindi il valore salvato si conserva), `autoCheck()` restituisce il valore in RAM, `setAutoCheck(bool)` scrive in NVS e aggiorna la RAM (false se la scrittura fallisce). Istanza statica in `main.cpp`, passata a `WebConfigServer::setUpdateSettings()` al posto di `setUpdateService()`.
+  - `GET /api/update` (nuova `WebApiJson::updateInfoJson(const char* current, const char* repo, const char* asset_suffix, bool auto_check)`):
+    ```json
+    {"current":"v1.18.0","release_build":true,"repo":"maverick1982/esp32-nut","ota_asset_template":"esp32-nut-{tag}-esp32-s3-standard-ota.bin","auto_check":true}
+    ```
+    `release_build` = `isReleaseBuild(current)`; `ota_asset_template` = `releaseAssetName("{tag}", NUT_RELEASE_SUFFIX)`, stringa vuota quando l'ambiente non ha file di release (`NUT_RELEASE_SUFFIX` non definito); `repo` = `NUT_UPDATE_REPO` (default `maverick1982/esp32-nut`). Le macro `FIRMWARE_VERSION`, `NUT_RELEASE_SUFFIX`, `NUT_UPDATE_REPO` si leggono in `web_config_server.cpp` con gli stessi `#ifndef` di `update_service.cpp`.
+  - `POST /api/update/settings {"auto_check":bool}`: invariato nel corpo e nelle risposte (`checkUpdateSettingsBody` resta); scrive con `UpdateSettings`. Riga di log: `[UPDATE] Update check when the Web UI opens enabled|disabled by '<user>'`.
+  - Il risultato del controllo non passa mai dalla scheda: niente riga `[UPDATE] Firmware ... is available` nel System Log.
+
+  ### Web UI: modulo condiviso `data/www/release_check.js`
+  Un IIFE che espone `window.ReleaseCheck`, inlinato in entrambe le pagine dagli script di build (la scheda serve solo le pagine `*_inlined.html`).
+  - `parse(v)` / `compare(a, b)` / `isNewer(current, latest)`: stessa grammatica e stesso ordine di `FirmwareVersion.h` (`vX.Y.Z` o `vX.Y.Z-rcN`, la pre-release viene prima della release con gli stessi numeri). Versione non riconosciuta (build `dev`) → `isNewer` falso: una build `dev` non è mai segnalata come aggiornabile.
+  - `latest(repo, { force })`: `fetch('https://api.github.com/repos/' + repo + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store', credentials: 'omit' })` con timeout di 10 s (`AbortController`). `repo` accettato solo se rispetta `/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/`. `Accept` con quel valore è un header CORS-safelisted: nessun preflight.
+  - Esito normalizzato e messo in cache in `localStorage` alla chiave `esp32nut.release.<repo>`:
+    - successo: `{ ok: true, tag, published_at, html_url, assets: [{ name, url }], checked_at, expires_at: checked_at + 6 h }`; si tengono solo gli asset con `browser_download_url` che inizia con `https://github.com/` (stessa regola di `isGithubUrl` sulla scheda); `html_url` usato solo se inizia con `https://github.com/`; release `draft` → errore `invalid`;
+    - 403/429: `{ ok: false, kind: 'rate_limit', retry_at }` con `retry_at = X-RateLimit-Reset * 1000` se l'header è leggibile e nel futuro, altrimenti `checked_at + 1 h`;
+    - rete o timeout: `kind: 'network'`, `expires_at = checked_at + 1 h`;
+    - 404: `kind: 'not_found'`; altri codici: `kind: 'http'` con lo status; JSON non valido: `kind: 'invalid'`; questi tre con scadenza 1 h.
+    - Senza `force`, una voce non scaduta viene restituita senza rete; `force` (Check now) la ignora sempre, anche durante un limite di richieste. `localStorage` non disponibile o JSON in cache illeggibile: si procede senza cache (try/catch).
+  - `cached(repo)`: la voce in cache anche se scaduta, o `null`, senza rete (serve alla pagina OTA con l'impostazione spenta).
+  - `assetFor(release, template)`: sostituisce `{tag}` con `release.tag` e cerca l'asset con quel nome; `null` se il template è vuoto o l'asset manca.
+  - `errorText(result)`: i messaggi mostrati in pagina, in inglese come il resto della UI: `Could not reach GitHub from this browser. Check the internet connection and try again.`, `GitHub rate limit reached for this network. Try again after HH:MM.`, `No release found.`, `GitHub answered HTTP <n>.`, `Invalid release data from GitHub.`
+
+  ### Web UI: dashboard (`index.html`, `bundle.js`)
+  - `renderUpdateNotice(data)` non legge più `data.update`. Una sola volta per caricamento della pagina, dopo il primo `/api/system-status` andato a buon fine: `GET /api/update`; se `auto_check && release_build`, `ReleaseCheck.latest(repo)`; se ok e `isNewer(current, tag)` il banner `#update-banner` (già un link a `/update`) mostra `Firmware vX is available. Open Firmware OTA to download it.`. Errori: nessun banner, solo `console.warn` (il messaggio dettagliato sta nella pagina Firmware OTA).
+  - Board Settings, sezione Firmware updates: etichetta e `aria-label` `Check for updates when the Web UI opens`; hint `When you open the Web UI, this browser asks GitHub for the latest release (at most every 6 hours) and shows a notice when a newer version exists. The board itself never connects to the internet for updates.`; messaggio salvato `✓ Update check on · saved` / `✓ Update check off · saved`. La logica dello switch resta (`GET /api/update` → `auto_check`, `POST /api/update/settings`).
+
+  ### Web UI: pagina Firmware OTA (`update.html`)
+  - Sezione `#onlineUpdate`: `Installed`, `Latest release` (link alla pagina della release + data `published YYYY-MM-DD` da `published_at`), `Last check` (data e ora locali `YYYY-MM-DD HH:MM` da `checked_at` della cache con `ReleaseCheck.dateTime()`, `never`; valore fisso, niente da aggiornare con la pagina aperta — modifica chiesta in revisione il 2026-11-29), messaggio `#ouMsg`, pulsante `Check now` (`#btnCheckUpdate`, `force: true`) e link-pulsante `#ouDownload` (`<a class="btn btn-primary" target="_blank" rel="noopener">Download vX for this board</a>`) con `href` = url dell'asset, visibile solo quando c'è una versione più nuova e l'asset esiste. Spariscono `#btnInstallUpdate`, la barra `#ouProgressContainer`, il polling e tutta la logica `ouInstalling`.
+  - All'apertura: `GET /api/update`; se `auto_check`, `ReleaseCheck.latest(repo)` (cache valida); se spento e nessuna cache, messaggio vuoto e solo `Check now`. `GET /api/update` fallito: `Could not read the board's version.` e `Check now` disabilitato; dropzone sempre usabile.
+  - Messaggi: aggiornato `The firmware is up to date.`; più nuova con file `Firmware vX is available. Download the file for this board, then drop it below.`; più nuova senza file o template vuoto `Firmware vX is available, but the release has no file for this board.` + link `Open the release page`; build non di release `This build has no release version, so it is never offered an update. Upload a firmware file below to change version.`; errori da `errorText()`. Il caricamento `.bin`/`.zip` (dropzone, `POST /update`) non cambia.
+
+  ### Build degli asset
+  - `scripts/inline_web.py`: inlina anche `<script src="release_check.js?v=1.2.0"></script>` in `index_inlined.html` (prima di `bundle.js`).
+  - `scripts/inline_update.py`: inlina `<script src="release_check.js?v=1.1.1"></script>` in `update_inlined.html`.
+  - `web_assets.h` rigenerato con `python scripts/embed_web.py` (il `pre:` script non rigenera durante la build PlatformIO: va lanciato a mano).
+
+  ### Decisioni
+  - Il template del nome file lo dà la scheda (`releaseAssetName("{tag}", suffix)`): la regola del nome resta in un solo posto, coperta dai test nativi, e una fork che cambia `NUT_UPDATE_REPO` o i suffissi non richiede modifiche al JavaScript.
+  - La dashboard non chiama GitHub per le build non di release: risparmia richieste dal limite di 60/ora condiviso dalla rete. La pagina OTA chiama comunque (mostra l'ultima release anche alle build `dev`).
+  - Niente mockup: la pagina OTA perde un pulsante e una barra e guadagna un link nella sezione che già esiste; la dashboard e Board Settings cambiano solo testi.
+  - Rischio: `X-RateLimit-Reset` deve essere esposto da GitHub via `Access-Control-Expose-Headers` (lo è oggi); se manca si usa 1 h, già previsto.
+
+  ---
+
+  ## Strategia di test
+
+  Il codice tolto porta via i suoi test; la logica che resta (template del nome, versione di release, JSON di `/api/update`, motivo del rifiuto del riavvio, task osservati) ha test nativi; il comportamento nuovo, tutto nel browser, si prova con Playwright simulando GitHub.
+
+  - Nativi `test_update_core`: restano i test di `parseFirmwareVersion`/`compareFirmwareVersions`; `isReleaseBuild` (da `UpdateStatus.h` a `FirmwareVersion.h`); `releaseAssetName("{tag}", "-esp32-s3-standard")` = `esp32-nut-{tag}-esp32-s3-standard-ota.bin` e vuoto con suffisso nullo. Cancellati i test di `UpdateSchedule`, `nextUpdateJob`, `updateMemoryOk`, `parseRelease`, `updateInstallable`.
+  - Nativi `test_web_api`: `updateInfoJson` (build di release, build `dev` → `release_build:false`, suffisso nullo → template vuoto, `auto_check` falso); `checkUpdateSettingsBody` invariato; `restartBlockedReason(true/false)`; cancellati `test_update_status_json*` e `test_update_summary_json`; i test di `taskStacksJson` senza `fw_update`.
+  - Nativi `test_task_stacks`: 5 task osservati, `log_out` resta l'unico che può mancare.
+  - Suite complete `native` e `native-arduino-nano-esp32` verdi; le 4 immagini compilano; dimensione di `firmware.bin` della S3 confrontata con main.
+  - Prova sull'Eaton (solo dopo il sì esplicito dell'utente): `heap_min_free` dopo 10 minuti dall'avvio con la Web UI aperta e un controllo fatto, contro main; `fw_update` assente da `[DIAG]`; banner e link di download veri contro GitHub.
+
+  ### Test E2E — simulazione utente
+
+  **Framework:** Playwright (`playwright.config.ts`, cartella `e2e/`, helper in `e2e/support/webui.ts`)
+  **Video demo:** previsto (dashboard con banner → pagina Firmware OTA con il link di download); lo registra `archetipo-review`, non l'implementazione.
+
+  Nei mock di GitHub (`page.route('https://api.github.com/**')`) ogni risposta deve avere `Access-Control-Allow-Origin: *` e, per il limite, `Access-Control-Expose-Headers: X-RateLimit-Reset`: la richiesta è cross-origin da `http://esp32.local`. In `e2e/support/webui.ts` una route di default su `https://api.github.com/**` (registrata con le altre catch-all, quindi sovrascrivibile) risponde `route.abort()` così nessun test esce davvero verso GitHub.
+
+  | Scenario | Flusso utente |
+  |---|---|
+  | Banner con release più nuova | `/api/update` di una v1.18.0 con template S3, GitHub risponde v1.19.0: aprendo la dashboard compare `Firmware v1.19.0 is available. Open Firmware OTA to download it.` con link a `/update` |
+  | Nessun banner | stessa versione; build `dev` (`release_build:false`, nessuna richiesta a GitHub); `auto_check:false` (nessuna richiesta a GitHub) |
+  | Cache tra ricariche | dashboard aperta, ricaricata, poi pagina OTA: una sola richiesta a GitHub; `Check now` ne fa una seconda e aggiorna `Last check` |
+  | Download per questa scheda | pagina OTA con v1.19.0 e asset `esp32-nut-v1.19.0-esp32-s3-standard-ota.bin` tra altri asset: `Download v1.19.0 for this board` ha l'`href` di quell'asset, link alla release e data visibili, nessun pulsante Install, nessuna POST verso `/api/update/check` o `/install` |
+  | Release senza file per la scheda | asset mancante (o template vuoto): messaggio con `Open the release page`, nessun link di download |
+  | Limite di richieste | GitHub 403 con `X-RateLimit-Reset`: messaggio con l'ora; ricaricando la pagina nessuna nuova richiesta; `Check now` ritenta |
+  | GitHub irraggiungibile | `route.abort()`: messaggio di rete, la dropzone resta usabile e un upload `.bin` simulato funziona come oggi |
+  | Impostazione in Board Settings | switch `Check for updates when the Web UI opens`, la POST manda `{"auto_check":false}`, messaggio `✓ Update check off · saved` |
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-11-29_
+tasks:
+  - id: TASK-01
+    title: 'UpdateCore ridotta e WebApiJson: JSON di /api/update, restartBlockedReason senza fase'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** lasciare in `lib/UpdateCore` e `lib/WebApi` solo la logica pura che serve dopo US-155.
+
+      **Leggere:** `lib/UpdateCore/src/*`, `lib/WebApi/src/WebApiJson.{h,cpp}` (sezione `// --- Online firmware update ---`, `restartBlockedReason`, `taskStacksJson`), `include/core/task_stacks.h`, `src/core/task_stack_probe.cpp`.
+
+      **Passi:**
+      1. Spostare `isReleaseBuild()` in `FirmwareVersion.h` (firma `inline bool isReleaseBuild(const char* current)` più overload per `String` solo se serve ad Arduino; niente `String` nel caso nativo se complica).
+      2. Ridurre `ReleaseInfo.h/.cpp` a `releaseAssetName(const String& tag, const char* suffix)`; cancellare `ReleaseAsset`, `ReleaseInfo`, `releaseJsonFilter`, `parseRelease`, `isHexDigest`, `isGithubUrl`, `lower`. Cancellare `UpdateJob.h`, `UpdateSchedule.h`, `UpdateStatus.h`. Aggiornare `description` in `library.json` (versioni e nome del file di release, niente ArduinoJson se non serve più: togliere la dipendenza solo se nessun file la include).
+      3. In `WebApiJson`: cancellare `updateStatusJson` e `updateSummaryJson`; aggiungere `static String updateInfoJson(const char* current, const char* repo, const char* asset_suffix, bool auto_check)` che produce `{"current","release_build","repo","ota_asset_template","auto_check"}` (template = `releaseAssetName("{tag}", asset_suffix)`, vuoto con suffisso nullo); `restartBlockedReason(bool upload_running)` restituisce `"A firmware update is in progress"` solo con l'upload in corso. Rimuovere `#include "UpdateStatus.h"`, includere `FirmwareVersion.h` e `ReleaseInfo.h`.
+      4. `task_stacks.h`: togliere `fw_update`, `TASK_STACKS_COUNT` 5, commenti che citano fw_update/US-150 aggiornati; stesso nei commenti di `task_stack_probe.cpp`.
+
+      **Non modificare:** `checkUpdateSettingsBody` (resta uguale).
+
+      ## File Coinvolti
+      - lib/UpdateCore/src/FirmwareVersion.h — riceve isReleaseBuild
+      - lib/UpdateCore/src/ReleaseInfo.h, lib/UpdateCore/src/ReleaseInfo.cpp — solo releaseAssetName
+      - lib/UpdateCore/src/UpdateJob.h, UpdateSchedule.h, UpdateStatus.h — cancellati
+      - lib/UpdateCore/library.json — descrizione
+      - lib/WebApi/src/WebApiJson.h, lib/WebApi/src/WebApiJson.cpp — updateInfoJson, restartBlockedReason
+      - include/core/task_stacks.h, src/core/task_stack_probe.cpp — senza fw_update
+
+      ## Verifica
+      Compila insieme a TASK-02 (`pio test -e native -f test_update_core -f test_web_api -f test_task_stacks`).
+
+      ## Criteri di Completamento
+      - [ ] In lib/UpdateCore restano solo FirmwareVersion.h e ReleaseInfo.h/.cpp con releaseAssetName
+      - [ ] WebApiJson::updateInfoJson esiste e updateStatusJson/updateSummaryJson non esistono più
+      - [ ] restartBlockedReason prende un solo bool
+      - [ ] TASK_STACKS_WATCHED non contiene fw_update e TASK_STACKS_COUNT vale 5
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-01
+  - id: TASK-02
+    title: Test nativi di UpdateCore, WebApiJson e task_stacks aggiornati
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** i test nativi seguono TASK-01: via quelli del codice tolto, nuovi per ciò che resta.
+
+      **Passi:**
+      1. `test/test_update_core/test_main.cpp`: tenere i test di parse/compare delle versioni; aggiungere `isReleaseBuild` ("v1.18.0" vero, "v1.18.0-rc1" vero, "dev" falso, "" falso); `releaseAssetName("{tag}", "-esp32-s3-standard")` == `esp32-nut-{tag}-esp32-s3-standard-ota.bin`, con tag reale e con suffisso nullo (vuoto). Cancellare i test di schedule, job, memoria, parseRelease, installable e i RUN_TEST relativi.
+      2. `test/test_web_api/test_main.cpp`: cancellare `updateStatus()`, `test_update_status_json*`, `test_update_summary_json`; aggiungere `test_update_info_json` (release S3: tutti i campi), `test_update_info_json_dev` (`release_build:false`), `test_update_info_json_no_release_files` (suffisso nullo → `ota_asset_template` stringa vuota, non null), `auto_check:false`; adattare il test di `restartBlockedReason` e quelli di `taskStacksJson` (array di 5, niente `fw_update`).
+      3. `test/test_task_stacks/test_main.cpp`: adattare a 5 task osservati.
+
+      ## File Coinvolti
+      - test/test_update_core/test_main.cpp
+      - test/test_web_api/test_main.cpp
+      - test/test_task_stacks/test_main.cpp
+
+      ## Verifica
+      `pio test -e native -f test_update_core -f test_web_api -f test_task_stacks`
+
+      ## Criteri di Completamento
+      - [ ] Le tre suite passano
+      - [ ] Nessun test cita UpdateSchedule, UpdateJob, parseRelease, updateStatusJson, updateSummaryJson o fw_update
+      - [ ] updateInfoJson coperta per build di release, build dev, ambiente senza file di release e auto_check spento
+
+      ## Blocchi
+      TASK-01.
+    ref: TASK-02
+  - id: TASK-03
+    title: 'Firmware: via UpdateService e HttpsStream, nuovo UpdateSettings e GET /api/update ridotto'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** la scheda non apre più connessioni TLS; resta solo l'impostazione salvata e le informazioni per il browser.
+
+      **Leggere:** `src/core/main.cpp` (righe con `update_service`), `src/network/web_config_server.cpp` (route 125-128, POST `/update` ~202-210, `loop` ~255, handler 524-610, system-status ~912-924, `handleOTAUpload` ~1060), `include/network/web_config_server.h`.
+
+      **Passi:**
+      1. Creare `src/core/update_settings.h/.cpp`: `class UpdateSettings { public: void begin(); bool autoCheck() const; bool setAutoCheck(bool enabled); private: bool _auto = true; };` con `Preferences` namespace `"update"`, chiave `"auto"`, default `true` (stesse costanti di update_service.cpp).
+      2. Cancellare `src/core/update_service.h/.cpp` e `src/network/https_stream.h/.cpp`.
+      3. `main.cpp`: `static UpdateSettings update_settings;` `update_settings.begin(); web_server.setUpdateSettings(&update_settings);`; togliere `update_service.loop(now)` e il commento relativo.
+      4. `web_config_server.h/.cpp`: `setUpdateService`→`setUpdateSettings(UpdateSettings*)`, membro `update_settings`; cancellare route e handler `/api/update/check` e `/api/update/install` e `updateRequestStatus`; `handleGetUpdate` risponde `WebApiJson::updateInfoJson(FIRMWARE_VERSION, NUT_UPDATE_REPO, kReleaseSuffix, update_settings->autoCheck())` (503 se `update_settings` è null, come oggi); `handleUpdateSettings` usa `update_settings->setAutoCheck()` e logga `[UPDATE] Update check when the Web UI opens enabled|disabled by '<user>'`; togliere `doc["update"]` da system-status; `restartBlockedReason(Update.isRunning())` (o la variabile di upload già usata); togliere `takeRestartRequest()` dal loop; nell'upload OTA togliere `online_update` e il 409 `An online update is in progress` (resta il controllo di autorizzazione e il suo log). Aggiungere in testa le macro `FIRMWARE_VERSION`, `NUT_RELEASE_SUFFIX`, `NUT_UPDATE_REPO` con gli stessi `#ifndef`/`#ifdef` di update_service.cpp.
+      5. `grep -rn "update_service\|UpdateService\|HttpsStream\|https_stream\|UpdatePhase\|UpdateStatus" src include lib test` deve risultare vuoto.
+
+      ## File Coinvolti
+      - src/core/update_settings.h, src/core/update_settings.cpp — nuovi
+      - src/core/update_service.h, src/core/update_service.cpp — cancellati
+      - src/network/https_stream.h, src/network/https_stream.cpp — cancellati
+      - src/core/main.cpp
+      - src/network/web_config_server.cpp, include/network/web_config_server.h
+
+      ## Verifica
+      `pio run -e esp32-s3-standard` compila; annotare la dimensione di `firmware.bin` e quella di main (9f5fc41 o la base del branch) per la spec.
+
+      ## Criteri di Completamento
+      - [ ] La build S3 compila senza update_service né https_stream
+      - [ ] Il grep del passo 5 è vuoto
+      - [ ] GET /api/update restituisce i cinque campi, POST /api/update/settings salva nella chiave NVS di prima
+      - [ ] /api/system-status non contiene più update
+      - [ ] Dimensione di firmware.bin prima/dopo annotata
+
+      ## Blocchi
+      TASK-01.
+    ref: TASK-03
+  - id: TASK-04
+    title: Modulo release_check.js e inline nelle due pagine
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** un solo posto per richiesta a GitHub, cache, confronto delle versioni e messaggi d'errore.
+
+      **Passi:**
+      1. Creare `data/www/release_check.js` (IIFE, niente moduli ES, stile di `login.js`) che espone `window.ReleaseCheck = { parse, compare, isNewer, latest, cached, assetFor, errorText }` come descritto nella sezione del piano (`cached(repo)` restituisce la voce in cache anche scaduta, o `null`, senza rete): grammatica di `FirmwareVersion.h`; `latest(repo, { force })` con fetch a `https://api.github.com/repos/<repo>/releases/latest`, `Accept: application/vnd.github+json`, `credentials: 'omit'`, `cache: 'no-store'`, timeout 10 s; cache `localStorage` `esp32nut.release.<repo>` con 6 h per il successo, `X-RateLimit-Reset` (o 1 h) per 403/429, 1 h per gli altri errori; `force` ignora la cache; asset filtrati a `{ name, url }` con url `https://github.com/...`; `html_url` solo se `https://github.com/...`; `draft` = `invalid`; repo validato con la regex del piano; ogni accesso a `localStorage` in try/catch.
+      2. `scripts/inline_web.py`: inlinare `release_check.js?v=1.2.0` in `index_inlined.html` come già fa con `bundle.js`. Aggiungere a `index.html` il tag `<script src="release_check.js?v=1.2.0"></script>` prima di quello di `bundle.js`.
+      3. `scripts/inline_update.py`: sostituire `<script src="release_check.js?v=1.1.1"></script>` con il contenuto del file; aggiungere il tag a `update.html` dopo `fflate.min.js`.
+      4. `e2e/support/webui.ts`: servire `**/release_check.js*` sia in `serveIndex` sia in `serveUpdatePage`; aggiungere la catch-all `https://api.github.com/**` → `route.abort()` registrata insieme a `routeApiCatchAll` (prima delle route dei test).
+
+      ## File Coinvolti
+      - data/www/release_check.js — nuovo
+      - data/www/index.html, data/www/update.html — tag script
+      - scripts/inline_web.py, scripts/inline_update.py
+      - e2e/support/webui.ts
+
+      ## Verifica
+      `python scripts/embed_web.py` produce `index_inlined.html` e `update_inlined.html` che contengono `window.ReleaseCheck` e nessun `<script src="release_check.js`.
+
+      ## Criteri di Completamento
+      - [ ] release_check.js espone le sette funzioni e non fa richieste senza una chiamata a latest()
+      - [ ] I due file inlined contengono il modulo e nessun riferimento esterno a release_check.js
+      - [ ] Gli e2e non possono raggiungere api.github.com per errore
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-04
+  - id: TASK-05
+    title: 'Pagina Firmware OTA: controllo dal browser, link di download, niente Install'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** la sezione `#onlineUpdate` di `update.html` usa `ReleaseCheck` e offre il link diretto al `-ota.bin` della scheda.
+
+      **Passi:**
+      1. HTML: `dl` con Installed / Latest release / Last check; `#ouMsg`; `#btnCheckUpdate` con testo `Check now`; nuovo `<a id="ouDownload" class="btn btn-primary" target="_blank" rel="noopener" hidden>`; cancellare `#btnInstallUpdate` e `#ouProgressContainer`/`#ouProgressBar` (e il CSS solo se resta inutilizzato in `shared_ota.css`).
+      2. Script: cancellare `ouPoll`, `ouInstalling`, `ouStartVersion`, `ouWentDown`, `ouFinish`, `ouPost` e i listener di install; tenere `ouFetch` (redirect a /login sul 401). `ouLoad()`: `GET /api/update` → se fallisce `Could not read the board's version.` e Check now disabilitato; se `auto_check` chiama `ReleaseCheck.latest(info.repo)`; con `auto_check` spento non usa la rete e mostra `ReleaseCheck.cached(info.repo)` (anche scaduta) oppure `never` e un messaggio vuoto.
+      3. `render(info, result)`: Latest release con link a `html_url` e ` · published YYYY-MM-DD`; Last check con data e ora di `checked_at` (`ReleaseCheck.dateTime`, al posto dell'età di `ouAge`, modifica del 2026-11-29); messaggi e link esattamente come nella sezione del piano; `#ouDownload` visibile solo con `isNewer && asset`, testo `Download vX for this board`, `href` = url dell'asset; senza asset `Open the release page` come link dentro `#ouMsg` (creato con DOM API, niente innerHTML con dati remoti).
+      4. `Check now`: disabilitato durante la richiesta, `latest(repo, { force: true })`, poi render.
+      5. Dropzone e upload invariati.
+
+      ## File Coinvolti
+      - data/www/update.html
+      - data/www/shared_ota.css — solo se restano classi inutilizzate
+
+      ## Verifica
+      E2E di TASK-07 sulla pagina OTA.
+
+      ## Criteri di Completamento
+      - [ ] update.html non contiene più btnInstallUpdate, /api/update/check, /api/update/install né polling
+      - [ ] Con release più nuova e asset presente compare il link al file giusto della scheda
+      - [ ] Ogni errore mostra un messaggio e la dropzone resta usabile
+      - [ ] Nessun dato di GitHub inserito con innerHTML
+
+      ## Blocchi
+      TASK-04.
+    ref: TASK-05
+  - id: TASK-06
+    title: 'Dashboard: banner dal browser; Board Settings: nuovo testo dell''interruttore'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** il banner della dashboard nasce dal controllo nel browser; l'impostazione si chiama come quello che fa.
+
+      **Passi:**
+      1. `bundle.js`: `renderUpdateNotice(data)` non legge più `data.update`. Aggiungere `checkFirmwareRelease()` chiamata una sola volta per caricamento (flag) dopo il primo `/api/system-status` riuscito: `apiFetch('/api/update')`; se `auto_check && release_build` → `ReleaseCheck.latest(repo)`; se `ok && ReleaseCheck.isNewer(current, tag)` testo `Firmware ' + tag + ' is available. Open Firmware OTA to download it.` e `hidden = false`; altrimenti nascosto; errori solo `console.warn`. Nessun polling: niente nuove richieste ad ogni ciclo di system-status.
+      2. `index.html` sezione `#fwcheck-section`: `board-name` e `aria-label` = `Check for updates when the Web UI opens`; `board-hint` = testo del piano; commento HTML aggiornato.
+      3. `bundle.js` switch: messaggi `✓ Update check on · saved` / `✓ Update check off · saved`; commento della sezione aggiornato. Logica GET/POST invariata.
+
+      ## File Coinvolti
+      - data/www/bundle.js
+      - data/www/index.html
+
+      ## Verifica
+      E2E di TASK-07 su dashboard e Board Settings; `npx playwright test e2e/board-settings.spec.ts` per le regressioni della sezione.
+
+      ## Criteri di Completamento
+      - [ ] Il banner compare solo con release più nuova, build di release e auto_check acceso
+      - [ ] Una sola richiesta a /api/update e al massimo una a GitHub per caricamento della dashboard
+      - [ ] Board Settings mostra Check for updates when the Web UI opens
+
+      ## Blocchi
+      TASK-04.
+    ref: TASK-06
+  - id: TASK-07
+    title: 'E2E: online-update.spec.ts riscritto con GitHub simulato dal lato del browser'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-05
+      - TASK-06
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire gli otto scenari della tabella E2E del piano.
+
+      **Passi:**
+      1. Riscrivere `e2e/online-update.spec.ts`: helper `boardInfo(over)` per `/api/update` (`current:'v1.18.0'`, `release_build:true`, `repo:'maverick1982/esp32-nut'`, `ota_asset_template:'esp32-nut-{tag}-esp32-s3-standard-ota.bin'`, `auto_check:true`); helper `github(page, reply)` che registra `https://api.github.com/repos/maverick1982/esp32-nut/releases/latest`, conta le richieste e risponde sempre con `Access-Control-Allow-Origin: *` e `Access-Control-Expose-Headers: X-RateLimit-Reset`; release di esempio v1.19.0 con `published_at`, `html_url` e tre asset (S3, P4, zip).
+      2. Scenari: banner; nessun banner (stessa versione, dev senza richieste, auto_check off senza richieste); cache tra ricariche e Check now; download per la scheda (href esatto, nessun Install, nessuna POST a /api/update/check|install, che la catch-all trasformerebbe in 501); release senza file; 403 con reset (messaggio con l'ora, nessuna nuova richiesta alla ricarica, Check now ritenta); route.abort (messaggio e upload `.bin` simulato con `e2e/dummy_firmware.bin` come in ota-update.spec.ts); switch in Board Settings con body `{auto_check:false}` e messaggio salvato.
+      3. Cercare in `e2e/` altri riferimenti a `btnInstallUpdate`, `Download and install`, `Check for updates daily`, `/api/update/check`, `Open Firmware OTA to install it` e aggiornarli (es. `board-settings.spec.ts`, `screenshot.spec.ts`).
+
+      ## File Coinvolti
+      - e2e/online-update.spec.ts — riscritto
+      - e2e/board-settings.spec.ts, e2e/screenshot.spec.ts — solo se citano i testi o le route tolte
+
+      ## Verifica
+      `npx playwright test e2e/online-update.spec.ts e2e/board-settings.spec.ts e2e/ota-update.spec.ts e2e/ota_zip.spec.ts`
+
+      ## Criteri di Completamento
+      - [ ] Gli otto scenari passano
+      - [ ] Nessun test fa richieste reali a api.github.com
+      - [ ] Nessun riferimento residuo ai testi e alle route tolte
+
+      ## Blocchi
+      TASK-05, TASK-06.
+    ref: TASK-07
+  - id: TASK-08
+    title: Asset web rigenerati, quattro immagini, suite complete
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-03
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** tutto coerente e verde prima della prova sulla scheda.
+
+      **Passi:**
+      1. `python scripts/embed_web.py` e controllare che `web_assets.h` cambi solo per index/update.
+      2. Build: `pio run -e esp32-s3-standard -e esp32-p4-eth -e esp32-p4-eth-v1 -e arduino-nano-esp32`; annotare flash di ogni immagine contro main.
+      3. Nativi completi: `pio test -e native` e `pio test -e native-arduino-nano-esp32` (in parallelo a gruppi se serve, vedi le note di progetto sulla velocità).
+      4. Playwright completo: `npx playwright test`; un fallimento noto per tempi va ripetuto da solo con `--repeat-each 3` e annotato.
+      5. Grep finale su tutto il repo (esclusi `nut_repo`, `.pio`, `node_modules`, `docs/test-results`) di `api/update/check`, `api/update/install`, `fw_update`, `HttpsStream`, `esp_crt_bundle`: deve restare solo nella spec/piano e nelle note storiche.
+
+      ## File Coinvolti
+      - include/web_assets.h (o il percorso generato da embed_web.py)
+
+      ## Verifica
+      I comandi dei passi 2-4.
+
+      ## Criteri di Completamento
+      - [ ] Le quattro immagini compilano e la riduzione di flash è annotata
+      - [ ] native e native-arduino-nano-esp32 verdi con il numero di casi annotato
+      - [ ] Playwright verde (eventuali instabili ripetute e annotate)
+      - [ ] web_assets.h coerente con i sorgenti
+
+      ## Blocchi
+      TASK-02, TASK-03, TASK-07.
+    ref: TASK-08
+  - id: TASK-09
+    title: Prova sull'Eaton e misure nella spec
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-08
+    body: |-
+      ## Descrizione
+      **Obiettivo:** dimostrare il guadagno di memoria sulla scheda reale e il flusso vero contro GitHub.
+
+      **Prima di iniziare:** chiedere all'utente il sì esplicito per installare la build sulla scheda di test (S3 + Eaton 3S); senza sì il task resta TODO.
+
+      **Passi:**
+      1. Installare via OTA la build S3 di TASK-08 (credenziali dal file indicato nelle note di progetto, mai stampate).
+      2. Aprire la Web UI, fare un controllo (Check now), lasciarla aperta: dopo 10 minuti dall'avvio leggere `diagnostics.heap_min_free`, `heap_free`, `heap_largest_block` da `/api/system-status` e una riga `[DIAG]` (nessun `fw_update`).
+      3. Confronto con main: valori già noti di US-154 o, se non confrontabili, stessa procedura con la build di main.
+      4. Verificare dal browser: con la scheda su una versione `dev` nessun banner; con la release attuale il messaggio corretto nella pagina OTA; il link di download punta al `-ota.bin` S3 della release.
+      5. Scrivere le misure (heap minima prima/dopo, dimensione firmware.bin prima/dopo) nella spec US-155 in una sezione Prova, come per US-150/154.
+
+      ## File Coinvolti
+      - .archetipo/specs/US-155.yaml — sezione con le misure
+
+      ## Verifica
+      `heap_min_free` sopra 100 KB dopo 10 minuti con Web UI aperta e un controllo fatto.
+
+      ## Criteri di Completamento
+      - [ ] Sì dell'utente ottenuto prima dell'installazione
+      - [ ] heap_min_free dopo 10 minuti sopra 100 KB, confrontata con main
+      - [ ] fw_update assente dalle righe [DIAG]
+      - [ ] Misure riportate nella spec
+
+      ## Blocchi
+      TASK-08; consenso dell'utente.
+    ref: TASK-09

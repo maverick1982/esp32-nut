@@ -49,7 +49,7 @@ Per questo i comandi che spengono l'uscita dell'UPS (`load.*`, `shutdown.*`) nel
 
 ### D2. Durata delle sessioni
 - Senza "Rimani connesso": la sessione scade dopo **30 minuti di inattività** e non sopravvive a un riavvio della scheda.
-- Con "Rimani connesso": la sessione dura **30 giorni** e sopravvive a riavvii e aggiornamenti OTA.
+- Con "Rimani connesso": la sessione dura **30 giorni dall'ultima visita** e sopravvive a riavvii e aggiornamenti OTA.
 - "Esci da tutti i dispositivi" e il cambio password chiudono tutte le sessioni. Al cambio password resta valida solo quella da cui è stato fatto.
 
 ### D3. Prima configurazione (TOFU)
@@ -96,7 +96,7 @@ Per recuperare l'accesso si porta la scheda in modalità AP con il **doppio rese
 ## Limiti accettati
 
 - **HTTP in chiaro.** Password e cookie di sessione viaggiano in chiaro sulla rete locale. L'interfaccia è pensata per una LAN fidata, e la documentazione consiglia di non riusare una password usata altrove.
-- **Durata "Rimani connesso".** La scheda non ha un orologio affidabile. I 30 giorni sono fatti rispettare dal browser, mentre il firmware revoca le sessioni con logout, "Esci da tutti i dispositivi" e cambio password (ADR 0009).
+- **Durata "Rimani connesso".** La scheda non ha un orologio affidabile. I 30 giorni dall'ultima visita sono fatti rispettare dal browser, che a ogni caricamento della Web UI riceve di nuovo il cookie senza che la scheda scriva nulla, mentre il firmware revoca le sessioni con logout, "Esci da tutti i dispositivi" e cambio password (ADR 0009).
 - **Accesso fisico.** Chi ha in mano la scheda può reimpostare la password tramite AP, o leggere il flash. È il modello di fiducia scelto. Chi è collegato all'AP con la password `12345678` ha lo stesso accesso totale: credenziali, configurazione NUT, OTA, comandi e parametri dell'UPS. Una password dell'AP diversa resta un lavoro futuro.
 
 ## Suddivisione nel backlog

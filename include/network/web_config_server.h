@@ -23,10 +23,12 @@
 #include "network/auth_platform.h"
 #include "network/network_manager.h"
 #include "network/syslog_output.h"
-#include "core/update_service.h"
+#include "core/update_settings.h"
 #include "core/log_settings_store.h"
 #include "core/time_settings_store.h"
 #include "network/ntp_clock.h"
+
+class LogDispatcher;
 
 class WebConfigServer {
 public:
@@ -55,9 +57,11 @@ public:
     // same task as the web server, no lock
     void setNutServer(NUTServer* server);
     // Remote logging of the System Logs page (US-116): settings in NVS, applied live to
-    // the syslog output
-    void setRemoteLog(LogSettingsStore* store, SyslogOutput* syslog);
-    void setUpdateService(UpdateService* updates);
+    // the syslog output. Turning it on starts the log queue and task (US-151)
+    void setRemoteLog(LogSettingsStore* store, SyslogOutput* syslog, LogDispatcher* dispatcher);
+    // "Check for updates when the Web UI opens" of Board Settings (US-155): the board only
+    // stores it, the browser does the check
+    void setUpdateSettings(UpdateSettings* settings);
     // Network time of Board Settings (US-117): settings in NVS, applied live to the clock
     void setTime(TimeSettingsStore* store, NtpClock* clock);
 
@@ -94,10 +98,9 @@ private:
     NUTServer* nut_server = nullptr;
     LogSettingsStore* log_store = nullptr;
     SyslogOutput* syslog_output = nullptr;
-    UpdateService* update_service = nullptr;
+    LogDispatcher* log_dispatcher = nullptr;
+    UpdateSettings* update_settings = nullptr;
     void handleGetUpdate();
-    void handleUpdateCheck();
-    void handleUpdateInstall();
     void handleUpdateSettings();
     void handleGetLogging();
     void handleSetLogging();
@@ -144,6 +147,8 @@ private:
     WebServer::THandlerFunction guarded(WebServer::THandlerFunction handler);
     // Valore del cookie di sessione della richiesta corrente
     String sessionToken();
+    // Set-Cookie che rinnova il Max-Age di "Remember me" ai caricamenti delle pagine (US-148)
+    void sendSessionRenewal();
     // Decisione per la richiesta corrente (uri e metodo), senza inviare risposte
     AuthDecision evaluateRequest();
     // false se ha già risposto (302 verso /login o 401 JSON)

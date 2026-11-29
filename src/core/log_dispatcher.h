@@ -2,6 +2,7 @@
 #define CORE_LOG_DISPATCHER_H
 
 #include <Arduino.h>
+#include <mutex>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
@@ -17,15 +18,26 @@
  * The serial line and the System Log of the Web UI stay synchronous in AppLogger, as
  * before. The decisions (hold at boot, level, rate limit) are in LogFanout (native
  * tests); this class only owns the FreeRTOS queue and task.
+ *
+ * Lifetime (US-151): the queue (about 10 KB) and the task (4 KB of stack) exist only while
+ * an output wants them. open() and start() create them, at boot with an output enabled
+ * in NVS or when the Web UI turns one on; once no output wants them (LogFanout::anyWanted)
+ * the log task removes the forwarder, deletes the queue and deletes itself. Nobody ever
+ * waits for the task. Lock order: _life, then the AppLogger mutex (setForwarder, log),
+ * never the opposite: submit() runs under the AppLogger mutex and takes no lock.
  */
 class LogDispatcher {
 public:
     static const UBaseType_t QUEUE_LENGTH = 40;
 
-    // Creates the queue: call first in setup(), so the boot lines are kept
-    bool init();
+    // Creates the queue and hands AppLogger the forwarder: call before the first line in
+    // setup() when an output is enabled, so the boot lines are kept. Idempotent
+    bool open();
+    // Outputs are registered once at boot, enabled or not
     bool addOutput(ILogOutput* out) { return _fanout.add(out); }
-    // Starts the task, after the outputs have their settings
+    // Creates the queue if needed and starts the task, after the outputs have their
+    // settings. Idempotent: with the task alive it only returns true, the task applies the
+    // pending settings in its next poll(). false: no memory, nothing left allocated
     bool start();
 
     // From AppLogger, any task: never blocks. notice: a change of the remote logging
@@ -45,7 +57,14 @@ public:
 private:
     static void taskEntry(void* arg);
     void run();
+    // Under _life
+    bool openLocked();
+    void closeLocked();
+    // Log task: frees the queue when no output wants it; true when the task must end
+    bool stopIfIdle();
 
+    // Guards _queue and _task between the loopTask (start) and the log task (stopIfIdle)
+    std::mutex _life;
     QueueHandle_t _queue = nullptr;
     TaskHandle_t _task = nullptr;
     LogFanout _fanout;

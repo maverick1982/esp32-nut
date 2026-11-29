@@ -52,4 +52,10 @@ inline int compareFirmwareVersions(const FirmwareVersion& a, const FirmwareVersi
     return 0;
 }
 
+// This build has a release version ("vX.Y.Z" or "vX.Y.Z-rcN"); "dev" builds do not
+inline bool isReleaseBuild(const char* current) {
+    FirmwareVersion c;
+    return parseFirmwareVersion(current, c);
+}
+
 #endif // FIRMWARE_VERSION_COMPARE_H

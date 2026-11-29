@@ -1,0 +1,241 @@
+schema: archetipo/plan/v2
+spec_code: US-150
+body: |
+  ---
+  type: plan
+  title: "US-150: Controllo aggiornamenti senza task permanente e con la guardia di memoria — Piano di implementazione"
+  description: "Piano di implementazione per US-150"
+  tags: [plan, implementation, US-150]
+  ---
+  # US-150: Controllo aggiornamenti senza task permanente e con la guardia di memoria — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-11-28
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 3
+
+  **User Story**
+  Come sviluppatore del firmware, voglio che il task `fw_update` esista solo mentre controlla o installa un aggiornamento, che il buffer di download non stia più in `.bss` e che anche il controllo verifichi la memoria prima di aprire TLS, in modo che la scheda recuperi circa 16 KB di heap fissi e il controllo periodico non faccia crollare la heap minima.
+
+  **Criteri di Accettazione**
+  - [ ] A riposo non esiste nessun task `fw_update`: viene creato per un controllo (automatico o dalla Web UI) o per un'installazione e termina a lavoro finito.
+  - [ ] Il buffer di lettura di `install()` non è più `static`: esiste solo durante l'installazione.
+  - [ ] `check()` applica le stesse soglie di `install()` (95 KB liberi, blocco da 36 KB): sotto soglia il controllo automatico è rimandato con una riga di log, quello manuale finisce con un errore leggibile nella Web UI, come oggi l'installazione.
+  - [ ] Se il task non si può creare, la richiesta finisce con un errore nello stato dell'aggiornamento, senza riavvii.
+  - [ ] Regressione: controllo manuale, controllo automatico (2 minuti dopo l'avvio, poi ogni 24 h) e installazione online funzionano come prima; test nativi ed e2e verdi.
+  - [ ] Misura sull'Eaton prima e dopo (heap libera, minima, blocco massimo dopo 10 minuti), più un avvio con il controllo automatico spento, riportate nella spec.
+
+  ---
+
+  ## Soluzione tecnica
+
+  Oggi `UpdateService::begin()` crea un task `fw_update` permanente (stack 12 KB) che ogni secondo guarda richieste e calendario, e `install()` usa un buffer `static uint8_t buf[4096]` in `.bss`: circa 16 KB occupati per sempre. La decisione su *cosa fare* passa al loop principale, che crea il task solo quando c'è lavoro; il task fa un solo lavoro e si cancella.
+
+  - **Decisione nel loop, lavoro nel task.** Nuovo metodo pubblico `UpdateService::loop(uint32_t now)`, chiamato da `loop()` in `src/core/main.cpp` subito dopo `ntp_clock.poll(now)`, quindi *prima* del ritorno anticipato per configurazione non valida (oggi il task gira comunque). Una volta al secondo (stessa cadenza dell'attuale `run()`), sotto `_mutex`: se c'è un task in corso o la fase è `Restarting` non fa nulla; altrimenti calcola il lavoro con `nextUpdateJob()` (install > controllo manuale > controllo automatico, come oggi) e, se ce n'è uno, lo salva in `_job` e crea il task con `xTaskCreatePinnedToCore(taskEntry, "fw_update", 12288, this, 1, &_task, tskNO_AFFINITY)`. `UpdateSchedule::due()` viene chiamato solo quando nessun task è attivo, come oggi (durante `check()` il vecchio `run()` era fermo).
+  - **Task a vita breve.** `taskEntry()` legge `_job`, esegue `install()` oppure `check(manual)`, poi sotto `_mutex` azzera `_task` e `_job` e chiama `vTaskDelete(nullptr)`. Lo stack viene liberato dall'idle task. `run()` e il suo ciclo infinito spariscono; `begin()` non crea più nessun task.
+  - **Creazione fallita.** Se `xTaskCreatePinnedToCore` non restituisce `pdPASS`: installazione → `failInstall("Could not start the update task")` (fase `Failed`, errore nella Web UI, riga ERROR); controllo manuale → chiusura come un controllo fallito con lo stesso messaggio; controllo automatico → `UpdateSchedule::postpone(now)` e una riga WARN. Nessun riavvio in nessun caso.
+  - **Guardia di memoria in `check()`.** Le soglie `MIN_FREE_HEAP` (95 KB) e `MIN_FREE_BLOCK` (36 KB) passano in `lib/UpdateCore/src/UpdateJob.h` con la funzione pura `updateMemoryOk(free, largest_block)`, usata sia da `install()` sia da `check()`. In `check()` la guardia sta dopo il controllo della rete e prima di `HttpsStream::open()`. Viene valutata dentro il task, cioè con lo stack di 12 KB già allocato: sono le stesse condizioni in cui oggi `install()` misura la memoria, quindi le soglie restano confrontabili. Sotto soglia: automatico → `postpone(now)` + riga `WARN [UPDATE] Automatic update check postponed: not enough free memory (free %u, largest block %u)`, senza toccare `checked`, `last_check_ok` ed `error` dello stato; manuale → controllo fallito con errore `Not enough free memory` (lo stesso testo di `install()`), che la Web UI mostra già come qualsiasi errore di controllo.
+  - **Chiusura del controllo in un punto solo.** La coda di `check()` (aggiornamento di stato, calendario e log) diventa un metodo privato `finishCheck(bool manual, bool ok, const ReleaseInfo& info, const String& error)`, usato dal percorso normale, dalla guardia di memoria (manuale) e dalla creazione fallita del task (manuale). Un metodo privato `postponeAutoCheck(const char* reason)` copre i due casi automatici: azzera la fase a `Idle`, chiama `postpone()` e scrive la riga WARN.
+  - **`UpdateSchedule::postpone(now)`.** Nuovo metodo: `_scheduled = true; _next = now + RETRY_MS;`. Rimanda di un'ora come un controllo fallito, ma senza contare come controllo eseguito.
+  - **Buffer di `install()` sull'heap.** `static uint8_t buf[4096]` diventa `std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[4096])`, allocato dopo la guardia di memoria e prima di `HttpsStream::open()`; se l'allocazione fallisce → `failInstall("Not enough free memory")`. Non va sullo stack del task: 4 KB in più su 12 KB, con TLS in mezzo, sarebbero un rischio di overflow.
+  - **Cosa non cambia.** API pubblica usata da `web_config_server.cpp` (`status()`, `busy()`, `requestCheck()`, `requestInstall()`, `setAutoCheck()`, `takeRestartRequest()`), JSON di `/api/update` e `/api/system-status`, Web UI, calendario (primo controllo 2 minuti dopo la rete, poi 24 h, nuovo tentativo dopo 1 h), cooldown manuale di 30 s. Nessun nuovo file `.cpp` nelle librerie: `UpdateJob.h` è solo header, quindi `build_src_filter` degli ambienti nativi non va toccato.
+  - **Concorrenza.** `_task` e `_job` sono letti e scritti solo sotto `_mutex`. Tra l'azzeramento di `_task` e la cancellazione effettiva può esistere per un attimo il vecchio stack insieme a uno nuovo: accettabile, perché il calendario e le richieste non fanno ripartire un lavoro nello stesso secondo.
+  - **Fuori ambito.** Dimensioni dei buffer mbedTLS, `custom_sdkconfig`, stack di `loopTask` e high water mark dei task (US-152), syslog (US-151).
+
+  ---
+
+  ## Strategia di test
+
+  La logica di decisione e le soglie diventano funzioni pure in `lib/UpdateCore`, testate in nativo; il ciclo di vita del task (FreeRTOS, TLS, flash) si verifica con le build delle immagini e sulla scheda.
+
+  - **Nativi (`test_update_core`):** `nextUpdateJob()` con tutte le combinazioni rilevanti (task attivo, `Restarting`, install + check insieme, manuale contro automatico, nessun lavoro); `updateMemoryOk()` ai bordi delle due soglie (95 KB − 1 / 95 KB, 36 KB − 1 / 36 KB, una sola soglia rispettata); `UpdateSchedule::postpone()` (rimanda di `RETRY_MS`, programma anche prima del primo controllo, non tocca il cooldown manuale) e la sua interazione con `due()` e `checked()`.
+  - **Regressione completa:** suite nativa intera (`native` e `native-arduino-nano-esp32`), build delle quattro immagini, suite Playwright intera. La Web UI non cambia: gli scenari esistenti di `e2e/online-update.spec.ts` (controllo, controllo fallito con errore, installazione, installazione fallita) sono la regressione lato interfaccia. Nessun nuovo scenario e2e e nessun video demo: la spec non ha una parte visibile nuova.
+  - **Sulla scheda (Eaton 3S, ESP32-S3), solo dopo un sì esplicito dell'utente:** confronto tra main e la build di US-150 a 10 minuti dall'avvio (heap libera, minima, blocco massimo da `/api/system-status`); un avvio con il controllo automatico spento; controllo manuale dalla Web UI; controllo automatico a 2 minuti dall'avvio con le righe di log attese; verifica che a riposo il task `fw_update` non esista. L'installazione online reale si prova solo se esiste una release installabile per la build in prova; altrimenti resta coperta da e2e e lettura del codice, e lo si scrive nei risultati.
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-11-28_
+tasks:
+  - id: TASK-01
+    title: 'UpdateCore: nextUpdateJob(), updateMemoryOk() e UpdateSchedule::postpone()'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** mettere in funzioni pure, testabili in nativo, la scelta del lavoro e la guardia di memoria del servizio di aggiornamento, più il rinvio del controllo automatico.
+
+      **Leggi:** `lib/UpdateCore/src/UpdateSchedule.h`, `src/core/update_service.cpp` (righe 28-29 per le soglie, `run()` per la priorità tra install e controllo).
+
+      **Modifica:**
+      1. Crea `lib/UpdateCore/src/UpdateJob.h` (solo header, include guard `UPDATE_JOB_H`, `<stddef.h>`), con:
+         - `enum class UpdateJob : uint8_t { None, Install, ManualCheck, AutoCheck };`
+         - `constexpr size_t UPDATE_MIN_FREE_HEAP = 95 * 1024;` e `constexpr size_t UPDATE_MIN_FREE_BLOCK = 36 * 1024;`
+         - `inline bool updateMemoryOk(size_t free_heap, size_t largest_block)` → `free_heap >= UPDATE_MIN_FREE_HEAP && largest_block >= UPDATE_MIN_FREE_BLOCK`.
+         - `inline UpdateJob nextUpdateJob(bool task_running, bool restarting, bool want_install, bool want_check, bool auto_due)`: `None` se `task_running || restarting`; poi `Install` se `want_install`; poi `ManualCheck` se `want_check`; poi `AutoCheck` se `auto_due`; altrimenti `None`.
+         - Commento breve in inglese, come gli altri header della libreria.
+      2. In `UpdateSchedule.h` aggiungi `void postpone(uint32_t now) { _scheduled = true; _next = now + RETRY_MS; }` con un commento: rinvio di un controllo automatico che non è partito (memoria, task), senza contarlo come controllo.
+
+      **Non fare:** nessun `.cpp` nuovo (gli ambienti nativi elencano i sorgenti a mano); non toccare ancora `update_service.cpp`.
+
+      ## File Coinvolti
+      - lib/UpdateCore/src/UpdateJob.h — nuovo header con enum, soglie e due funzioni pure
+      - lib/UpdateCore/src/UpdateSchedule.h — metodo `postpone()`
+
+      ## Criteri di Completamento
+      - [ ] `UpdateJob.h` esiste, è solo header e compila incluso da solo
+      - [ ] `nextUpdateJob()` rispetta la priorità install > manuale > automatico e restituisce `None` con task attivo o fase di riavvio
+      - [ ] `UpdateSchedule::postpone()` rimanda il prossimo `due()` di `RETRY_MS` anche se il primo controllo non era ancora programmato
+      - [ ] `platformio.ini` non modificato
+    ref: TASK-01
+  - id: TASK-02
+    title: Test nativi di nextUpdateJob(), updateMemoryOk() e postpone()
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire in `test_update_core` le funzioni introdotte in TASK-01.
+
+      **Leggi:** `test/test_update_core/test_main.cpp` (stile dei test `test_schedule_*` e registrazione in `main`/`RUN_TEST`).
+
+      **Modifica:** aggiungi `#include "UpdateJob.h"` e questi test, registrandoli con `RUN_TEST`:
+      - `test_job_priority`: install con check e auto_due veri → `Install`; solo check e auto_due → `ManualCheck`; solo auto_due → `AutoCheck`; tutto falso → `None`.
+      - `test_job_none_while_running_or_restarting`: con `task_running` o `restarting` veri → `None` anche se install/check/auto_due sono veri.
+      - `test_memory_guard_edges`: (95 KB, 36 KB) → true; (95 KB − 1, 36 KB) → false; (95 KB, 36 KB − 1) → false; (200 KB, 20 KB) → false; (50 KB, 50 KB) → false.
+      - `test_schedule_postpone`: dopo `postpone(t)` `due(t + RETRY_MS - 1, true)` è falso e `due(t + RETRY_MS, true)` vero; `postpone()` prima della prima chiamata a `due()` programma comunque a `t + RETRY_MS` (niente `FIRST_CHECK_MS`); `postpone()` non cambia `manualAllowed()`; un `checked(t2, true)` successivo riporta il prossimo a `t2 + INTERVAL_MS`.
+
+      **Verifica:** `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native -f test_update_core`.
+
+      ## File Coinvolti
+      - test/test_update_core/test_main.cpp — quattro test nuovi
+
+      ## Criteri di Completamento
+      - [ ] I quattro test esistono, sono registrati e passano
+      - [ ] I test esistenti di `test_update_core` passano senza modifiche alle attese
+    ref: TASK-02
+  - id: TASK-03
+    title: 'UpdateService: task fw_update creato su richiesta dal loop e cancellato a lavoro finito'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** eliminare il task permanente. Il loop principale decide il lavoro una volta al secondo e crea il task solo quando serve; il task esegue un solo lavoro e si cancella.
+
+      **Leggi:** `src/core/update_service.h`, `src/core/update_service.cpp`, `src/core/main.cpp` (setup righe ~292-293, `loop()` da riga ~347, ritorno anticipato a riga ~443), `lib/UpdateCore/src/UpdateJob.h`.
+
+      **Modifica:**
+      1. `update_service.h`: aggiungi `void loop(uint32_t now);` pubblico; togli `run()`; aggiungi i membri privati `UpdateJob _job = UpdateJob::None;` e `uint32_t _last_loop = 0;`, il metodo privato `void postponeAutoCheck(const char* reason);` e la dichiarazione di `finishCheck(...)` (vedi TASK-04, qui va bene anche solo la firma). Aggiorna il commento della classe: il task esiste solo durante un controllo o un'installazione.
+      2. `begin()`: togli `xTaskCreatePinnedToCore`.
+      3. `loop(now)`: esci se `now - _last_loop < 1000`; poi `_last_loop = now`; `bool net = networkUp();`; sotto `_mutex`: se `_task != nullptr` o fase `Restarting` → return; `bool auto_due = _schedule.due(now, net);` (chiamato solo qui, quindi solo senza task attivo); `UpdateJob job = nextUpdateJob(false, false, _want_install, _want_check, auto_due);`; se `None` → return; `_job = job;` e crea il task (nome `fw_update`, stack 12288, priorità 1, `tskNO_AFFINITY`) assegnando `_task`. Se la creazione non restituisce `pdPASS`: `_task = nullptr; _job = None;`, esci dal lock e gestisci: `Install` → `failInstall("Could not start the update task")`; `ManualCheck` → `finishCheck(true, false, ReleaseInfo(), "Could not start the update task")`; `AutoCheck` → `postponeAutoCheck("could not start the update task")`.
+      4. `taskEntry(arg)`: legge `_job` sotto lock; `Install` → `install()`; `ManualCheck` → `check(true)`; `AutoCheck` → `check(false)`; poi sotto lock `_task = nullptr; _job = UpdateJob::None;`; infine `vTaskDelete(nullptr)`.
+      5. `postponeAutoCheck(reason)`: sotto lock `_status.phase = UpdatePhase::Idle; _status.progress = 0; _schedule.postpone(millis());` (non toccare `checked`, `last_check_ok`, `error`); fuori dal lock `AppLogger::log("WARN", "[UPDATE] Automatic update check postponed: %s", reason);`.
+      6. `main.cpp`: in `loop()` aggiungi `update_service.loop(now);` subito dopo `ntp_clock.poll(now);`, con un commento: il servizio crea il suo task solo per un controllo o un'installazione (US-150), prima del ritorno anticipato come il vecchio task permanente.
+
+      **Non fare:** non cambiare l'API usata da `web_config_server.cpp`, i messaggi esistenti o il JSON; non spostare la guardia di memoria (TASK-04).
+
+      ## File Coinvolti
+      - src/core/update_service.h — `loop()`, `_job`, `_last_loop`, `postponeAutoCheck()`, commento della classe, via `run()`
+      - src/core/update_service.cpp — `begin()` senza task, `loop()`, `taskEntry()` a lavoro singolo, gestione della creazione fallita
+      - src/core/main.cpp — chiamata `update_service.loop(now)` in `loop()`
+
+      ## Criteri di Completamento
+      - [ ] Dopo `begin()` non esiste nessun task `fw_update`
+      - [ ] Il task viene creato solo da `loop()` per install, controllo manuale o automatico, e termina con `vTaskDelete(nullptr)` dopo aver azzerato `_task` sotto `_mutex`
+      - [ ] La creazione fallita produce: install → fase `Failed` con errore; manuale → controllo fallito con errore; automatico → rinvio di 1 h con riga WARN; mai un riavvio
+      - [ ] `update_service.loop(now)` è chiamato prima del ritorno anticipato per configurazione non valida
+      - [ ] `pio run -e esp32-s3-standard` compila
+    ref: TASK-03
+  - id: TASK-04
+    title: Guardia di memoria in check(), finishCheck() e buffer di install() sull'heap
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** il controllo non apre TLS sotto le soglie di memoria e il buffer di download esiste solo durante l'installazione.
+
+      **Leggi:** `src/core/update_service.cpp` (`check()`, `install()`), `lib/UpdateCore/src/UpdateJob.h`.
+
+      **Modifica:**
+      1. Togli `MIN_FREE_HEAP` e `MIN_FREE_BLOCK` da `update_service.cpp` e includi `UpdateJob.h`.
+      2. Estrai la coda di `check()` (da `uint32_t now = millis();` fino ai log finali) in `void finishCheck(bool manual, bool ok, const ReleaseInfo& info, const String& error)`, senza cambiare comportamento né messaggi. `check()` finisce chiamando `finishCheck(manual, ok, info, error)`.
+      3. In `check()`, dopo il controllo della rete e prima di creare `HttpsStream`: leggi `size_t free_heap = heap_caps_get_free_size(MALLOC_CAP_8BIT)` e `size_t block = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)`; se `!updateMemoryOk(free_heap, block)`: automatico → `postponeAutoCheck()` con il testo `not enough free memory (free %u, largest block %u)` formattato in un buffer locale piccolo, e `return` senza `finishCheck`; manuale → `error = "Not enough free memory"` e prosegui verso `finishCheck` senza aprire la connessione.
+      4. In `install()`: la guardia usa `updateMemoryOk(...)`; subito dopo, `std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[4096]);` (include `<memory>` e `<new>`); se `!buf` → `return failInstall("Not enough free memory");`. Sostituisci `buf` / `sizeof(buf)` con `buf.get()` / una costante locale `kChunk = 4096`. Il buffer va allocato prima di `HttpsStream::open()`.
+
+      **Non fare:** non mettere il buffer sullo stack del task; non cambiare le soglie.
+
+      ## File Coinvolti
+      - src/core/update_service.h — firma di `finishCheck()` se non già aggiunta in TASK-03
+      - src/core/update_service.cpp — guardia in `check()`, `finishCheck()`, buffer di `install()` sull'heap, soglie da `UpdateJob.h`
+
+      ## Criteri di Completamento
+      - [ ] Nessun `static` buffer resta in `install()` e le soglie esistono solo in `UpdateJob.h`
+      - [ ] Sotto soglia il controllo automatico non apre HTTPS, viene rimandato di 1 h e scrive una riga WARN con heap libera e blocco massimo; lo stato (`checked`, `last_check_ok`, `error`) resta invariato
+      - [ ] Sotto soglia il controllo manuale non apre HTTPS e finisce con l'errore `Not enough free memory` nello stato
+      - [ ] Il percorso normale di `check()` produce gli stessi stati e log di prima
+      - [ ] Le quattro immagini compilano (`esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`)
+    ref: TASK-04
+  - id: TASK-05
+    title: 'Regressione: suite nativa intera, build delle immagini e suite Playwright'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare che il cambio del ciclo di vita del servizio non rompa nulla.
+
+      **Passi:**
+      1. Suite nativa intera in entrambi gli ambienti: `native` e `native-arduino-nano-esp32` (toolchain MinGW di PlatformIO nel `PATH`; se una suite risulta ERRORED per un problema transitorio di Windows, rilanciarla da sola e riportarlo).
+      2. Build delle quattro immagini da PowerShell: `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`; annotare flash e RAM statica rispetto a main (la RAM statica deve scendere di circa 4 KB per il buffer tolto da `.bss`).
+      3. Suite Playwright intera (`npx playwright test`); gli scenari di `e2e/online-update.spec.ts` devono passare senza modifiche.
+
+      ## File Coinvolti
+      - test/ — nessuna modifica attesa oltre a TASK-02
+      - e2e/online-update.spec.ts — solo esecuzione, nessuna modifica attesa
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa verde in entrambi gli ambienti, con il numero di casi riportato
+      - [ ] Quattro immagini compilate, con flash e RAM statica confrontate con main
+      - [ ] Suite Playwright verde (eventuali instabilità ripetute da sole e riportate)
+    ref: TASK-05
+  - id: TASK-06
+    title: Misura sull'Eaton 3S prima e dopo, con il controllo automatico spento, e risultati nella spec
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** soddisfare il criterio di misura della spec sulla scheda di test. **Da fare solo dopo un sì esplicito dell'utente** (prova sull'UPS reale).
+
+      **Passi:**
+      1. Annotare la build attuale della scheda (oggi hotplug-v2 della #163) per poterla reinstallare a fine prova.
+      2. Installare via OTA main (stessa base della build di US-150) e, dopo 10 minuti dall'avvio, leggere da `/api/system-status` heap libera, minima e blocco massimo; ripetere su almeno due avvii.
+      3. Installare la build di US-150 e ripetere le stesse letture; verificare nel System Log la riga del controllo automatico a ~2 minuti dall'avvio (o la riga di rinvio se sotto soglia).
+      4. Con la build di US-150: un avvio con il controllo automatico spento (Board Settings) e le stesse letture, per isolare il peso della sessione TLS di `check()` sulla heap minima.
+      5. Controllo manuale dalla Web UI: esito e messaggio come prima.
+      6. Installazione online reale solo se esiste una release installabile per la build in prova; altrimenti scriverlo nei risultati.
+      7. Riportare i numeri nelle Assunzioni della spec (`.archetipo/specs/US-150.yaml`) e in `docs/test-results/US-150/`; reinstallare la build annotata al passo 1 se l'utente lo chiede.
+
+      ## File Coinvolti
+      - .archetipo/specs/US-150.yaml — misure nelle Assunzioni
+      - docs/test-results/US-150/ — risultati della prova (nuova cartella)
+
+      ## Criteri di Completamento
+      - [ ] Consenso esplicito dell'utente ottenuto prima di installare build sulla scheda
+      - [ ] Tabella main contro US-150 (heap libera, minima, blocco massimo a 10 minuti) con almeno due avvii per build
+      - [ ] Misura con il controllo automatico spento riportata
+      - [ ] Controllo manuale e automatico verificati sulla scheda, installazione online provata o motivata come non provata
+      - [ ] Risultati scritti nella spec e in `docs/test-results/US-150/`
+    ref: TASK-06

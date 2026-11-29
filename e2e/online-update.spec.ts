@@ -1,217 +1,294 @@
 import { test, expect, Page } from '@playwright/test';
 import { serveIndex, serveUpdatePage } from './support/webui';
 
-// Online firmware update: dashboard notice (/api/system-status "update") and the
-// GitHub section of the OTA page (/api/update, /api/update/check|install|settings).
+// US-155: firmware update check done by the browser. The board only answers GET
+// /api/update (running version, release file of this board, setting); the page asks
+// GitHub itself, so GitHub is simulated on the browser side (api.github.com routes).
 
-type Status = Record<string, unknown>;
+const GITHUB_LATEST = 'https://api.github.com/repos/maverick1982/esp32-nut/releases/latest';
+const RELEASE_PAGE = 'https://github.com/maverick1982/esp32-nut/releases/tag/v1.19.0';
+const S3_FILE = 'esp32-nut-v1.19.0-esp32-s3-standard-ota.bin';
+const S3_URL = 'https://github.com/maverick1982/esp32-nut/releases/download/v1.19.0/' + S3_FILE;
 
-function status(over: Status = {}): Status {
+type Json = Record<string, unknown>;
+
+function boardInfo(over: Json = {}): Json {
   return {
-    current: 'v1.16.0', latest: 'v1.17.0', available: true, installable: true,
-    release_url: 'https://github.com/maverick1982/esp32-nut/releases/tag/v1.17.0',
+    current: 'v1.18.0',
     release_build: true,
-    asset: { name: 'esp32-nut-v1.17.0-esp32-p4-eth-v1-ota.bin', size: 3247719, verified: true },
-    checked: true, last_check_ok: true, checked_age_s: 7200, error: '',
-    phase: 'idle', progress: 0, auto_check: true,
+    repo: 'maverick1982/esp32-nut',
+    ota_asset_template: 'esp32-nut-{tag}-esp32-s3-standard-ota.bin',
+    auto_check: true,
     ...over,
   };
 }
 
-let current: Status;
-let queue: Status[];
+function release(over: Json = {}): Json {
+  return {
+    tag_name: 'v1.19.0',
+    draft: false,
+    prerelease: false,
+    published_at: '2026-12-02T10:15:00Z',
+    html_url: RELEASE_PAGE,
+    assets: [
+      { name: 'esp32-nut-v1.19.0-esp32-p4-eth-ota.bin', browser_download_url: 'https://github.com/maverick1982/esp32-nut/releases/download/v1.19.0/esp32-nut-v1.19.0-esp32-p4-eth-ota.bin' },
+      { name: S3_FILE, browser_download_url: S3_URL },
+      { name: 'esp32-nut-v1.19.0-esp32-s3-standard.zip', browser_download_url: 'https://github.com/maverick1982/esp32-nut/releases/download/v1.19.0/esp32-nut-v1.19.0-esp32-s3-standard.zip' },
+    ],
+    ...over,
+  };
+}
+
+type GithubReply = { status?: number; json?: unknown; headers?: Record<string, string>; abort?: boolean };
+
+let info: Json;
+let githubReply: GithubReply;
+let githubRequests: number;
 let posts: { url: string; body: unknown }[];
 let postReply: { status: number; json: unknown };
 
-async function mockApi(page: Page) {
-  await page.route('**/api/update', route => {
-    if (queue.length) current = queue.shift()!;
-    return route.fulfill({ json: current });
-  });
-  await page.route('**/api/update/*', route => {
-    const req = route.request();
-    expect(req.headers()['content-type']).toContain('application/json');
-    posts.push({ url: new URL(req.url()).pathname, body: req.postDataJSON() });
-    return route.fulfill({ status: postReply.status, json: postReply.json });
+// Every answer carries the CORS headers GitHub sends: the request is cross-origin
+async function mockGithub(page: Page) {
+  await page.route(GITHUB_LATEST, route => {
+    githubRequests++;
+    if (githubReply.abort) return route.abort();
+    return route.fulfill({
+      status: githubReply.status ?? 200,
+      json: githubReply.json ?? {},
+      headers: {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'X-RateLimit-Reset',
+        ...githubReply.headers,
+      },
+    });
   });
 }
 
-test.describe('Online firmware update', () => {
+async function mockBoard(page: Page) {
+  await page.route('**/api/update', route => route.fulfill({ json: info }));
+  await page.route('**/api/update/*', route => {
+    const req = route.request();
+    posts.push({ url: new URL(req.url()).pathname, body: req.postDataJSON() });
+    return route.fulfill({ status: postReply.status, json: postReply.json });
+  });
+  await page.route('**/api/system-status', route => route.fulfill({
+    json: { version: info.current, wifi: { status: 'Home' }, ups: { status: 'Back-UPS' } },
+  }));
+}
+
+// "YYYY-MM-DD HH:MM" in the browser's time zone of the check cached by the page.
+// Waits for the cache entry: it is written when the check ends
+async function cachedCheckTime(page: Page): Promise<string> {
+  const key = 'esp32nut.release.maverick1982/esp32-nut';
+  await page.waitForFunction(k => !!localStorage.getItem(k), key);
+  return page.evaluate(k => {
+    const d = new Date(JSON.parse(localStorage.getItem(k)!).checked_at);
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }, key);
+}
+
+// Opens the dashboard and waits until it has read /api/update (the check starts after it)
+async function openDashboard(page: Page) {
+  const read = page.waitForResponse(r => new URL(r.url()).pathname === '/api/update');
+  await page.goto('http://esp32.local/');
+  await read;
+}
+
+test.describe('Firmware update check from the browser', () => {
   test.beforeEach(async ({ page }) => {
-    current = status();
-    queue = [];
+    info = boardInfo();
+    githubReply = { json: release() };
+    githubRequests = 0;
     posts = [];
-    postReply = { status: 202, json: { success: true } };
+    postReply = { status: 200, json: { success: true } };
     await serveIndex(page);
     await serveUpdatePage(page);
-    await mockApi(page);
+    await mockBoard(page);
+    await mockGithub(page);
   });
 
   test('dashboard shows a notice when a newer release exists', async ({ page }) => {
-    await page.route('**/api/system-status', route => route.fulfill({
-      json: { version: 'v1.16.0', wifi: { status: 'Home' }, ups: { status: 'Back-UPS' }, update: { available: true, latest: 'v1.17.0' } },
-    }));
-    await page.goto('http://esp32.local/');
+    await openDashboard(page);
     const banner = page.locator('#update-banner');
     await expect(banner).toBeVisible();
-    await expect(banner).toHaveText('Firmware v1.17.0 is available. Open Firmware OTA to install it.');
+    await expect(banner).toHaveText('Firmware v1.19.0 is available. Open Firmware OTA to download it.');
     await expect(banner).toHaveAttribute('href', '/update');
+    expect(githubRequests).toBe(1);
   });
 
   test('dashboard shows no notice when up to date', async ({ page }) => {
-    await page.route('**/api/system-status', route => route.fulfill({
-      json: { version: 'v1.17.0', wifi: { status: 'Home' }, ups: { status: 'Back-UPS' }, update: { available: false, latest: 'v1.17.0' } },
-    }));
-    await page.goto('http://esp32.local/');
-    await expect(page.locator('#fw-version')).toHaveText('v1.17.0');
+    info = boardInfo({ current: 'v1.19.0' });
+    await openDashboard(page);
+    await expect.poll(() => githubRequests).toBe(1);
+    await expect(page.locator('#fw-version')).toHaveText('v1.19.0');
     await expect(page.locator('#update-banner')).toBeHidden();
   });
 
-  test('OTA page shows versions and offers the install', async ({ page }) => {
-    await page.goto('http://esp32.local/update');
-    await expect(page.locator('#ouCurrent')).toHaveText('v1.16.0');
-    await expect(page.locator('#ouLatest a')).toHaveText('v1.17.0');
-    await expect(page.locator('#ouLatest a')).toHaveAttribute('href', 'https://github.com/maverick1982/esp32-nut/releases/tag/v1.17.0');
-    await expect(page.locator('#ouChecked')).toHaveText('2 hours ago');
-    await expect(page.locator('#ouMsg')).toHaveText('Firmware v1.17.0 is available.');
-    await expect(page.locator('#btnInstallUpdate')).toBeVisible();
-    await expect(page.locator('#btnInstallUpdate')).toHaveText('Download and install v1.17.0');
+  test('dashboard does not ask GitHub for a dev build or with the check off', async ({ page }) => {
+    info = boardInfo({ current: 'dev', release_build: false });
+    await openDashboard(page);
+    await expect(page.locator('#fw-version')).toHaveText('dev');
+    await expect(page.locator('#update-banner')).toBeHidden();
+
+    info = boardInfo({ auto_check: false });
+    await openDashboard(page);
+    await expect(page.locator('#fw-version')).toHaveText('v1.18.0');
+    await expect(page.locator('#update-banner')).toBeHidden();
+    expect(githubRequests).toBe(0);
   });
 
-  test('up to date: no install button', async ({ page }) => {
-    current = status({ current: 'v1.17.0', available: false, installable: false });
+  test('the result is cached across reloads and pages, Check now asks again', async ({ page }) => {
+    await openDashboard(page);
+    await expect(page.locator('#update-banner')).toBeVisible();
+    await openDashboard(page);
+    await expect(page.locator('#update-banner')).toBeVisible();
+    await page.goto('http://esp32.local/update');
+    await expect(page.locator('#ouLatest a')).toHaveText('v1.19.0');
+    expect(githubRequests).toBe(1);
+
+    // Same cached outcome, still valid, checked on 2 January 2020 at 08:05 local time
+    await page.evaluate(() => {
+      const key = 'esp32nut.release.maverick1982/esp32-nut';
+      const entry = JSON.parse(localStorage.getItem(key)!);
+      entry.checked_at = new Date(2020, 0, 2, 8, 5).getTime();
+      localStorage.setItem(key, JSON.stringify(entry));
+    });
+    await page.reload();
+    await expect(page.locator('#ouChecked')).toHaveText('2020-01-02 08:05');
+    expect(githubRequests).toBe(1);
+
+    await page.click('#btnCheckUpdate');
+    await expect(page.locator('#ouChecked')).not.toHaveText('2020-01-02 08:05');
+    await expect(page.locator('#ouChecked')).toHaveText(await cachedCheckTime(page));
+    expect(githubRequests).toBe(2);
+  });
+
+  test('OTA page links the release file of this board, no install button', async ({ page }) => {
+    await page.goto('http://esp32.local/update');
+    await expect(page.locator('#ouCurrent')).toHaveText('v1.18.0');
+    await expect(page.locator('#ouLatest a')).toHaveText('v1.19.0');
+    await expect(page.locator('#ouLatest a')).toHaveAttribute('href', RELEASE_PAGE);
+    await expect(page.locator('#ouLatest')).toContainText('published 2026-12-02');
+    await expect(page.locator('#ouChecked')).toHaveText(await cachedCheckTime(page));
+    await expect(page.locator('#ouMsg')).toHaveText('Firmware v1.19.0 is available. Download the file for this board, then drop it below.');
+    const download = page.locator('#ouDownload');
+    await expect(download).toBeVisible();
+    await expect(download).toHaveText('Download v1.19.0 for this board');
+    await expect(download).toHaveAttribute('href', S3_URL);
+    await expect(page.locator('#btnInstallUpdate')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /install/i })).toHaveCount(0);
+    expect(posts).toEqual([]);
+  });
+
+  test('OTA page: up to date, and a dev build is never offered an update', async ({ page }) => {
+    info = boardInfo({ current: 'v1.19.0' });
     await page.goto('http://esp32.local/update');
     await expect(page.locator('#ouMsg')).toHaveText('The firmware is up to date.');
-    await expect(page.locator('#btnInstallUpdate')).toBeHidden();
-  });
+    await expect(page.locator('#ouDownload')).toBeHidden();
 
-  test('build without a release version: no install offered', async ({ page }) => {
-    current = status({ current: 'dev', available: false, installable: false, release_build: false });
-    await page.goto('http://esp32.local/update');
-    await expect(page.locator('#ouMsg')).toContainText('online updates are not offered');
-    await expect(page.locator('#btnInstallUpdate')).toBeHidden();
-    await expect(page.locator('#btnCheckUpdate')).toBeEnabled();
-  });
-
-  test('manual upload during an online install shows the 409 message', async ({ page }) => {
-    await page.route('**/update', route => route.request().method() === 'POST'
-      ? route.fulfill({ status: 409, json: { error: 'An online update is in progress' } })
-      : route.fallback());
-    await page.goto('http://esp32.local/update');
-    await page.setInputFiles('#fileInput', { name: 'firmware.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([0xe9, 1, 2, 3]) });
-    await expect(page.locator('#statusMessage')).toHaveText('An online update is in progress');
-  });
-
-  test('check button posts and shows the result', async ({ page }) => {
-    current = status({ latest: '', available: false, installable: false, checked: false, checked_age_s: null });
-    await page.goto('http://esp32.local/update');
-    await expect(page.locator('#ouChecked')).toHaveText('never');
-    queue = [status({ phase: 'checking', latest: '', available: false, installable: false }), status({ checked_age_s: 1 })];
-    await page.click('#btnCheckUpdate');
-    await expect(page.locator('#ouMsg')).toHaveText('Firmware v1.17.0 is available.');
-    await expect(page.locator('#ouChecked')).toHaveText('just now');
-    await expect(page.locator('#btnCheckUpdate')).toBeEnabled();
-    expect(posts).toEqual([{ url: '/api/update/check', body: {} }]);
-  });
-
-  test('check refused by the board shows its message', async ({ page }) => {
-    postReply = { status: 429, json: { error: 'Checked a moment ago, try again in 30 seconds' } };
-    await page.goto('http://esp32.local/update');
-    await page.click('#btnCheckUpdate');
-    await expect(page.locator('#ouMsg')).toHaveText('Checked a moment ago, try again in 30 seconds');
-    await expect(page.locator('#ouMsg')).toHaveClass(/error/);
-    await expect(page.locator('#btnCheckUpdate')).toBeEnabled();
-  });
-
-  test('failed check shows the error', async ({ page }) => {
-    current = status({ latest: '', available: false, installable: false, last_check_ok: false, error: 'GitHub rate limit reached, try again later' });
-    await page.goto('http://esp32.local/update');
-    await expect(page.locator('#ouMsg')).toHaveText('Check failed: GitHub rate limit reached, try again later');
-  });
-
-  test('install: confirm, progress, restart, back to the dashboard', async ({ page }) => {
-    await page.goto('http://esp32.local/update');
-    page.once('dialog', d => d.accept());
-    queue = [
-      status({ phase: 'downloading', progress: 40 }),
-      status({ phase: 'restarting', progress: 100 }),
-      status({ current: 'v1.17.0', available: false, installable: false }),
-    ];
-    await page.click('#btnInstallUpdate');
-    await expect(page.locator('#ouMsg')).toContainText('40%');
-    await expect(page.locator('#ouProgressContainer')).toBeVisible();
-    await expect(page.locator('#ouMsg')).toHaveText('Update complete! Returning to the dashboard...', { timeout: 15000 });
-    await page.waitForURL('http://esp32.local/', { timeout: 10000 });
-    expect(posts).toEqual([{ url: '/api/update/install', body: {} }]);
-  });
-
-  test('install: board back with a firmware without /api/update still returns to the dashboard', async ({ page }) => {
-    await page.goto('http://esp32.local/update');
-    page.once('dialog', d => d.accept());
-    let calls = 0;
-    await page.route('**/api/update', route => {
-      calls++;
-      if (calls === 1) return route.fulfill({ json: status({ phase: 'restarting', progress: 100 }) });
-      if (calls === 2) return route.abort('connectionrefused');
-      return route.fulfill({ status: 404, body: 'Not found' });
-    });
-    await page.click('#btnInstallUpdate');
-    await expect(page.locator('#ouMsg')).toHaveText('Waiting for the board...', { timeout: 10000 });
-    await page.waitForURL('http://esp32.local/', { timeout: 15000 });
-  });
-
-  test('install: a failed poll during the download does not end the install', async ({ page }) => {
-    await page.goto('http://esp32.local/update');
-    page.once('dialog', d => d.accept());
-    let calls = 0;
-    await page.route('**/api/update', route => {
-      calls++;
-      if (calls === 1) return route.fulfill({ json: status({ phase: 'downloading', progress: 20 }) });
-      if (calls === 2) return route.abort('connectionrefused');
-      if (calls === 3) return route.fulfill({ json: status({ phase: 'downloading', progress: 60 }) });
-      return route.fulfill({ json: status({ phase: 'failed', error: 'Read failed' }) });
-    });
-    await page.click('#btnInstallUpdate');
-    await expect(page.locator('#ouMsg')).toContainText('60%', { timeout: 15000 });
-    await expect(page.locator('#ouMsg')).toHaveText('Update failed: Read failed. The running firmware is unchanged.', { timeout: 15000 });
-    expect(page.url()).toBe('http://esp32.local/update');
-  });
-
-  test('install cancelled in the confirmation sends nothing', async ({ page }) => {
-    await page.goto('http://esp32.local/update');
-    page.once('dialog', d => d.dismiss());
-    await page.click('#btnInstallUpdate');
-    expect(posts).toHaveLength(0);
-  });
-
-  test('failed install shows the reason', async ({ page }) => {
-    await page.goto('http://esp32.local/update');
-    page.once('dialog', d => d.accept());
-    queue = [status({ phase: 'failed', error: 'SHA-256 does not match the release' })];
-    await page.click('#btnInstallUpdate');
-    await expect(page.locator('#ouMsg')).toHaveText('Update failed: SHA-256 does not match the release. The running firmware is unchanged.');
-    await expect(page.locator('#btnInstallUpdate')).toBeEnabled();
-  });
-
-  test('release without a checksum or a file for this board cannot be installed', async ({ page }) => {
-    current = status({ installable: false, asset: { name: 'x-ota.bin', size: 1, verified: false } });
-    await page.goto('http://esp32.local/update');
-    await expect(page.locator('#ouMsg')).toContainText('publishes no checksum');
-    await expect(page.locator('#btnInstallUpdate')).toBeHidden();
-    current = status({ installable: false, asset: { name: '', size: 0, verified: false } });
+    info = boardInfo({ current: 'dev', release_build: false });
     await page.reload();
-    await expect(page.locator('#ouMsg')).toContainText('no file for this board');
+    await expect(page.locator('#ouMsg')).toHaveText('This build has no release version, so it is never offered an update. Upload a firmware file below to change version.');
+    await expect(page.locator('#ouLatest a')).toHaveText('v1.19.0');
+    await expect(page.locator('#ouDownload')).toBeHidden();
   });
 
-  test('Board Settings: daily check switch is saved, and restored when saving fails', async ({ page }) => {
-    postReply = { status: 200, json: { success: true } };
+  test('OTA page with the check off uses no network until Check now', async ({ page }) => {
+    info = boardInfo({ auto_check: false });
+    await page.goto('http://esp32.local/update');
+    await expect(page.locator('#ouCurrent')).toHaveText('v1.18.0');
+    await expect(page.locator('#ouChecked')).toHaveText('never');
+    await expect(page.locator('#ouMsg')).toHaveText('');
+    expect(githubRequests).toBe(0);
+
+    await page.click('#btnCheckUpdate');
+    await expect(page.locator('#ouDownload')).toHaveAttribute('href', S3_URL);
+    expect(githubRequests).toBe(1);
+  });
+
+  test('release without a file for this board points to the release page', async ({ page }) => {
+    githubReply = { json: release({ assets: [{ name: 'esp32-nut-v1.19.0-esp32-p4-eth-ota.bin', browser_download_url: 'https://github.com/x/y/releases/download/v1.19.0/p4.bin' }] }) };
+    await page.goto('http://esp32.local/update');
+    const msg = page.locator('#ouMsg');
+    await expect(msg).toContainText('Firmware v1.19.0 is available, but the release has no file for this board.');
+    await expect(msg.locator('a')).toHaveText('Open the release page');
+    await expect(msg.locator('a')).toHaveAttribute('href', RELEASE_PAGE);
+    await expect(page.locator('#ouDownload')).toBeHidden();
+
+    // Build without release files: empty template, same message
+    githubReply = { json: release() };
+    info = boardInfo({ ota_asset_template: '' });
+    await page.reload();
+    await page.click('#btnCheckUpdate');
+    await expect.poll(() => githubRequests).toBe(2);
+    await expect(msg).toContainText('the release has no file for this board');
+    await expect(page.locator('#ouDownload')).toBeHidden();
+  });
+
+  test('rate limit: message with the time, no retry on reload, Check now retries', async ({ page }) => {
+    const reset = Math.floor(Date.now() / 1000) + 40 * 60;
+    githubReply = { status: 403, json: { message: 'API rate limit exceeded' }, headers: { 'X-RateLimit-Reset': String(reset) } };
+    await page.goto('http://esp32.local/update');
+    const hhmm = await page.evaluate(ms => {
+      const d = new Date(ms);
+      return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    }, reset * 1000);
+    await expect(page.locator('#ouMsg')).toHaveText('GitHub rate limit reached for this network. Try again after ' + hhmm + '.');
+    await expect(page.locator('#dropzone')).toBeVisible();
+    expect(githubRequests).toBe(1);
+
+    await page.reload();
+    await expect(page.locator('#ouMsg')).toContainText('rate limit');
+    await openDashboard(page);
+    await expect(page.locator('#update-banner')).toBeHidden();
+    expect(githubRequests).toBe(1);
+
+    githubReply = { json: release() };
+    await page.goto('http://esp32.local/update');
+    await page.click('#btnCheckUpdate');
+    await expect(page.locator('#ouDownload')).toBeVisible();
+    expect(githubRequests).toBe(2);
+  });
+
+  test('GitHub unreachable: message, and a manual upload still works', async ({ page }) => {
+    githubReply = { abort: true };
+    await page.goto('http://esp32.local/update');
+    await expect(page.locator('#ouMsg')).toHaveText('Could not reach GitHub from this browser. Check the internet connection and try again.');
+    await expect(page.locator('#ouLatest')).toHaveText('--');
+    await expect(page.locator('#ouDownload')).toBeHidden();
+
+    await page.route('**/update', route => {
+      if (route.request().method() === 'POST') {
+        return route.fulfill({ status: 200, contentType: 'text/plain', body: 'OK' });
+      }
+      return route.fallback();
+    });
+    await page.locator('#fileInput').setInputFiles({
+      name: 'firmware.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([0xE9, 0x01, 0x02, 0x03]),
+    });
+    await expect(page.locator('#statusMessage')).toContainText('Update complete');
+  });
+
+  test("OTA page: the board's version cannot be read", async ({ page }) => {
+    await page.route('**/api/update', route => route.fulfill({ status: 503, json: { error: 'Update check not available' } }));
+    await page.goto('http://esp32.local/update');
+    await expect(page.locator('#ouMsg')).toHaveText("Could not read the board's version.");
+    await expect(page.locator('#btnCheckUpdate')).toBeDisabled();
+    await expect(page.locator('#dropzone')).toBeVisible();
+    expect(githubRequests).toBe(0);
+  });
+
+  test('Board Settings: the check switch is saved, and restored when saving fails', async ({ page }) => {
     await page.goto('http://esp32.local/');
     await page.locator('button.tab[data-target="board"]').click();
     const sw = page.locator('#fwcheck-on');
+    await expect(page.locator('#fwcheck-section .board-name')).toHaveText('Check for updates when the Web UI opens');
+    await expect(sw).toHaveAttribute('aria-label', 'Check for updates when the Web UI opens');
     await expect(sw).toBeChecked();
     await expect(page.locator('#fwcheck-state')).toHaveText('On');
     await page.locator('#fwcheck-section .switch').click();
-    await expect(page.locator('#fwcheck-result')).toHaveText('✓ Daily update check off · saved');
+    await expect(page.locator('#fwcheck-result')).toHaveText('✓ Update check off · saved');
     await expect(page.locator('#fwcheck-state')).toHaveText('Off');
     expect(posts).toEqual([{ url: '/api/update/settings', body: { auto_check: false } }]);
 
@@ -222,22 +299,10 @@ test.describe('Online firmware update', () => {
   });
 
   test('Board Settings: switch disabled when the setting cannot be read', async ({ page }) => {
-    await page.route('**/api/update', route => route.fulfill({ status: 503, json: { error: 'Online update not available' } }));
+    await page.route('**/api/update', route => route.fulfill({ status: 503, json: { error: 'Update check not available' } }));
     await page.goto('http://esp32.local/');
     await page.locator('button.tab[data-target="board"]').click();
     await expect(page.locator('#fwcheck-error')).toBeVisible();
     await expect(page.locator('#fwcheck-on')).toBeDisabled();
-  });
-
-  test('OTA page has no daily check option', async ({ page }) => {
-    await page.goto('http://esp32.local/update');
-    await expect(page.locator('#btnCheckUpdate')).toBeVisible();
-    await expect(page.getByText('Check for updates daily')).toHaveCount(0);
-  });
-
-  test('manual upload still works on the same page', async ({ page }) => {
-    await page.goto('http://esp32.local/update');
-    await expect(page.locator('#dropzone')).toBeVisible();
-    await expect(page.locator('#fileInput')).toHaveAttribute('accept', '.bin,.zip');
   });
 });

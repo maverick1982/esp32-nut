@@ -229,6 +229,7 @@ AuthResponse AuthService::status(const String& token, bool ap_mode, uint32_t now
     doc["configured"] = credentials_.hasCredentials();
     doc["authenticated"] = authenticated;
     doc["ap_mode"] = ap_mode;
+    doc["recovery_method"] = recovery_method_ == RecoveryMethod::RecoveryWindow ? "recovery_window" : "access_point";
     if (authenticated) doc["username"] = credentials_.username().c_str();
     if (recovery) {
         doc["recovery"] = true;
@@ -266,4 +267,13 @@ AuthResponse AuthService::logoutAll() {
 bool AuthService::isAuthenticated(const String& token, uint32_t now) {
     if (!credentials_.hasCredentials() || token.length() == 0) return false;
     return sessions_.validate(token, now);
+}
+
+String AuthService::renewalCookie(const String& token, bool ap_mode, uint32_t now, bool recovery) {
+    if (ap_mode || recovery) return String();
+    if (!credentials_.hasCredentials() || token.length() == 0) return String();
+    bool persistent = false;
+    if (!sessions_.validate(token, now, &persistent) || !persistent) return String();
+    // I 30 giorni ripartono da questa visita; tabella e storage non cambiano
+    return sessionCookie(token, true);
 }

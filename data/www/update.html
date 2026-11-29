@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="shared.css?v=1.1.1">
     <link rel="stylesheet" href="mobile.css?v=1.1.1">
     <script src="fflate.min.js?v=1.1.1"></script>
+    <script src="release_check.js?v=1.1.1"></script>
 </head>
 <body style="background-color: var(--bg-base); color: var(--text-primary); font-family: var(--font-ui);">
     <div class="ota-container">
@@ -20,11 +21,8 @@
             </dl>
             <p class="ou-msg" id="ouMsg" aria-live="polite"></p>
             <div class="ou-actions">
-                <button type="button" class="btn btn-outline" id="btnCheckUpdate">Check for updates</button>
-                <button type="button" class="btn btn-primary" id="btnInstallUpdate" hidden>Download and install</button>
-            </div>
-            <div class="progress-bar-container" id="ouProgressContainer">
-                <div class="progress-bar" id="ouProgressBar"></div>
+                <button type="button" class="btn btn-outline" id="btnCheckUpdate">Check now</button>
+                <a class="btn btn-primary" id="ouDownload" target="_blank" rel="noopener" hidden>Download</a>
             </div>
         </div>
         <p>Drag and drop the compiled .bin file below or click to select.</p>
@@ -166,24 +164,16 @@
             statusMessage.className = 'status ' + className;
         }
 
-        // Online update: status from GET /api/update, polled while a check or install runs
+        // US-155: the browser asks GitHub for the latest release (ReleaseCheck, cached for
+        // 6 hours); the board only says which version runs and which release file is its own
         const ou = (id) => document.getElementById(id);
-        let ouTimer = null;
-        let ouInstalling = false;
-        let ouStartVersion = '';
-        let ouWentDown = false;
+        let ouInfo = null;
 
         function ouMessage(text, cls) {
             ou('ouMsg').textContent = text;
             ou('ouMsg').className = 'ou-msg' + (cls ? ' ' + cls : '');
         }
 
-        function ouAge(seconds) {
-            if (seconds < 90) return 'just now';
-            if (seconds < 5400) return Math.round(seconds / 60) + ' minutes ago';
-            if (seconds < 129600) return Math.round(seconds / 3600) + ' hours ago';
-            return Math.round(seconds / 86400) + ' days ago';
-        }
 
         async function ouFetch(url, options) {
             const res = await fetch(url, Object.assign({ cache: 'no-store' }, options));
@@ -194,155 +184,89 @@
             return res;
         }
 
-        function ouPoll(delay) {
-            clearTimeout(ouTimer);
-            ouTimer = setTimeout(ouLoad, delay);
+        function ouLink(href, text) {
+            const a = document.createElement('a');
+            a.href = href;
+            a.target = '_blank';
+            a.rel = 'noopener';
+            a.textContent = text;
+            return a;
         }
 
-        function ouRender(s) {
-            ou('ouCurrent').textContent = s.current || '--';
+        // result: outcome of ReleaseCheck (from GitHub or the cache), null when never checked
+        function ouRender(info, result) {
+            ou('ouCurrent').textContent = info.current || '--';
             const latest = ou('ouLatest');
             latest.textContent = '';
-            if (s.latest) {
-                if (typeof s.release_url === 'string' && s.release_url.startsWith('https://github.com/')) {
-                    const a = document.createElement('a');
-                    a.href = s.release_url;
-                    a.target = '_blank';
-                    a.rel = 'noopener';
-                    a.textContent = s.latest;
-                    latest.appendChild(a);
-                } else {
-                    latest.textContent = s.latest;
-                }
+            const download = ou('ouDownload');
+            download.hidden = true;
+            download.removeAttribute('href');
+            if (result && result.ok) {
+                latest.appendChild(result.html_url ? ouLink(result.html_url, result.tag) : document.createTextNode(result.tag));
+                const day = /^\d{4}-\d{2}-\d{2}/.exec(result.published_at || '');
+                if (day) latest.appendChild(document.createTextNode(' · published ' + day[0]));
             } else {
                 latest.textContent = '--';
             }
-            ou('ouChecked').textContent = s.checked ? ouAge(s.checked_age_s || 0) : 'never';
+            // Date and time of the check in this browser: fixed, nothing to refresh while the page stays open
+            ou('ouChecked').textContent = result ? ReleaseCheck.dateTime(result.checked_at) : 'never';
 
-            const busy = s.phase === 'checking' || s.phase === 'downloading' || s.phase === 'restarting';
-            ou('btnCheckUpdate').disabled = busy;
-            ou('btnInstallUpdate').hidden = !(s.installable === true);
-            ou('btnInstallUpdate').disabled = busy;
-            ou('btnInstallUpdate').textContent = 'Download and install ' + (s.latest || '');
-            ou('ouProgressContainer').style.display = (s.phase === 'downloading' || s.phase === 'restarting') ? 'block' : 'none';
-            ou('ouProgressBar').style.width = (s.phase === 'restarting' ? 100 : (s.progress || 0)) + '%';
-
-            if (s.phase === 'checking') {
-                ouMessage('Checking GitHub...', '');
-            } else if (s.phase === 'downloading') {
-                ouMessage('Downloading and writing ' + (s.latest || 'the update') + ': ' + (s.progress || 0) + '%. Do not power off the board.', '');
-            } else if (s.phase === 'restarting') {
-                ouMessage('Update installed. Restarting...', 'success');
-            } else if (s.phase === 'failed') {
-                ouMessage('Update failed: ' + (s.error || 'unknown error') + '. The running firmware is unchanged.', 'error');
-            } else if (s.checked && !s.last_check_ok) {
-                ouMessage('Check failed: ' + (s.error || 'unknown error'), 'error');
-            } else if (s.available && s.installable) {
-                ouMessage('Firmware ' + s.latest + ' is available.', 'success');
-            } else if (s.available && !(s.asset && s.asset.name)) {
-                ouMessage('Firmware ' + s.latest + ' is available, but the release has no file for this board. Install it manually.', 'error');
-            } else if (s.available) {
-                ouMessage('Firmware ' + s.latest + ' is available, but the release publishes no checksum. Download it from GitHub and upload it below.', 'error');
-            } else if (s.checked && s.release_build === false) {
-                ouMessage('This build has no release version, so online updates are not offered. Upload a firmware file below to change version.', '');
-            } else if (s.checked) {
+            if (!result) {
+                ouMessage('', '');
+            } else if (!result.ok) {
+                ouMessage(ReleaseCheck.errorText(result), 'error');
+            } else if (!info.release_build) {
+                ouMessage('This build has no release version, so it is never offered an update. Upload a firmware file below to change version.', '');
+            } else if (!ReleaseCheck.isNewer(info.current, result.tag)) {
                 ouMessage('The firmware is up to date.', 'success');
             } else {
-                ouMessage('', '');
+                const asset = ReleaseCheck.assetFor(result, info.ota_asset_template);
+                if (asset) {
+                    ouMessage('Firmware ' + result.tag + ' is available. Download the file for this board, then drop it below.', 'success');
+                    download.href = asset.url;
+                    download.textContent = 'Download ' + result.tag + ' for this board';
+                    download.hidden = false;
+                } else {
+                    ouMessage('Firmware ' + result.tag + ' is available, but the release has no file for this board.', 'error');
+                    if (result.html_url) {
+                        ou('ouMsg').appendChild(document.createTextNode(' '));
+                        ou('ouMsg').appendChild(ouLink(result.html_url, 'Open the release page'));
+                    }
+                }
             }
-            return busy;
-        }
-
-        function ouFinish() {
-            ouInstalling = false;
-            clearTimeout(ouTimer);
-            ouMessage('Update complete! Returning to the dashboard...', 'success');
-            setTimeout(() => { window.location.href = '/'; }, 3000);
         }
 
         async function ouLoad() {
-            let s = null;
-            let httpStatus = 0;
             try {
                 const res = await ouFetch('/api/update');
-                httpStatus = res.status;
-                if (res.ok) s = await res.json();
+                ouInfo = res.ok ? await res.json() : null;
             } catch (err) {
-                s = null;
+                ouInfo = null;
             }
-            if (ouInstalling) {
-                if (httpStatus === 0) {
-                    ouWentDown = true;
-                    ouMessage('Waiting for the board...', '');
-                    ouPoll(3000);
-                    return;
-                }
-                const restarted = s && s.phase === 'idle' && (ouWentDown || s.current !== ouStartVersion);
-                if (httpStatus === 404 || restarted) {
-                    ouFinish();
-                    return;
-                }
-                if (!s) {
-                    ouPoll(3000);
-                    return;
-                }
-            }
-            if (!s) {
-                ouMessage('Online update is not available.', 'error');
+            if (!ouInfo || typeof ouInfo.repo !== 'string') {
+                ouInfo = null;
+                ouMessage("Could not read the board's version.", 'error');
                 ou('btnCheckUpdate').disabled = true;
                 return;
             }
-            if (s.phase === 'failed') ouInstalling = false;
-            if (ouRender(s) || ouInstalling) ouPoll(s.phase === 'checking' ? 1000 : 2000);
-        }
-
-        async function ouPost(url, body) {
-            const res = await ouFetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body || {})
-            });
-            let json = null;
-            try { json = await res.json(); } catch (err) { json = null; }
-            if (res.ok) return null;
-            return (json && typeof json.error === 'string' && json.error) || ('Failed (HTTP ' + res.status + ')');
+            // Setting off: no network, only what an earlier check left in this browser
+            if (!ouInfo.auto_check) {
+                ouRender(ouInfo, ReleaseCheck.cached(ouInfo.repo));
+                return;
+            }
+            ouRender(ouInfo, ReleaseCheck.cached(ouInfo.repo));
+            ouMessage('Checking GitHub...', '');
+            ouRender(ouInfo, await ReleaseCheck.latest(ouInfo.repo));
         }
 
         ou('btnCheckUpdate').addEventListener('click', async () => {
+            if (!ouInfo) return;
             ou('btnCheckUpdate').disabled = true;
+            ouMessage('Checking GitHub...', '');
             try {
-                const err = await ouPost('/api/update/check');
-                if (err) {
-                    ouMessage(err, 'error');
-                    ou('btnCheckUpdate').disabled = false;
-                    return;
-                }
-                ouMessage('Checking GitHub...', '');
-                ouPoll(1000);
-            } catch (e) {
-                ouMessage('Network error', 'error');
+                ouRender(ouInfo, await ReleaseCheck.latest(ouInfo.repo, { force: true }));
+            } finally {
                 ou('btnCheckUpdate').disabled = false;
-            }
-        });
-
-        ou('btnInstallUpdate').addEventListener('click', async () => {
-            const version = ou('ouLatest').textContent;
-            if (!window.confirm('Download ' + version + ' from GitHub and install it? The board restarts when it is done.')) return;
-            ou('btnInstallUpdate').disabled = true;
-            try {
-                const err = await ouPost('/api/update/install');
-                if (err) {
-                    ouMessage(err, 'error');
-                    ou('btnInstallUpdate').disabled = false;
-                    return;
-                }
-                ouInstalling = true;
-                ouStartVersion = ou('ouCurrent').textContent;
-                ouWentDown = false;
-                ouPoll(1000);
-            } catch (e) {
-                ouMessage('Network error', 'error');
-                ou('btnInstallUpdate').disabled = false;
             }
         });
 

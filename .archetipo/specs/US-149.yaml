@@ -6,7 +6,7 @@ epic:
   title: Connettività di Rete e Configurazione
 priority: MEDIUM
 points: 2
-status: TODO
+status: DONE
 body: |
   #### US-149: Link "Forgot your password?" nella pagina di login, con la procedura di recupero della scheda
 
@@ -38,3 +38,11 @@ body: |
 history:
   - status: TODO
     at: "2026-11-23T19:02:30Z"
+  - status: PLANNED
+    at: "2026-11-29T16:51:15Z"
+  - status: IN PROGRESS
+    at: "2026-11-29T17:14:19Z"
+  - status: REVIEW
+    at: "2026-11-29T17:24:21Z"
+  - status: DONE
+    at: "2026-11-29T17:30:28Z"
