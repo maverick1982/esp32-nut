@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <new>
 #include "esp_err.h"
 #include "usb/cdc_acm_host_ops.h"
 #include "XrUartSetup.h"
@@ -54,6 +55,8 @@ void UsbSerialHost::end() {
         cdc_acm_host_uninstall();
         _installed = false;
     }
+    // Left by a close that failed: the driver is gone, nothing calls onData() any more
+    delete _rx.exchange(nullptr);
 }
 
 // --- Callbacks: usb_host_cdc_acm task, only copy and post (ADR 0008) --------------------
@@ -106,7 +109,8 @@ bool UsbSerialHost::onData(const uint8_t* data, size_t len, void* user_ctx) {
     UsbSerialHost* self = static_cast<UsbSerialHost*>(user_ctx);
     if (self) {
         // Into the buffer the protocol reads in the poll task; never waits (ADR 0008)
-        self->_rx.push(data, len);
+        RxBuffer* rx = self->_rx.load(std::memory_order_acquire);
+        if (rx) rx->push(data, len);
         self->_rx_bytes.fetch_add((uint32_t)len);
         self->_rx_chunks.fetch_add(1);
     }
@@ -193,10 +197,15 @@ void UsbSerialHost::handleNewDevice(const UsbSerialDeviceInfo& info, uint32_t no
     cfg.event_cb = UsbSerialHost::onDeviceEvent;
     cfg.data_cb = UsbSerialHost::onData;
     cfg.user_arg = this;
+    // The receive buffer before the open: the driver starts the IN transfers in it. Kept from
+    // a close that failed, when the driver may still call onData()
+    const bool fresh_rx = !_rx.load();
+    if (fresh_rx) _rx.store(new (std::nothrow) RxBuffer());
     cdc_acm_dev_hdl_t hdl = nullptr;
-    const esp_err_t err = cdc_acm_host_open(&cfg, &hdl);
+    const esp_err_t err = _rx.load() ? cdc_acm_host_open(&cfg, &hdl) : ESP_ERR_NO_MEM;
     if (err != ESP_OK || !hdl) {
         const char* name = err != ESP_OK ? esp_err_to_name(err) : "no handle";
+        if (fresh_rx) delete _rx.exchange(nullptr);
         {
             std::lock_guard<std::mutex> lock(_mutex);
             _link.openFailed(name);
@@ -206,9 +215,12 @@ void UsbSerialHost::handleNewDevice(const UsbSerialDeviceInfo& info, uint32_t no
         return;
     }
     _cdc = hdl;
-    _rx.clear();
+    _rx.load()->clear();
     _gone.store(false);
-    _port_device = info;
+    _port_device = PortDevice();
+    _port_device.vid = info.vid;
+    _port_device.pid = info.pid;
+    strncpy(_port_device.product, info.product, sizeof(_port_device.product) - 1);
     _port_gen++;
     _rx_bytes.store(0);
     _rx_chunks.store(0);
@@ -276,7 +288,12 @@ void UsbSerialHost::closeDevice() {
     _cdc = nullptr;
     _port_gen++;  // the host releases the protocol of this port
     const esp_err_t err = cdc_acm_host_close(hdl);
-    if (err != ESP_OK) log("WARN", "[USB] cdc_acm_host_close failed: %s", esp_err_to_name(err));
+    if (err != ESP_OK) {
+        // The driver may still deliver data: the buffer stays, and the next open reuses it
+        log("WARN", "[USB] cdc_acm_host_close failed: %s", esp_err_to_name(err));
+        return;
+    }
+    delete _rx.exchange(nullptr);
 }
 
 // A device that could not be opened gets no disconnection event from the driver (only open
@@ -448,7 +465,8 @@ int UsbSerialHost::Port::write(const uint8_t* data, size_t len, uint32_t timeout
 int UsbSerialHost::Port::read(uint8_t* buf, size_t len, uint32_t timeoutMs) {
     const uint32_t start = millis();
     for (;;) {
-        const size_t n = _h._rx.pop(buf, len);
+        RxBuffer* rx = _h._rx.load();
+        const size_t n = rx ? rx->pop(buf, len) : 0;
         if (n > 0) return (int)n;
         if (!_h._cdc || _h._gone.load()) {
             snprintf(_error, sizeof(_error), "device gone");
@@ -460,7 +478,8 @@ int UsbSerialHost::Port::read(uint8_t* buf, size_t len, uint32_t timeoutMs) {
 }
 
 size_t UsbSerialHost::Port::discardInput() {
-    return _h._rx.clear();
+    RxBuffer* rx = _h._rx.load();
+    return rx ? rx->clear() : 0;
 }
 
 void UsbSerialHost::Port::sleepMs(uint32_t ms) {
