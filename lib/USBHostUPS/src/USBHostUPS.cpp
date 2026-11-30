@@ -6,6 +6,7 @@
 #include "DriverRegistry.h"
 #include "Ep0Cancel.h"
 #include "FirstData.h"
+#include "UsbPortOwner.h"
 #include "QxDriver.h"
 #include "QxUsbTransports.h"
 #include "PortPowerOffGuard.h"
@@ -765,6 +766,7 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
         // Replace the previously bound interface
         closeInterface(_hid_dev_handle);
     }
+    releaseSerialUps();
 
     std::lock_guard<std::recursive_mutex> lock(_mutex);
 
@@ -963,6 +965,8 @@ void USBHostUPS::handleDisconnected(hid_host_device_handle_t handle) {
             (unsigned)(ReconnectBridge::MAX_BRIDGE_MS / 1000));
     }
     releaseBoundState(keep);
+    // ADR 0014 section 6: a serial UPS left aside for this one takes the port again
+    _serial_reattach = true;
 }
 
 void USBHostUPS::releaseBoundState(bool keep_values) {
@@ -1055,6 +1059,7 @@ void USBHostUPS::claimQxInterface(hid_host_device_handle_t handle, const DriverR
         closeInterface(_hid_dev_handle);
         releaseBoundState();
     }
+    releaseSerialUps();
     clearDeferredClaim(handle);
 
     // The ported USB transport of the row (US-136): with one, the Q* driver; without, the
@@ -1179,22 +1184,35 @@ String USBHostUPS::unsupportedDevice() const {
 
 void USBHostUPS::serviceSerialPort(uint32_t now) {
     const uint32_t gen = _serial.portGeneration();
-    if (gen == _serial_port_gen) return;
+    const bool port_changed = gen != _serial_port_gen;
+    const bool hid_left = _serial_reattach;
+    if (!port_changed && !hid_left) return;
     _serial_port_gen = gen;
-    if (_serial_bound) {
+    _serial_reattach = false;
+    const bool hid_bound = _hid_dev_handle != NULL;
+    const bool ready = _serial.portReady();
+    const UsbPortOwner::SerialStep s = UsbPortOwner::serialStep(port_changed, hid_left, _serial_bound, hid_bound, ready);
+    if (s.release) {
         log("INFO", "[USB] Serial UPS released");
         _serial_bound = false;
         releaseBoundState();
     }
-    if (_serial.portReady()) attachSerialQxDriver(now);
+    if (s.attach) {
+        attachSerialQxDriver(now);
+    } else if (port_changed && ready && hid_bound) {
+        log("WARN", "[USB] Serial device not used while a USB HID UPS is attached");
+    }
+}
+
+// UsbPortOwner: a HID UPS takes the port from a serial UPS bound before it
+void USBHostUPS::releaseSerialUps() {
+    if (!UsbPortOwner::releaseSerialForHid(_serial_bound)) return;
+    log("WARN", "[USB] Serial UPS released: a USB HID UPS takes the port");
+    _serial_bound = false;
+    releaseBoundState();
 }
 
 void USBHostUPS::attachSerialQxDriver(uint32_t now) {
-    // One UPS port: a HID UPS bound before keeps it
-    if (_hid_dev_handle != NULL) {
-        log("WARN", "[USB] Serial device not used: a USB HID UPS is attached");
-        return;
-    }
     // upsdrv_initups() of nutdrv_qx.c:4005-4047: 2400 baud, cablepower "normal", then 1.1 s
     ISerialPort& port = _serial.port();
     if (!port.configure(QxSerialTransport::lineSettings())) {
