@@ -28,7 +28,8 @@ public:
     virtual ~ISerialPort() = default;
     // Line settings and control lines; false (with lastError()) when the bridge refused them
     virtual bool configure(const SerialLineSettings& settings) = 0;
-    // Bytes written, or < 0 on errors (nothing written within timeoutMs)
+    // Bytes written within timeoutMs (fewer than len, or 0, when it ran out), < 0 on errors.
+    // Any len: the port splits what one USB transfer cannot carry
     virtual int write(const uint8_t* data, size_t len, uint32_t timeoutMs) = 0;
     // Bytes read (at least one) as soon as some arrived, 0 when none within timeoutMs, < 0 on
     // errors (device gone)

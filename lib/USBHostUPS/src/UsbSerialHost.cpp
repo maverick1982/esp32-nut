@@ -449,17 +449,28 @@ int UsbSerialHost::Port::write(const uint8_t* data, size_t len, uint32_t timeout
         snprintf(_error, sizeof(_error), "no device");
         return -1;
     }
-    const esp_err_t err = cdc_acm_host_data_tx_blocking(_h._cdc, data, len, timeoutMs);
-    if (err == ESP_ERR_TIMEOUT) {
-        setError("write", err);
-        return 0;
+    // One transfer carries at most out_buffer_size bytes (ESP_ERR_INVALID_SIZE beyond it): a
+    // longer command goes in chunks, all within timeoutMs, as one write() of ser_send_buf()
+    const uint32_t start = millis();
+    size_t sent = 0;
+    while (sent < len) {
+        const size_t n = len - sent < OUT_BUFFER_LEN ? len - sent : OUT_BUFFER_LEN;
+        const uint32_t elapsed = millis() - start;
+        const uint32_t left = elapsed < timeoutMs ? timeoutMs - elapsed : 0;
+        const esp_err_t err = left ? cdc_acm_host_data_tx_blocking(_h._cdc, data + sent, n, left) : ESP_ERR_TIMEOUT;
+        if (err == ESP_ERR_TIMEOUT) {
+            setError("write", err);
+            break; // the bytes sent so far, 0 when none
+        }
+        if (err != ESP_OK) {
+            setError("write", err);
+            _h._tx_bytes.fetch_add((uint32_t)sent);
+            return -1;
+        }
+        sent += n;
     }
-    if (err != ESP_OK) {
-        setError("write", err);
-        return -1;
-    }
-    _h._tx_bytes.fetch_add((uint32_t)len);
-    return (int)len;
+    _h._tx_bytes.fetch_add((uint32_t)sent);
+    return (int)sent;
 }
 
 int UsbSerialHost::Port::read(uint8_t* buf, size_t len, uint32_t timeoutMs) {
