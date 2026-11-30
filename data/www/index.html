@@ -110,6 +110,13 @@
                     <div class="status-indicator warning" id="ind-ups"></div>
                     <span id="lbl-ups">UPS: --</span>
                 </div>
+                <!-- Board clock: green with the network time and a zone other than UTC, amber otherwise
+                     (a zone left on UTC after a reset is the usual cause of a wrong time in the logs);
+                     click opens the Time settings -->
+                <div class="status-item status-link" id="status-time" role="button" tabindex="0">
+                    <div class="status-indicator off" id="ind-time"></div>
+                    <span id="lbl-time">Time: --</span>
+                </div>
                 <!-- US-142: time since boot; the title carries the last reset and restart -->
                 <div class="status-item" id="status-uptime">
                     <div class="status-indicator off"></div>

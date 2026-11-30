@@ -107,6 +107,16 @@ String WebApiJson::generateUpsVars(IUpsSource* usb_ups, const std::vector<NutOve
     return String(out_std.c_str());
 }
 
+void WebApiJson::clockStatusJson(JsonObject clock, bool synced, const String& zone, const String& local,
+                                 const String& abbr) {
+    clock["synced"] = synced;
+    clock["zone"] = zone.c_str();
+    if (synced) {
+        clock["local"] = local.c_str();
+        clock["abbr"] = abbr.c_str();
+    }
+}
+
 void WebApiJson::upsStatusJson(JsonObject ups, IUpsSource* src) {
     if (src && src->isConnected()) {
         {

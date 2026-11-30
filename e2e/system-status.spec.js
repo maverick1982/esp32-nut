@@ -197,3 +197,75 @@ test.describe('Uptime (US-142)', () => {
     await expect(page.locator('#status-uptime')).toHaveAttribute('title', 'Last reset: POWERON');
   });
 });
+
+// Board clock in the sidebar, from "time" of /api/system-status (WebApiJson::clockStatusJson):
+// green with the network time and a zone other than UTC, amber when the time is missing or the
+// zone is still UTC (what a full erase leaves), "--" when the firmware sends no "time"
+test.describe('Board time', () => {
+  const withTime = (time) => ({ ...CASES[0].status, uptime_s: 720, ...(time ? { time } : {}) });
+
+  async function open(page, time) {
+    await serveIndex(page);
+    await page.route('**/api/system-status', route => route.fulfill({ json: withTime(time) }));
+    await page.goto('http://esp32.local/');
+    await expect(page.locator('#lbl-wifi')).toHaveText('Wi-Fi: HomeNetwork');
+  }
+
+  test('network time and a zone other than UTC: green, local time and abbreviation', async ({ page }) => {
+    await open(page, { synced: true, zone: 'Asia/Jakarta', local: '14:05', abbr: 'WIB' });
+    await expect(page.locator('#lbl-time')).toHaveText('Time: 14:05 WIB');
+    await expect(page.locator('#ind-time')).toHaveClass('status-indicator success');
+    await expect(page.locator('#status-time')).toHaveAttribute('title', /Asia\/Jakarta/);
+  });
+
+  test('network time with the zone still on UTC: amber, the title says what to do', async ({ page }) => {
+    await open(page, { synced: true, zone: 'UTC', local: '07:05', abbr: 'UTC' });
+    await expect(page.locator('#lbl-time')).toHaveText('Time: 07:05 UTC');
+    await expect(page.locator('#ind-time')).toHaveClass('status-indicator warning');
+    await expect(page.locator('#status-time')).toHaveAttribute('title', /time zone is UTC/);
+  });
+
+  test('no network time: "not synced", amber', async ({ page }) => {
+    await open(page, { synced: false, zone: 'Asia/Jakarta' });
+    await expect(page.locator('#lbl-time')).toHaveText('Time: not synced');
+    await expect(page.locator('#ind-time')).toHaveClass('status-indicator warning');
+  });
+
+  test('answer without "time" (older firmware) shows "--" and no title', async ({ page }) => {
+    await open(page, null);
+    await expect(page.locator('#lbl-time')).toHaveText('Time: --');
+    await expect(page.locator('#ind-time')).toHaveClass('status-indicator off');
+    await expect(page.locator('#status-time')).not.toHaveAttribute('title');
+  });
+
+  test('board not answering shows "--"', async ({ page }) => {
+    await serveIndex(page);
+    await page.route('**/api/system-status', route => route.abort('connectionrefused'));
+    await page.goto('http://esp32.local/');
+    await expect(page.locator('#lbl-ups')).toHaveText('UPS: Offline');
+    await expect(page.locator('#lbl-time')).toHaveText('Time: --');
+  });
+
+  test('a click and the Enter key open the Time settings on the Board Settings tab', async ({ page }) => {
+    await open(page, { synced: true, zone: 'UTC', local: '07:05', abbr: 'UTC' });
+
+    await page.locator('#status-time').click();
+    await expect(page.locator('.tab.active')).toHaveAttribute('data-target', 'board');
+    await expect(page.locator('#time-section')).toBeVisible();
+
+    await page.locator('button.tab[data-target="nut"]').click();
+    await expect(page.locator('.tab.active')).toHaveAttribute('data-target', 'nut');
+    await page.locator('#status-time').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.tab.active')).toHaveAttribute('data-target', 'board');
+  });
+
+  test('the row stays in the sidebar on every page', async ({ page }) => {
+    await open(page, { synced: true, zone: 'Asia/Jakarta', local: '14:05', abbr: 'WIB' });
+    for (const target of ['board', 'nut', 'logs']) {
+      await page.locator(`button.tab[data-target="${target}"]`).click();
+      await expect(page.locator('#lbl-time')).toBeVisible();
+      await expect(page.locator('#lbl-time')).toHaveText('Time: 14:05 WIB');
+    }
+  });
+});

@@ -166,6 +166,11 @@ public:
     // "Disconnected". US-132: a recognised but unsupported UPS gives status
     // "Not supported yet" and unsupported = IUpsSource::unsupportedDevice()
     static void upsStatusJson(JsonObject ups, IUpsSource* src);
+    // "time" of GET /api/system-status, for the clock row of the sidebar: synced (the board has
+    // a valid time) and zone (IANA name of the Time settings); with synced also local ("HH:MM" in
+    // that zone) and abbr ("CET"). Without a valid time local and abbr are left out
+    static void clockStatusJson(JsonObject clock, bool synced, const String& zone, const String& local,
+                                const String& abbr);
     // "network.links" of GET /api/config (US-112): the links of the board profile, "wifi"
     // then "ethernet"
     static void networkLinksJson(JsonArray links, const BoardConfig& board);
