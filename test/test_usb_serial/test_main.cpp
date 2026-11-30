@@ -6,6 +6,7 @@
 #include "UsbSerialDevice.h"
 #include "UsbSerialLink.h"
 #include "UsbSerialDiag.h"
+#include "UsbPortOwner.h"
 
 // ADR 0014: the serial family next to hid_host. The configuration descriptor parser, the
 // device-level classification (DriverRegistry::matchSerial), the claimed device
@@ -501,6 +502,113 @@ void test_diag_fill_from_the_link(void) {
     TEST_ASSERT_EQUAL(0x83, d.interfaces[1].endpoints[1].address);
 }
 
+// --- One UPS port: HID before serial (UsbPortOwner, ADR 0014 section 6) ------------------
+
+// The port state USBHostUPS keeps, driven only by UsbPortOwner
+struct PortModel {
+    bool hid = false;
+    bool serial = false;
+    bool portReady = false;
+    bool portChanged = false;
+    bool hidLeft = false;
+    int serialAttaches = 0;
+    int serialReleases = 0;
+    void claimHid() {
+        if (UsbPortOwner::releaseSerialForHid(serial)) { serial = false; serialReleases++; }
+        hid = true;
+    }
+    void hidDisconnected() { hid = false; hidLeft = true; }
+    void openSerial(bool ready) { portReady = ready; portChanged = true; }
+    void step() {
+        if (!portChanged && !hidLeft) return;
+        UsbPortOwner::SerialStep s = UsbPortOwner::serialStep(portChanged, hidLeft, serial, hid, portReady);
+        portChanged = hidLeft = false;
+        if (s.release) { serial = false; serialReleases++; }
+        if (s.attach) { serial = true; serialAttaches++; }
+    }
+};
+
+void test_hid_ups_takes_the_port_from_a_serial_ups(void) {
+    PortModel m;
+    m.openSerial(true);
+    m.step();
+    TEST_ASSERT_TRUE(m.serial);
+    m.claimHid(); // a hub: the HID UPS enumerates after the serial device
+    TEST_ASSERT_TRUE(m.hid);
+    TEST_ASSERT_FALSE(m.serial);
+    TEST_ASSERT_EQUAL_INT(1, m.serialReleases);
+    m.step();
+    TEST_ASSERT_FALSE(m.serial);
+    // The HID UPS goes: the serial device, still open, takes the port again
+    m.hidDisconnected();
+    m.step();
+    TEST_ASSERT_TRUE(m.serial);
+    TEST_ASSERT_EQUAL_INT(2, m.serialAttaches);
+}
+
+void test_serial_device_waits_while_a_hid_ups_is_bound(void) {
+    PortModel m;
+    m.claimHid();
+    m.openSerial(true);
+    m.step();
+    TEST_ASSERT_FALSE(m.serial);
+    TEST_ASSERT_EQUAL_INT(0, m.serialAttaches);
+    m.hidDisconnected();
+    m.step();
+    TEST_ASSERT_TRUE(m.serial);
+    TEST_ASSERT_EQUAL_INT(1, m.serialAttaches);
+}
+
+void test_hid_leaving_without_a_serial_device_attaches_nothing(void) {
+    PortModel m;
+    m.claimHid();
+    m.hidDisconnected();
+    m.step();
+    TEST_ASSERT_FALSE(m.serial);
+    TEST_ASSERT_EQUAL_INT(0, m.serialAttaches);
+    // A serial device that failed its configuration is not ready either
+    m.openSerial(false);
+    m.step();
+    m.claimHid();
+    m.hidDisconnected();
+    m.step();
+    TEST_ASSERT_FALSE(m.serial);
+}
+
+void test_serial_port_closed_releases_the_serial_ups(void) {
+    PortModel m;
+    m.openSerial(true);
+    m.step();
+    m.openSerial(false); // closed: a new generation, nothing ready
+    m.step();
+    TEST_ASSERT_FALSE(m.serial);
+    TEST_ASSERT_EQUAL_INT(1, m.serialReleases);
+    // Replaced by another device in the same step as a HID that leaves: one attach
+    m.claimHid();
+    m.hidDisconnected();
+    m.openSerial(true);
+    m.step();
+    TEST_ASSERT_TRUE(m.serial);
+    TEST_ASSERT_EQUAL_INT(2, m.serialAttaches);
+}
+
+void test_serial_step_rules(void) {
+    using UsbPortOwner::serialStep;
+    UsbPortOwner::SerialStep s = serialStep(false, false, true, false, true);
+    TEST_ASSERT_FALSE(s.release);
+    TEST_ASSERT_FALSE(s.attach);
+    // Bound serial UPS and a new generation of the port: released, then the new one attached
+    s = serialStep(true, false, true, false, true);
+    TEST_ASSERT_TRUE(s.release);
+    TEST_ASSERT_TRUE(s.attach);
+    // A HID that leaves never attaches a second time over a bound serial UPS
+    s = serialStep(false, true, true, false, true);
+    TEST_ASSERT_FALSE(s.release);
+    TEST_ASSERT_FALSE(s.attach);
+    TEST_ASSERT_FALSE(UsbPortOwner::releaseSerialForHid(false));
+    TEST_ASSERT_TRUE(UsbPortOwner::releaseSerialForHid(true));
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_parse_cdc_acm_layout);
@@ -535,5 +643,10 @@ int main(int argc, char** argv) {
     RUN_TEST(test_link_events_and_long_texts);
     RUN_TEST(test_diag_absent_without_a_device);
     RUN_TEST(test_diag_fill_from_the_link);
+    RUN_TEST(test_hid_ups_takes_the_port_from_a_serial_ups);
+    RUN_TEST(test_serial_device_waits_while_a_hid_ups_is_bound);
+    RUN_TEST(test_hid_leaving_without_a_serial_device_attaches_nothing);
+    RUN_TEST(test_serial_port_closed_releases_the_serial_ups);
+    RUN_TEST(test_serial_step_rules);
     return UNITY_END();
 }
