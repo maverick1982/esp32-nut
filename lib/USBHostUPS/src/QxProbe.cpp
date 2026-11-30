@@ -44,17 +44,13 @@ void QxProber::configure(const char* protocol, const QxOptions& options) {
     restart();
 }
 
-void QxProber::setSleep(QxSleepFn fn, void* ctx) {
-    _sleep = fn;
-    _sleepCtx = ctx;
-    if (_engine) _engine->setSleep(fn, ctx);
-}
-
 void QxProber::restart() {
     // The engine, if any, is kept: step() resets it on the first protocol it tries
     _claimed = nullptr;
     _index = nextAccepted(0);
     _tries = 0;
+    _pauseMs = 0;
+    _pauseStarted = false;
     _failedCycles = 0;
     _retryDelayMs = 0;
     _nextProbeAtMs = 0;
@@ -95,6 +91,20 @@ QxProber::Step QxProber::step(UPSData& data, uint32_t nowMs) {
         _tries = 0;
     }
 
+    // A claim pause: it starts at this first step after the claim, and the attempt goes on
+    // once it is over (the usleep() of the claim upstream)
+    bool resumed = false;
+    if (_pauseMs != 0) {
+        if (!_pauseStarted) {
+            _pauseStarted = true;
+            _resumeAtMs = nowMs + _pauseMs;
+        }
+        if ((int32_t)(nowMs - _resumeAtMs) < 0) return Step::Paused;
+        _pauseMs = 0;
+        _pauseStarted = false;
+        resumed = true;
+    }
+
     // No protocol of the list is accepted (forced protocol not ported)
     if (_index < 0) return endCycle(nowMs);
 
@@ -102,22 +112,30 @@ QxProber::Step QxProber::step(UPSData& data, uint32_t nowMs) {
     // A fresh engine state for each protocol, kept for its QX_MAXTRIES attempts as the
     // global table of the upstream subdriver. One engine is allocated per attach and reset
     // for the next protocols, so a probing cycle does not allocate and free ~4 KB per
-    // protocol on the heap of the board.
-    if (_tries == 0) {
+    // protocol on the heap of the board. A resumed claim keeps the state of its attempt.
+    if (_tries == 0 && !resumed) {
         if (_engine) _engine->reset(*sub, _options);
-        else {
-            _engine.reset(new QxEngine(*sub, _transport, _options));
-            _engine->setSleep(_sleep, _sleepCtx);
-        }
+        else _engine.reset(new QxEngine(*sub, _transport, _options));
     }
 
     // "Give every subdriver some tries" (nutdrv_qx.c:4347-4362), one per step
-    if (_engine->claim(data)) {
+    _engine->setClaimResumed(resumed);
+    const bool ok = _engine->claim(data);
+    _engine->setClaimResumed(false);
+    if (ok) {
         _claimed = sub;
         char line[96];
         snprintf(line, sizeof(line), "[Q*] Using protocol: %s", sub->name);
         log("INFO", line);
         return Step::Claimed;
+    }
+
+    // The claim paused: the same attempt goes on after the pause (once per attempt, as the
+    // single usleep() of the claim upstream)
+    if (!resumed && _engine->claimPauseMs() != 0) {
+        _pauseMs = _engine->claimPauseMs();
+        _pauseStarted = false;
+        return Step::Probing;
     }
 
     if (++_tries < QX_MAXTRIES) return Step::Probing;

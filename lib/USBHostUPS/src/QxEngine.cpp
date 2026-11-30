@@ -139,6 +139,8 @@ void QxEngine::reset(const QxSubdriver& sub, const QxOptions& options) {
     _alarms = "";
     _buzzmode = "";
     _timedOut = false;
+    _claimPauseMs = 0;
+    _claimResumed = false;
     memset(_subState, 0, sizeof(_subState));
     _dataChanged = false;
     _lastPollMs = 0;
@@ -531,6 +533,7 @@ QxEngine::WalkStep QxEngine::walkStep() {
 
 bool QxEngine::claim(UPSData& data) {
     DataScope scope(*this, &data);
+    _claimPauseMs = 0;
     return _sub->claim ? _sub->claim(*this) : false;
 }
 
