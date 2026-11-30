@@ -3221,19 +3221,34 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const statusTime = document.getElementById('status-time');
     if (statusTime) {
+        // Stops the scroll of the last click, if it is still running
+        let stopTimeScroll = null;
         const openTimeSettings = () => {
+            if (stopTimeScroll) stopTimeScroll();
             const tab = document.querySelector('.tab[data-target="board"]');
             if (tab) tab.click();
             // The Board page fills in as its data arrives and the layout moves: scroll to the Time
-            // section a few times, and stop as soon as the user scrolls by hand
-            let cancelled = false;
-            const cancel = () => { cancelled = true; };
-            ['wheel', 'touchstart'].forEach(ev => window.addEventListener(ev, cancel, { once: true, passive: true }));
-            [150, 900, 2200].forEach(ms => setTimeout(() => {
-                if (cancelled) return;
+            // section a few times, and stop as soon as the user does something (wheel, touch,
+            // mouse button, also on the scrollbar, or a key such as PageDown). The listeners start
+            // after the current event, so the click or the Enter that opened the settings does
+            // not stop it, and are removed with the last scroll
+            const userEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+            const timers = [];
+            const stop = () => {
+                timers.forEach(clearTimeout);
+                userEvents.forEach(ev => window.removeEventListener(ev, stop, true));
+                stopTimeScroll = null;
+            };
+            timers.push(setTimeout(() => {
+                userEvents.forEach(ev => window.addEventListener(ev, stop, { capture: true, passive: true }));
+            }, 0));
+            const delays = [150, 900, 2200];
+            delays.forEach((ms, i) => timers.push(setTimeout(() => {
                 const section = document.getElementById('time-section');
                 if (section) section.scrollIntoView({ block: 'start' });
-            }, ms));
+                if (i === delays.length - 1) stop();
+            }, ms)));
+            stopTimeScroll = stop;
         };
         statusTime.addEventListener('click', openTimeSettings);
         statusTime.addEventListener('keydown', (e) => {

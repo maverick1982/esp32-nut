@@ -260,6 +260,44 @@ test.describe('Board time', () => {
     await expect(page.locator('.tab.active')).toHaveAttribute('data-target', 'board');
   });
 
+  // The Time section is below the fold at 1280x600. The page scrolls in .content-area: moving it
+  // back to the top by script fires no user event, so only the next timed scroll brings the
+  // section back
+  async function clickAndScrollBack(page) {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.clock.install();
+    await open(page, { synced: true, zone: 'UTC', local: '07:05', abbr: 'UTC' });
+    await page.locator('#status-time').click();
+    await page.clock.runFor(200);
+    await expect(page.locator('#time-section')).toBeInViewport();
+  }
+  const scrollToTop = (page) => page.locator('.content-area').evaluate(el => { el.scrollTop = 0; });
+
+  test('the scroll to the Time settings is repeated while the page fills in', async ({ page }) => {
+    await clickAndScrollBack(page);
+    await scrollToTop(page);
+    await expect(page.locator('#time-section')).not.toBeInViewport();
+    await page.clock.runFor(1000);
+    await expect(page.locator('#time-section')).toBeInViewport();
+  });
+
+  test('a key pressed after the click stops the scroll, also with the focus on the Time row', async ({ page }) => {
+    await clickAndScrollBack(page);
+    await expect(page.locator('#status-time')).toBeFocused();
+    await page.keyboard.press('PageUp');
+    await scrollToTop(page);
+    await page.clock.runFor(3000);
+    await expect(page.locator('#time-section')).not.toBeInViewport();
+  });
+
+  test('a mouse button after the click stops the scroll', async ({ page }) => {
+    await clickAndScrollBack(page);
+    await page.locator('.content-area').dispatchEvent('pointerdown');
+    await scrollToTop(page);
+    await page.clock.runFor(3000);
+    await expect(page.locator('#time-section')).not.toBeInViewport();
+  });
+
   test('the row stays in the sidebar on every page', async ({ page }) => {
     await open(page, { synced: true, zone: 'Asia/Jakarta', local: '14:05', abbr: 'WIB' });
     for (const target of ['board', 'nut', 'logs']) {
