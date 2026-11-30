@@ -57,7 +57,12 @@ public:
     uint32_t portGeneration() const { return _port_gen; }
     bool portReady() const { return _cdc != nullptr; }
     // VID, PID and product of the device behind the port
-    const UsbSerialDeviceInfo& portDevice() const { return _port_device; }
+    struct PortDevice {
+        uint16_t vid = 0;
+        uint16_t pid = 0;
+        char product[UsbSerialDeviceInfo::STRING_LEN + 1] = {0};
+    };
+    const PortDevice& portDevice() const { return _port_device; }
 
 private:
     struct Event {
@@ -123,10 +128,14 @@ private:
     std::atomic<uint32_t> _rx_chunks{0};
     std::atomic<uint32_t> _tx_bytes{0};
     std::atomic<bool> _gone{false};      // the open device disconnected: reads end at once
-    SerialRxBuffer<RX_BUFFER_LEN> _rx;
+    // The bytes of the open device: allocated before cdc_acm_host_open() and freed after
+    // cdc_acm_host_close(), so a board without a serial UPS keeps the 1 KB in the heap. Set and
+    // cleared by the poll task while the driver calls no data callback for this host
+    using RxBuffer = SerialRxBuffer<RX_BUFFER_LEN>;
+    std::atomic<RxBuffer*> _rx{nullptr};
     Port _port{*this};
     uint32_t _port_gen = 0;
-    UsbSerialDeviceInfo _port_device;
+    PortDevice _port_device;
     std::atomic<uint32_t> _dropped{0};   // new-device records or events the full queue refused
     uint32_t _reported_dropped = 0;
     mutable std::mutex _mutex;  // guards _link; never held across a USB call
