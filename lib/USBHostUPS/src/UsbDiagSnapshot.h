@@ -35,6 +35,13 @@ struct UsbDiagQxExchange {
     String time;
 };
 
+// One protocol tried in the detection cycle (QxProber::AttemptStat)
+struct UsbDiagQxAttempt {
+    String protocol;
+    uint8_t tries = 0;
+    uint8_t pauses = 0;
+};
+
 // "qx" object of the export (US-136): written only when present (a Q* UPS is bound), so the
 // HID export does not change
 struct UsbDiagQx {
@@ -45,6 +52,9 @@ struct UsbDiagQx {
     uint8_t tries = 0;      // attempts on the protocol being tried
     uint16_t failed_cycles = 0;
     uint32_t retry_ms = 0;  // back-off after the last cycle without a claim
+    // The detection cycle in progress or the last one: its length and the protocols tried
+    uint32_t probe_ms = 0;
+    std::vector<UsbDiagQxAttempt> probe_attempts;
     String forced_protocol; // the protocol setting, empty when automatic
     bool novendor = false;  // the novendor setting (US-138)
     // US-153: the battery_voltage_reports_one_pack setting and the battery values of the

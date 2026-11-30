@@ -355,6 +355,17 @@ void QxDriver::fillDiagnostics(UsbDiagQx& out) const {
     out.tries = (uint8_t)_prober.tryCount();
     out.failed_cycles = _prober.failedCycles();
     out.retry_ms = _prober.retryDelayMs();
+    out.probe_ms = _prober.detectionMs();
+    QxProber::AttemptStat st[QxProber::STATS_MAX];
+    const size_t nst = _prober.attemptStats(st, QxProber::STATS_MAX);
+    out.probe_attempts.clear();
+    for (size_t i = 0; i < nst && i < QxProber::STATS_MAX; i++) {
+        UsbDiagQxAttempt a;
+        a.protocol = st[i].protocol;
+        a.tries = st[i].tries;
+        a.pauses = st[i].pauses;
+        out.probe_attempts.push_back(a);
+    }
     out.forced_protocol = _prober.protocol();
     out.novendor = _options.novendor;
     // US-153: the flag and the battery values of the last init (reset by setup()/configure())

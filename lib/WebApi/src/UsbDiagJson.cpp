@@ -147,6 +147,27 @@ void qxSection(ChunkWriter& w, const UsbDiagQx& q) {
     key(w, 2, "tries", false);           num(w, q.tries);
     key(w, 2, "failed_cycles", false);   num(w, q.failed_cycles);
     key(w, 2, "retry_ms", false);        num(w, q.retry_ms);
+    // The detection cycle: its length and the tries of each protocol (ADR 0014)
+    key(w, 2, "probe_ms", false);        num(w, q.probe_ms);
+    key(w, 2, "probe_attempts", false);
+    if (q.probe_attempts.empty()) {
+        raw(w, "[]");
+    } else {
+        w.write('[');
+        for (size_t i = 0; i < q.probe_attempts.size(); ++i) {
+            const UsbDiagQxAttempt& a = q.probe_attempts[i];
+            if (i > 0) w.write(',');
+            newline(w, 3);
+            w.write('{');
+            key(w, 4, "protocol", true); str(w, a.protocol);
+            key(w, 4, "tries", false);   num(w, a.tries);
+            key(w, 4, "pauses", false);  num(w, a.pauses);
+            newline(w, 3);
+            w.write('}');
+        }
+        newline(w, 2);
+        w.write(']');
+    }
     key(w, 2, "forced_protocol", false); str(w, q.forced_protocol);
     key(w, 2, "novendor", false);        raw(w, q.novendor ? "true" : "false"); // US-138
     // US-153
