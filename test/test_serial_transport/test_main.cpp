@@ -4,6 +4,7 @@
 #include <string>
 #include "FakeSerialPort.h"
 #include "QxEngine.h"
+#include "QxProbe.h"
 #include "QxProtocols.h"
 #include "QxSerialTransport.h"
 #include "QxTestingTables.h"
@@ -179,6 +180,42 @@ void test_megatec_claims_over_the_serial_transport(void) {
     TEST_ASSERT_EQUAL_STRING("230", d.get("input.voltage.nominal").c_str());  // "%.0f"
 }
 
+// voltronic_claim() on a UPS that answers the first QGS after SER_WAIT_SEC: its late line
+// arrives during the 5 s pause of the prober, and the flush before the second QGS ("buffers
+// will be flushed then") keeps it out of the reply to that one
+void test_late_answer_during_the_claim_pause_is_flushed(void) {
+    FakeSerialPort port;
+    std::string fresh;
+    for (const QxTesting* r = VOLTRONIC_TESTING; r->cmd; r++) {
+        port.answers[r->cmd] = r->answer;
+        if (strcmp(r->cmd, "QGS\r") == 0) fresh = r->answer;
+    }
+    TEST_ASSERT_TRUE(fresh.find("234.9") != std::string::npos);
+    std::string stale = fresh;
+    stale.replace(stale.find("234.9"), 5, "111.1");
+    port.answers["QGS\r"] = stale;
+    port.answerDelayMs = 1500;
+    QxSerialTransport t(port);
+    QxProber p(t);
+    UPSData d;
+
+    TEST_ASSERT_TRUE(p.step(d, port.now) == QxProber::Step::Probing);
+    TEST_ASSERT_TRUE(p.paused());
+    TEST_ASSERT_EQUAL_UINT(1, port.writes.size());
+
+    // From now on the UPS answers in time
+    port.answers["QGS\r"] = fresh;
+    port.answerDelayMs = 50;
+    QxProber::Step s;
+    int steps = 0;
+    while ((s = p.step(d, port.now)) == QxProber::Step::Paused && steps++ < 100) port.now += 100;
+    TEST_ASSERT_TRUE(s == QxProber::Step::Claimed);
+    TEST_ASSERT_TRUE(p.claimed() == &QX_VOLTRONIC);
+    TEST_ASSERT_EQUAL_STRING("234.9", d.get("input.voltage").c_str());
+    TEST_ASSERT_EQUAL_UINT(stale.size(), port.discardedBytes);
+    TEST_ASSERT_EQUAL_UINT(3, port.writes.size()); // QGS, QGS, QPI
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_rx_buffer_keeps_the_order_across_the_wrap);
@@ -193,5 +230,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_line_longer_than_the_buffer);
     RUN_TEST(test_write_and_read_errors);
     RUN_TEST(test_megatec_claims_over_the_serial_transport);
+    RUN_TEST(test_late_answer_during_the_claim_pause_is_flushed);
     return UNITY_END();
 }

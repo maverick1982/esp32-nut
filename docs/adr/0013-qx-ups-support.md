@@ -104,6 +104,8 @@ Each step in its own spec and PR, behavior-preserving steps first:
 
 *Note (2026-11-27):* the USB serial transport is ADR 0014; the Q* driver runs on it unchanged through the `QxTransport` base. `voltronic` (`nutdrv_qx_voltronic.c`, "Voltronic 0.15") is ported in its upstream position, first in the probing order, for the APC SRV2KI-E on an XR21V1410 serial bridge: its 187 table rows identical to upstream, its runtime variables in a per-engine state (`QxEngine::subdriverState()`), the eco voltage ranges through an `info_rw` hook so the tables stay `static const`, range functions with access to the engine (`QxInfoRw::preprocess` takes the engine). Its `ups.conf` options (capability settings, bypass limits, `reset_to_default`, `testing`) are not offered: it runs as upstream without them. `voltronic_axpert`, `voltronic_qs` and `voltronic_qs_hex` are not ported.
 
+*Note (2026-11-30):* the 5 s `usleep()` of `voltronic_claim()` after a silent `QGS` is a pause of the prober (`QxEngine::pauseClaim()`, `QxProber::Step::Paused`): the claim returns, the steps of the pause send nothing, and the same attempt then sends the second `QGS`. The poll task keeps running in the meantime, and a step blocks for no more than the commands of one attempt (`qxStepBoundMs()`, US-136), as the "bounded wait" above requires. The flush upstream does before that `QGS` is the one every transport already does before each command.
+
 Flash is measured at each Q* step on the classic ESP32 image (#93). The Q* code is in every image: no `#if` per board or per protocol family (ADR 0010).
 
 ## Consequences

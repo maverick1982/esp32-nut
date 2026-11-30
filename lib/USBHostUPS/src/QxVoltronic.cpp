@@ -1413,23 +1413,33 @@ static bool voltronicClaim(QxEngine& qx) {
     if (item < 0) return false;
 
     /* No reply/Unable to get value */
-    if ((queryResult = qx.process(item))) {
+    if (qx.claimResumed()) {
+        // Back after the 5 s pause below: "Retry the query now, buffers will be flushed then".
+        // Every transport flushes before its command: QxSerialTransport as qx_command(),
+        // cypress drains its stale input, the other HID bridges use control transfers
+        queryResult = qx.process(item);
+
+        if (queryResult) {
+            /* Still a bad response */
+            return false;
+        }
+
+    } else if ((queryResult = qx.process(item))) {
         // "failed to get 'input.voltage'"
 
         if (qx.timedOut()) {
             // "Sometimes the device is laggy, and we could have posted many queries and the
             // buffer is full of replies to them (or it is still producing the answers); try to
             // sleep, flush it and ask again": arbitrary 5 s delay for the device to maybe
-            // produce answers to earlier voltage requests, then retry the query, buffers will
-            // be flushed then
-            qx.sleepMs(5000);
-            queryResult = qx.process(item);
-        }
-
-        if (queryResult) {
-            /* Not a known timeout/zero-read initially, or still a bad response */
+            // produce answers to earlier voltage requests. Upstream sleeps here; the prober
+            // pauses instead (QxEngine::pauseClaim()) and runs this claim again, which then
+            // takes the branch above
+            qx.pauseClaim(5000);
             return false;
         }
+
+        /* Not a known timeout/zero-read initially */
+        return false;
     }
 
     /* Unable to process value */

@@ -121,9 +121,6 @@ struct QxSubdriver {
     const QxInfoRw* (*info_rw)(QxEngine& qx, const QxItem& item);
 };
 
-// usleep() of a subdriver, provided by the host (QxEngine::setSleep()): the engine has no clock
-using QxSleepFn = void (*)(void* ctx, uint32_t ms);
-
 // The ups.conf flags of the blazer protocols (testvar() upstream); novendor becomes a
 // board setting with US-138
 struct QxOptions {

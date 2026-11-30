@@ -160,15 +160,16 @@ public:
     // it; a serial read without a line within SER_WAIT_SEC returns 0). A transport error
     // (< 0) leaves it false: qx_command() does not set errno for it
     bool timedOut() const { return _timedOut; }
-    // usleep() of a subdriver (voltronic_claim(), nutdrv_qx_voltronic.c:1706): through the
-    // host's sleeper, nothing without one (the engine has no clock). Kept by reset()
-    void setSleep(QxSleepFn fn, void* ctx) {
-        _sleep = fn;
-        _sleepCtx = ctx;
-    }
-    void sleepMs(uint32_t ms) {
-        if (_sleep) _sleep(_sleepCtx, ms);
-    }
+    // The usleep() of a claim (voltronic_claim(), nutdrv_qx_voltronic.c:1704-1709: 5 s before
+    // asking a silent UPS again) as a pause of the prober, so the poll task keeps running
+    // (US-136: one step stays within its bound). The claim calls pauseClaim(ms) and returns
+    // false; the prober waits ms without sending anything, then runs the same claim again
+    // with claimResumed() true, and the claim goes on from where it paused. claim() clears
+    // the request; reset() clears both
+    void pauseClaim(uint32_t ms) { _claimPauseMs = ms; }
+    uint32_t claimPauseMs() const { return _claimPauseMs; }
+    bool claimResumed() const { return _claimResumed; }
+    void setClaimResumed(bool resumed) { _claimResumed = resumed; }
 
     // Shared preprocess functions (qx_multiply_battvolt, qx_multiply_x1000, qx_multiply_m2s)
     static int qxMultiplyBattvolt(QxEngine& qx, const QxItem& item, char* value, size_t valuelen);
@@ -279,8 +280,8 @@ private:
     String _alarms;
     String _buzzmode; // buzzmode_buf of dstate.c
     bool _timedOut = false;
-    QxSleepFn _sleep = nullptr; // configuration, kept by reset()
-    void* _sleepCtx = nullptr;
+    uint32_t _claimPauseMs = 0;
+    bool _claimResumed = false;
     // subdriverState(): zeroed by reset()
     alignas(std::max_align_t) unsigned char _subState[SUBDRIVER_STATE_SIZE];
     bool _dataChanged = false;
