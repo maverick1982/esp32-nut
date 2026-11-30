@@ -40,6 +40,24 @@ async function expectIndicator(page, id, expected) {
 }
 
 test.describe('Status indicators', () => {
+  test('chip temperature unit is personal and persists after reload', async ({ page }) => {
+    await serveIndex(page);
+    await page.route('**/api/system-status', route => route.fulfill({
+      json: { ...CASES[0].status, diagnostics: { chip_temperature_celsius: 42.3 } },
+    }));
+    await page.goto('http://esp32.local/');
+    await expect(page.locator('#lbl-chip-temp')).toHaveText('Chip: 42.3 °C');
+    await page.locator('[data-target="board"]').click();
+    await page.locator('#temperature-unit').selectOption('F');
+    await expect(page.locator('#lbl-chip-temp')).toHaveText('Chip: 108.1 °F');
+    await page.reload();
+    await expect(page.locator('#lbl-chip-temp')).toHaveText('Chip: 108.1 °F');
+    await expect(page.locator('#temperature-unit')).toHaveValue('F');
+    await page.locator('[data-target="board"]').click();
+    await page.locator('#temperature-unit').selectOption('C');
+    await expect(page.locator('#lbl-chip-temp')).toHaveText('Chip: 42.3 °C');
+  });
+
   for (const c of CASES) {
     test(c.name, async ({ page }) => {
       await serveIndex(page);

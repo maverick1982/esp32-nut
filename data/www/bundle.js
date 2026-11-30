@@ -3259,6 +3259,36 @@ document.addEventListener('DOMContentLoaded', () => {
     let statusInFlight = false;
     // "Ethernet" on boards without Wi-Fi, from /api/system-status (US-092)
     let networkLabel = 'Wi-Fi';
+    const temperatureUnitSelect = document.getElementById('temperature-unit');
+    const temperatureUnitKey = 'esp32-nut-temperature-unit';
+    let temperatureUnit = 'C';
+    let lastChipTemperature = null;
+    try {
+        if (localStorage.getItem(temperatureUnitKey) === 'F') temperatureUnit = 'F';
+    } catch (_) { /* Storage can be unavailable in private or restricted browsing. */ }
+
+    function renderChipTemperature() {
+        const label = document.getElementById('lbl-chip-temp');
+        const indicator = document.getElementById('ind-chip-temp');
+        if (!label) return;
+        if (Number.isFinite(lastChipTemperature)) {
+            const value = temperatureUnit === 'F' ? lastChipTemperature * 9 / 5 + 32 : lastChipTemperature;
+            label.textContent = 'Chip: ' + value.toFixed(1) + ' °' + temperatureUnit;
+            if (indicator) indicator.className = 'status-indicator info';
+        } else {
+            label.textContent = 'Chip: unavailable';
+            if (indicator) indicator.className = 'status-indicator warning';
+        }
+    }
+
+    if (temperatureUnitSelect) {
+        temperatureUnitSelect.value = temperatureUnit;
+        temperatureUnitSelect.addEventListener('change', () => {
+            temperatureUnit = temperatureUnitSelect.value === 'F' ? 'F' : 'C';
+            try { localStorage.setItem(temperatureUnitKey, temperatureUnit); } catch (_) { /* Use it for this page. */ }
+            renderChipTemperature();
+        });
+    }
 
     async function fetchSystemStatus() {
         if (sessionExpired) return;
@@ -3294,6 +3324,9 @@ document.addEventListener('DOMContentLoaded', () => {
             renderTime(data);
             checkFirmwareRelease();
             renderNetworkStatus(data.network);
+
+            lastChipTemperature = data.diagnostics && data.diagnostics.chip_temperature_celsius;
+            renderChipTemperature();
 
             if (lblUps && data.ups) {
                 lblUps.textContent = 'UPS: ' + data.ups.status + (data.ups.stale ? ' (stale)' : '');

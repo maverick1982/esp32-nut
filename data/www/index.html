@@ -122,6 +122,10 @@
                     <div class="status-indicator off"></div>
                     <span id="lbl-uptime">Uptime: --</span>
                 </div>
+                <div class="status-item">
+                    <div class="status-indicator info" id="ind-chip-temp"></div>
+                    <span id="lbl-chip-temp" title="Internal chip temperature, not ambient temperature">Chip: --</span>
+                </div>
             </div>
 
             <!-- US-061: session row, shown by bundle.js only with a valid session (never in AP mode) -->
@@ -975,6 +979,20 @@
                                     <path d="M12 8v4M12 16h.01" />
                                 </svg>
                                 <span id="fwcheck-error-text"></span>
+                            </div>
+                        </section>
+
+                        <section class="board-section" aria-labelledby="temperature-display-title">
+                            <div class="cred-section" id="temperature-display-title">Temperature display</div>
+                            <div class="form-group">
+                                <label for="temperature-unit">Unit</label>
+                                <div class="set-field">
+                                    <select id="temperature-unit">
+                                        <option value="C">Celsius (°C)</option>
+                                        <option value="F">Fahrenheit (°F)</option>
+                                    </select>
+                                </div>
+                                <span class="board-hint">Saved in this browser; applies to the chip temperature display.</span>
                             </div>
                         </section>
 
