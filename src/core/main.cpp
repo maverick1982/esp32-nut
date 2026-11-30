@@ -460,35 +460,35 @@ void loop() {
     static uint32_t last_print = 0;
     if (now - last_print >= 5000) {
         last_print = now;
-        auto ups_data = usb_ups.getUPSData();
-        const bool has_battery = ups_data->hasKey("battery.charge");
-        // Molti Back-UPS non hanno output.voltage (issue 60: "Voltage = 0.0 V"): si
-        // ripiega su input.voltage, indicando quale delle due
-        const char* volt_key = ups_data->hasKey("output.voltage") ? "output.voltage" : "input.voltage";
+        // Senza battery.charge il pezzo "Battery = N% | " non si scrive, invece di un
+        // 0% inventato (PR 175)
+        char battery[32] = "";
+        const char* volt_key;
+        bool has_volt;
+        float volt = 0.0f;
+        {
+            // Il lock dei dati vale fino alla fine del blocco: non si tiene durante il log
+            auto ups_data = usb_ups.getUPSData();
+            if (ups_data->hasKey("battery.charge")) {
+                snprintf(battery, sizeof(battery), "Battery = %d%% | ",
+                         (int)ups_data->getFloat("battery.charge"));
+            }
+            // Molti Back-UPS non hanno output.voltage (issue 60: "Voltage = 0.0 V"): si
+            // ripiega su input.voltage, indicando quale delle due
+            volt_key = ups_data->hasKey("output.voltage") ? "output.voltage" : "input.voltage";
+            has_volt = ups_data->hasKey(volt_key);
+            if (has_volt) volt = ups_data->getFloat(volt_key);
+        }
+        const String status = usb_ups.getUPSStatusString();
         // Senza né output.voltage né input.voltage si scrive "--", non un 0.0 V
         // inventato (US-109, issue 100)
-        if (!ups_data->hasKey(volt_key)) {
-            if (has_battery) {
-                AppLogger::log("INFO", "[DIAG] UPS Info: Battery = %d%% | Status = %s | Voltage = --",
-                              (int)ups_data->getFloat("battery.charge"),
-                              usb_ups.getUPSStatusString().c_str());
-            } else {
-                AppLogger::log("INFO", "[DIAG] UPS Info: Status = %s | Voltage = --",
-                              usb_ups.getUPSStatusString().c_str());
-            }
+        if (!has_volt) {
+            AppLogger::log("INFO", "[DIAG] UPS Info: %sStatus = %s | Voltage = --",
+                          battery, status.c_str());
         } else {
-            if (has_battery) {
-                AppLogger::log("INFO", "[DIAG] UPS Info: Battery = %d%% | Status = %s | %s = %.1f V",
-                              (int)ups_data->getFloat("battery.charge"),
-                              usb_ups.getUPSStatusString().c_str(),
-                              volt_key[0] == 'o' ? "Output" : "Input",
-                              ups_data->getFloat(volt_key));
-            } else {
-                AppLogger::log("INFO", "[DIAG] UPS Info: Status = %s | %s = %.1f V",
-                              usb_ups.getUPSStatusString().c_str(),
-                              volt_key[0] == 'o' ? "Output" : "Input",
-                              ups_data->getFloat(volt_key));
-            }
+            AppLogger::log("INFO", "[DIAG] UPS Info: %sStatus = %s | %s = %.1f V",
+                          battery, status.c_str(),
+                          volt_key[0] == 'o' ? "Output" : "Input", volt);
         }
     }
 
@@ -510,3 +510,4 @@ void loop() {
     delay(10);
 }
 #endif
+
