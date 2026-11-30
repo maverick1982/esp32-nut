@@ -140,4 +140,10 @@ struct QxBatteryOverrides {
     double voltHigh = 0;
 };
 
+/**
+ * Log sink of the probing and of the engine: level as USBHostUPS::log() ("INFO", "ERROR"),
+ * text without trailing newline.
+ */
+using QxLogFn = void (*)(void* ctx, const char* level, const char* text);
+
 #endif // QX_TYPES_H

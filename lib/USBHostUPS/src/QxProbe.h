@@ -41,12 +41,6 @@
 #include "UPSData.h"
 
 /**
- * Log sink of the probing: level as USBHostUPS::log() ("INFO", "ERROR"), text without
- * trailing newline.
- */
-using QxLogFn = void (*)(void* ctx, const char* level, const char* text);
-
-/**
  * @brief Detection of the Q* protocol (ADR 0013, section 4): subdriver_matcher() of
  * nut_repo/drivers/nutdrv_qx.c:4321-4373, split into steps.
  *
