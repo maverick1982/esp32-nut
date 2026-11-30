@@ -121,6 +121,7 @@ QxProber::Step QxProber::step(UPSData& data, uint32_t nowMs) {
     if (_tries == 0 && !resumed) {
         if (_engine) _engine->reset(*sub, _options);
         else _engine.reset(new QxEngine(*sub, _transport, _options));
+        _engine->setLog(_log, _logCtx);
     }
 
     // Statistics of the cycle: a new one opens at its first attempt

@@ -37,7 +37,9 @@
 // a static const row (the table formats match the conversions the functions pass, as
 // snprintf_dynamic() checks upstream). The upslogx()/upsdebugx() messages are kept as
 // comments, as in the other ports: QxDriver logs the outcomes (protocol, communications) and
-// the host every command and SET VAR.
+// the host every command and SET VAR. Two go to the System Log (QxEngine::log()): "Fault
+// found" of voltronic_fault(), and "Warning from UPS" of voltronic_warning() only when a
+// warning appears, not at every walk.
 //
 // The module-level variables of upstream that the walk writes (the capability strings, the
 // bypass limits, battery_number, output_phase_angle, work_range_type, 75-96) and the values
@@ -87,6 +89,9 @@ struct VoltronicState {
     // Those two tables as QxInfoRw on the values above, rebuilt by voltronicInfoRw()
     QxInfoRw r_eco_volt_max[3];
     QxInfoRw r_eco_volt_min[3];
+    // The QWS bits of the last reply, so the System Log gets a warning when it appears and not
+    // at every walk ("" after reset())
+    char logged_warnings[65];
 };
 
 static_assert(sizeof(VoltronicState) <= QxEngine::SUBDRIVER_STATE_SIZE, "VoltronicState too large");
@@ -2559,7 +2564,10 @@ static int voltronicFault(QxEngine& qx, const QxItem& item, char* value, size_t 
     }
 
     snprintf(value, valuelen, item.dfl, alarm);
-    // upslogx(LOG_INFO, "Fault found: %s", alarm)
+    // upslogx(LOG_INFO, "Fault found: %s", alarm): once, the row is skipped again below
+    char line[160];
+    snprintf(line, sizeof(line), "[Q*] Fault found: %s", alarm);
+    qx.log("WARN", line);
 
     qx.addFlags(qx.row(item), QX_FLAG_SKIP);
 
@@ -2661,8 +2669,19 @@ static int voltronicWarning(QxEngine& qx, const QxItem& item, char* value, size_
     // "invalid reply from the UPS"
     if (strspn(itemValue, "01") != strlen(itemValue)) return -1;
 
+    // The System Log: upstream logs every warning at every walk; here a warning when its bit
+    // turns on, and one line when none is left
+    VoltronicState& st = state(qx);
+    char prev[sizeof(st.logged_warnings)];
+    memcpy(prev, st.logged_warnings, sizeof(prev));
+    snprintf(st.logged_warnings, sizeof(st.logged_warnings), "%s", itemValue);
+    const size_t prevLen = strlen(prev);
+
     /* No warnings */
-    if (strspn(itemValue, "0") == strlen(itemValue)) return 0;
+    if (strspn(itemValue, "0") == strlen(itemValue)) {
+        if (strchr(prev, '1')) qx.log("INFO", "[Q*] No more warnings from the UPS");
+        return 0;
+    }
 
     snprintf(value, valuelen, "UPS warnings:");
 
@@ -2676,6 +2695,12 @@ static int voltronicWarning(QxEngine& qx, const QxItem& item, char* value, size_
         else if (i == 55) qx.updateStatus("RB");
 
         // upslogx(LOG_INFO, "Warning from UPS: %s", warn)
+        if ((size_t)i >= prevLen || prev[i] != '1') {
+            char line[96];
+            if (warn) snprintf(line, sizeof(line), "[Q*] Warning from UPS: %s", warn);
+            else snprintf(line, sizeof(line), "[Q*] Warning from UPS: unknown (bit %d)", i);
+            qx.log("WARN", line);
+        }
 
         if (!warn) { /* Unknown warnings */
             unknown = true;

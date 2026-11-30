@@ -743,6 +743,77 @@ void test_warnings(void) {
     TEST_ASSERT_NULL(rn.d.find("ups.alarm"));
 }
 
+// The System Log of the engine (QxEngine::setLog()): "LEVEL text" lines
+static void collectLog(void* ctx, const char* level, const char* text) {
+    static_cast<std::vector<std::string>*>(ctx)->push_back(std::string(level) + " " + text);
+}
+
+// upslogx(LOG_INFO, "Warning from UPS: %s") at every walk upstream: here a line when a bit
+// turns on, none while it stays, one when no warning is left
+void test_warnings_in_the_system_log(void) {
+    Run r;
+    std::vector<std::string> logs;
+    r.e.setLog(collectLog, &logs);
+    r.t.override("QMOD\r", "(L\r");
+    TEST_ASSERT_TRUE(r.start());
+    TEST_ASSERT_TRUE(r.full(40000));
+    // The testing answer: bit #58 known, bit #64 unknown
+    TEST_ASSERT_EQUAL_UINT(2, logs.size());
+    TEST_ASSERT_EQUAL_STRING("WARN [Q*] Warning from UPS: Warning!! Cover of maintain switch is open.",
+                             logs[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("WARN [Q*] Warning from UPS: unknown (bit 63)", logs[1].c_str());
+    TEST_ASSERT_TRUE(r.full(80000));
+    TEST_ASSERT_EQUAL_UINT(2, logs.size());
+
+    // #64 stays, low battery appears, #58 goes: one line
+    r.t.override("QWS\r", qws({ 7, 63 }));
+    TEST_ASSERT_TRUE(r.full(120000));
+    TEST_ASSERT_EQUAL_UINT(3, logs.size());
+    TEST_ASSERT_EQUAL_STRING("WARN [Q*] Warning from UPS: Low battery.", logs[2].c_str());
+
+    // A non binary answer changes nothing
+    r.t.override("QWS\r", "(00x0\r");
+    r.full(160000);
+    TEST_ASSERT_EQUAL_UINT(3, logs.size());
+
+    r.t.override("QWS\r", qws({}));
+    TEST_ASSERT_TRUE(r.full(200000));
+    TEST_ASSERT_EQUAL_UINT(4, logs.size());
+    TEST_ASSERT_EQUAL_STRING("INFO [Q*] No more warnings from the UPS", logs[3].c_str());
+    TEST_ASSERT_TRUE(r.full(240000));
+    TEST_ASSERT_EQUAL_UINT(4, logs.size());
+
+    // reset() (a new probing) logs the warnings again; the sink is kept
+    r.t.override("QWS\r", qws({ 7 }));
+    r.e.reset(QX_VOLTRONIC, QxOptions());
+    TEST_ASSERT_TRUE(r.start());
+    TEST_ASSERT_TRUE(r.full(40000));
+    TEST_ASSERT_EQUAL_UINT(5, logs.size());
+    TEST_ASSERT_EQUAL_STRING("WARN [Q*] Warning from UPS: Low battery.", logs[4].c_str());
+}
+
+// upslogx(LOG_INFO, "Fault found: %s"): once, the QFS row is skipped again afterwards
+void test_fault_in_the_system_log(void) {
+    Run r;
+    std::vector<std::string> logs;
+    r.e.setLog(collectLog, &logs);
+    r.t.override("QWS\r", qws({}));
+    r.t.override("QMOD\r", "(L\r");
+    TEST_ASSERT_TRUE(r.start());
+    int qfs = -1;
+    for (size_t i = 0; i < r.e.rowCount(); i++) {
+        const QxItem& it = r.e.item((int)i);
+        if (it.command && strcmp(it.command, "QFS\r") == 0) qfs = (int)i;
+    }
+    TEST_ASSERT_TRUE(qfs >= 0);
+    r.e.clearFlags(qfs, QX_FLAG_SKIP); // as upstream would on the fault bit
+    r.t.override("QFS\r", "(43\r");
+    TEST_ASSERT_TRUE(r.full(40000));
+    TEST_ASSERT_TRUE(r.full(80000));
+    TEST_ASSERT_EQUAL_UINT(1, logs.size());
+    TEST_ASSERT_EQUAL_STRING("WARN [Q*] Fault found: Overload fault.", logs[0].c_str());
+}
+
 void test_battery_runtime_and_serial(void) {
     // NUT issue #2765: a longer last QBV component, read to the end of the reply
     Run r;
@@ -1023,6 +1094,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_mode_buzzwords);
     RUN_TEST(test_fault);
     RUN_TEST(test_warnings);
+    RUN_TEST(test_warnings_in_the_system_log);
+    RUN_TEST(test_fault_in_the_system_log);
     RUN_TEST(test_battery_runtime_and_serial);
     RUN_TEST(test_instcmd_simple_commands);
     RUN_TEST(test_instcmd_shutdown_and_test_strings);
