@@ -119,17 +119,16 @@ void test_probing_claims_voltronic_first(void) {
     TEST_ASSERT_EQUAL_STRING("QPI\r", t.sent[1].c_str());
 }
 
-// A megatec UPS echoes QGS: Voltronic fails its 3 tries without sleeping, megatec claims later
+// A megatec UPS echoes QGS: Voltronic fails its 3 tries without pausing, megatec claims later
 void test_probing_megatec_ups_passes_voltronic(void) {
     QxTestingTransport t(MEGATEC_TESTING, nullptr);
     QxProber p(t);
-    int sleeps = 0;
-    p.setSleep([](void* ctx, uint32_t) { (*static_cast<int*>(ctx))++; }, &sleeps);
     UPSData d;
     QxProber::Step s;
-    int steps = 0;
+    int steps = 0, pauses = 0;
     do {
         s = p.step(d, 0);
+        if (p.paused()) pauses++;
         steps++;
     } while (s == QxProber::Step::Probing && steps < 100);
     TEST_ASSERT_TRUE(s == QxProber::Step::Claimed);
@@ -137,7 +136,7 @@ void test_probing_megatec_ups_passes_voltronic(void) {
     TEST_ASSERT_EQUAL_STRING("QGS\r", t.sent[0].c_str());
     TEST_ASSERT_EQUAL_STRING("QGS\r", t.sent[1].c_str());
     TEST_ASSERT_EQUAL_STRING("QGS\r", t.sent[2].c_str());
-    TEST_ASSERT_EQUAL_INT(0, sleeps);
+    TEST_ASSERT_EQUAL_INT(0, pauses);
 }
 
 // A UPS that answers QGS late (zero-length read: errno ETIMEDOUT upstream)
@@ -154,58 +153,111 @@ struct LaggyTransport : public IQxTransport {
     }
 };
 
-static void recordSleep(void* ctx, uint32_t ms) {
-    static_cast<std::vector<uint32_t>*>(ctx)->push_back(ms);
-}
-
-void test_claim_timeout_sleeps_5s_and_asks_again(void) {
+// voltronic_claim() sleeps 5 s after a silent QGS and asks again: here the claim asks for a
+// pause and returns, and the resumed claim sends only the second QGS
+void test_claim_timeout_pauses_5s_and_asks_again(void) {
     LaggyTransport t;
     t.silentQgs = 1;
     QxEngine e(QX_VOLTRONIC, t);
-    std::vector<uint32_t> sleeps;
-    e.setSleep(recordSleep, &sleeps);
     UPSData d;
+    TEST_ASSERT_FALSE(e.claim(d));
+    TEST_ASSERT_EQUAL_UINT32(5000, e.claimPauseMs());
+    TEST_ASSERT_EQUAL_UINT(1, t.inner.sent.size());
+    e.setClaimResumed(true);
     TEST_ASSERT_TRUE(e.claim(d));
-    TEST_ASSERT_EQUAL_UINT(1, sleeps.size());
-    TEST_ASSERT_EQUAL_UINT32(5000, sleeps[0]);
+    TEST_ASSERT_EQUAL_UINT32(0, e.claimPauseMs());
     TEST_ASSERT_EQUAL_UINT(3, t.inner.sent.size());
     TEST_ASSERT_EQUAL_STRING("QGS\r", t.inner.sent[0].c_str());
     TEST_ASSERT_EQUAL_STRING("QGS\r", t.inner.sent[1].c_str());
     TEST_ASSERT_EQUAL_STRING("QPI\r", t.inner.sent[2].c_str());
 
-    // Still silent after the sleep: no claim, one sleep only
+    // Still silent after the pause: no claim and no second pause
     LaggyTransport t2;
     t2.silentQgs = 2;
     QxEngine e2(QX_VOLTRONIC, t2);
-    sleeps.clear();
-    e2.setSleep(recordSleep, &sleeps);
     TEST_ASSERT_FALSE(e2.claim(d));
-    TEST_ASSERT_EQUAL_UINT(1, sleeps.size());
+    TEST_ASSERT_EQUAL_UINT32(5000, e2.claimPauseMs());
+    e2.setClaimResumed(true);
+    TEST_ASSERT_FALSE(e2.claim(d));
+    TEST_ASSERT_EQUAL_UINT32(0, e2.claimPauseMs());
     TEST_ASSERT_EQUAL_UINT(2, t2.inner.sent.size());
 
-    // A transport error is not a timeout: no sleep, no retry (and the engine sleeps nowhere
-    // without a sleeper)
+    // A transport error is not a timeout: no pause, no retry
     QxTestingTransport t3(VOLTRONIC_TESTING, NAK);
     t3.failNext(1);
     QxEngine e3(QX_VOLTRONIC, t3);
-    sleeps.clear();
-    e3.setSleep(recordSleep, &sleeps);
     TEST_ASSERT_FALSE(e3.claim(d));
-    TEST_ASSERT_EQUAL_UINT(0, sleeps.size());
+    TEST_ASSERT_EQUAL_UINT32(0, e3.claimPauseMs());
     TEST_ASSERT_EQUAL_UINT(1, t3.sent.size());
+
+    // A rejected QGS (echo, NAK) is no timeout either
+    QxTestingTransport t4(nullptr, NAK);
+    QxEngine e4(QX_VOLTRONIC, t4);
+    TEST_ASSERT_FALSE(e4.claim(d));
+    TEST_ASSERT_EQUAL_UINT32(0, e4.claimPauseMs());
 }
 
-// The prober hands its sleeper to the engines it creates
-void test_prober_passes_the_sleeper(void) {
+// The prober makes the 5 s a state: the steps of the pause send nothing and return at once,
+// the pause starts at the first step after the claim (after its last command, as the sleep
+// upstream), and the same attempt then goes on
+void test_prober_pauses_without_blocking(void) {
     LaggyTransport t;
     t.silentQgs = 1;
     QxProber p(t);
-    std::vector<uint32_t> sleeps;
-    p.setSleep(recordSleep, &sleeps);
     UPSData d;
-    TEST_ASSERT_TRUE(p.step(d, 0) == QxProber::Step::Claimed);
-    TEST_ASSERT_EQUAL_UINT(1, sleeps.size());
-    TEST_ASSERT_EQUAL_UINT32(5000, sleeps[0]);
+    TEST_ASSERT_TRUE(p.step(d, 1000) == QxProber::Step::Probing);
+    TEST_ASSERT_TRUE(p.paused());
+    TEST_ASSERT_EQUAL_UINT(1, t.inner.sent.size());
+    TEST_ASSERT_EQUAL_INT(0, p.tryCount()); // not counted as a try
+    // The claim's QGS took 1 s: the pause runs from 2000 to 7000
+    TEST_ASSERT_TRUE(p.step(d, 2000) == QxProber::Step::Paused);
+    TEST_ASSERT_TRUE(p.step(d, 6999) == QxProber::Step::Paused);
+    TEST_ASSERT_EQUAL_UINT(1, t.inner.sent.size());
+    TEST_ASSERT_TRUE(p.trying() == &QX_VOLTRONIC);
+    TEST_ASSERT_TRUE(p.step(d, 7000) == QxProber::Step::Claimed);
+    TEST_ASSERT_FALSE(p.paused());
+    TEST_ASSERT_TRUE(p.claimed() == &QX_VOLTRONIC);
+    TEST_ASSERT_EQUAL_UINT(3, t.inner.sent.size());
+    TEST_ASSERT_EQUAL_STRING("234.9", d.get("input.voltage").c_str());
+}
+
+// restart() (a new attach, new Board Settings) drops a running pause
+void test_restart_drops_the_pause(void) {
+    LaggyTransport t;
+    t.silentQgs = 1;
+    QxProber p(t);
+    UPSData d;
+    p.step(d, 0);
+    p.step(d, 100);
+    TEST_ASSERT_TRUE(p.paused());
+    p.restart();
+    TEST_ASSERT_FALSE(p.paused());
+    // A fresh attempt: the UPS answers now
+    TEST_ASSERT_TRUE(p.step(d, 200) == QxProber::Step::Claimed);
+    TEST_ASSERT_EQUAL_UINT(3, t.inner.sent.size());
+}
+
+// A UPS that stays silent: each of the 3 voltronic tries asks twice with one pause, then the
+// next protocol is tried; no step sends more than one QGS
+void test_silent_ups_three_pauses_then_next_protocol(void) {
+    LaggyTransport t;
+    t.silentQgs = 1000;
+    QxProber p(t);
+    UPSData d;
+    uint32_t now = 0;
+    int pauses = 0;
+    bool wasPaused = false;
+    while (p.trying() == &QX_VOLTRONIC && now < 100000) {
+        const size_t before = t.inner.sent.size();
+        p.step(d, now);
+        TEST_ASSERT_TRUE(t.inner.sent.size() - before <= 1);
+        if (p.paused() && !wasPaused) pauses++;
+        wasPaused = p.paused();
+        now += 500;
+    }
+    TEST_ASSERT_EQUAL_INT(3, pauses);
+    TEST_ASSERT_EQUAL_UINT(6, t.inner.sent.size());
+    TEST_ASSERT_TRUE(p.trying() == QX_SUBDRIVER_LIST[1]);
 }
 
 // --- initinfo + update walk with the testing table ----------------------------------------
@@ -951,8 +1003,10 @@ int main(int argc, char **argv) {
     RUN_TEST(test_nak_answers_claim_no_legacy_protocol);
     RUN_TEST(test_probing_claims_voltronic_first);
     RUN_TEST(test_probing_megatec_ups_passes_voltronic);
-    RUN_TEST(test_claim_timeout_sleeps_5s_and_asks_again);
-    RUN_TEST(test_prober_passes_the_sleeper);
+    RUN_TEST(test_claim_timeout_pauses_5s_and_asks_again);
+    RUN_TEST(test_prober_pauses_without_blocking);
+    RUN_TEST(test_restart_drops_the_pause);
+    RUN_TEST(test_silent_ups_three_pauses_then_next_protocol);
     RUN_TEST(test_testing_values);
     RUN_TEST(test_apc_srv2ki_e_answers);
     RUN_TEST(test_capabilities_of_testing_table);

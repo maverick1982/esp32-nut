@@ -53,10 +53,15 @@ using QxLogFn = void (*)(void* ctx, const char* level, const char* text);
  * The protocols of the list are tried in its order (subdriver_list[]), each up to
  * QX_MAXTRIES times with its own claim(), as upstream; with a forced protocol (the protocol
  * of ups.conf) only the matching one is tried. Unlike upstream, step() makes at most one
- * claim attempt (1-2 Q* commands; voltronic: up to 3 and a 5 s sleep when the UPS does not
- * answer, as upstream), so the poll task stays responsive, and a cycle without a
+ * claim attempt (1-2 Q* commands), so the poll task stays responsive, and a cycle without a
  * claim is not fatal: "Device not supported!" is logged once per restart() and a new cycle
  * starts after a back-off (30 s, doubled up to 10 minutes), never in a tight loop.
+ *
+ * A claim that sleeps upstream (voltronic_claim(): 5 s before asking a silent UPS again)
+ * asks for a pause instead (QxEngine::pauseClaim()): the steps of the pause send nothing
+ * (Step::Paused), then the same attempt goes on (QxEngine::claimResumed()). The pause starts
+ * at the first step after the claim, so it follows the end of the claim's last command as
+ * the sleep does upstream, and it is not counted as an attempt.
  *
  * Memory: one QxEngine (~4 KB) is allocated at the first attempt after construction or
  * after takeEngine(), then reset for every other protocol and cycle (QxEngine::reset()).
@@ -75,6 +80,7 @@ public:
         Claimed,      // the claim of this step succeeded: engine ready
         NotSupported, // the last attempt of the cycle failed (or none was possible): back-off scheduled
         Waiting,      // back-off running, nothing sent
+        Paused,       // the current attempt paused its claim (QxEngine::pauseClaim()), nothing sent
         Idle          // already claimed earlier, nothing sent
     };
 
@@ -88,13 +94,7 @@ public:
      */
     void configure(const char* protocol, const QxOptions& options);
 
-    // The host's sleeper for the usleep() of a claim (voltronic_claim() waits 5 s before
-    // asking again a UPS that did not answer, nutdrv_qx_voltronic.c:1704-1709), handed to
-    // the engine. Without one the claim asks again at once
-    void setSleep(QxSleepFn fn, void* ctx);
-
-    // New attach: first protocol, first try, back-off and "not supported" line reset, engine
-    // dropped
+    // New attach: first protocol, first try, back-off, pause and "not supported" line reset
     void restart();
 
     // At most one claim attempt; the claims write into data as upstream (input.voltage,
@@ -118,6 +118,8 @@ public:
     uint32_t retryDelayMs() const { return _retryDelayMs; }
     uint32_t nextProbeAtMs() const { return _nextProbeAtMs; }
     bool backingOff() const { return _backoff; }
+    // A claim pause is running or about to start
+    bool paused() const { return _pauseMs != 0; }
     // "" when automatic
     const char* protocol() const { return _protocol; }
 
@@ -140,8 +142,11 @@ private:
     int _index = -1; // current protocol in _list, -1 when none is accepted
     int _tries = 0;
     std::unique_ptr<QxEngine> _engine;
-    QxSleepFn _sleep = nullptr;
-    void* _sleepCtx = nullptr;
+    // Claim pause (QxEngine::pauseClaim()): its length, 0 when none; started at the first
+    // step after the claim
+    uint32_t _pauseMs = 0;
+    bool _pauseStarted = false;
+    uint32_t _resumeAtMs = 0;
     const QxSubdriver* _claimed = nullptr;
     uint16_t _failedCycles = 0;
     uint32_t _retryDelayMs = 0;
