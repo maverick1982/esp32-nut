@@ -171,6 +171,11 @@ public:
     bool claimResumed() const { return _claimResumed; }
     void setClaimResumed(bool resumed) { _claimResumed = resumed; }
 
+    // The System Log of the host for the upslogx() of a subdriver that the port keeps (the
+    // voltronic faults and warnings). Set by the prober, kept by reset(); poll task only
+    void setLog(QxLogFn fn, void* ctx) { _log = fn; _logCtx = ctx; }
+    void log(const char* level, const char* text) const { if (_log) _log(_logCtx, level, text); }
+
     // Shared preprocess functions (qx_multiply_battvolt, qx_multiply_x1000, qx_multiply_m2s)
     static int qxMultiplyBattvolt(QxEngine& qx, const QxItem& item, char* value, size_t valuelen);
     static int qxMultiplyX1000(QxEngine& qx, const QxItem& item, char* value, size_t valuelen);
@@ -282,6 +287,8 @@ private:
     bool _timedOut = false;
     uint32_t _claimPauseMs = 0;
     bool _claimResumed = false;
+    QxLogFn _log = nullptr; // setLog(), not part of the state reset() rebuilds
+    void* _logCtx = nullptr;
     // subdriverState(): zeroed by reset()
     alignas(std::max_align_t) unsigned char _subState[SUBDRIVER_STATE_SIZE];
     bool _dataChanged = false;
