@@ -252,6 +252,11 @@ void test_not_supported_when_no_protocol_claims(void) {
     TEST_ASSERT_EQUAL_STRING("", d.protocol.c_str());
     TEST_ASSERT_TRUE(d.failed_cycles >= 1);
     TEST_ASSERT_TRUE(d.retry_ms >= QxProber::FIRST_RETRY_MS);
+    // The cycle that ended (ADR 0014): every protocol of the list, QX_MAXTRIES tries each
+    TEST_ASSERT_TRUE(d.probe_ms > 0);
+    TEST_ASSERT_TRUE(d.probe_attempts.size() >= 7);
+    TEST_ASSERT_EQUAL_STRING("Voltronic 0.15", d.probe_attempts[0].protocol.c_str());
+    for (const UsbDiagQxAttempt& a : d.probe_attempts) TEST_ASSERT_EQUAL_MESSAGE(QX_MAXTRIES, a.tries, a.protocol.c_str());
 }
 
 void test_diagnostics_keep_the_last_20_exchanges(void) {

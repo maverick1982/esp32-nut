@@ -117,15 +117,19 @@ void test_tries_and_trying_progress(void) {
 void test_info_line_on_claim_then_idle(void) {
     Probe pr(MEGATEC_TESTING);
     TEST_ASSERT_TRUE(pr.run(0, nullptr) == QxProber::Step::Claimed);
-    TEST_ASSERT_EQUAL_UINT(1, pr.logs.size());
+    TEST_ASSERT_EQUAL_UINT(2, pr.logs.size());
     TEST_ASSERT_EQUAL_STRING("INFO", pr.logs[0].level.c_str());
     TEST_ASSERT_EQUAL_STRING("[Q*] Using protocol: Megatec 0.10", pr.logs[0].text.c_str());
+    // The tries of the cycle (ADR 0014): every step at time 0 here
+    TEST_ASSERT_EQUAL_STRING("INFO", pr.logs[1].level.c_str());
+    TEST_ASSERT_EQUAL_STRING("[Q*] Protocol found in 0.0 s, tries: Voltronic 0.15 3, Mustek 0.08 3, "
+                             "Megatec/old 0.08 3, Megatec 0.10 1", pr.logs[1].text.c_str());
     TEST_ASSERT_NULL(pr.p.trying());
     size_t sent = pr.t.sent.size();
     TEST_ASSERT_TRUE(pr.p.step(pr.d, 1000) == QxProber::Step::Idle);
     TEST_ASSERT_TRUE(pr.p.step(pr.d, 999999) == QxProber::Step::Idle);
     TEST_ASSERT_EQUAL_UINT(sent, pr.t.sent.size());
-    TEST_ASSERT_EQUAL_UINT(1, pr.logs.size());
+    TEST_ASSERT_EQUAL_UINT(2, pr.logs.size());
 }
 
 void test_taken_engine_completes_start(void) {
@@ -523,6 +527,83 @@ void test_qgs_silence_leaves_every_protocol_as_before(void) {
     assertVoltronicTransparent(QgsAnswer::Silence, 3, 6);
 }
 
+// --- Detection statistics (export "qx" and System Log, ADR 0014) --------------------------
+
+// Silent QGS, one step a second: voltronic tries at 1, 7 (after the pause), 8, 14, 15, 21 s,
+// mustek claims at 22 s, 21 s after the first attempt
+void test_detection_time_and_tries_with_pauses(void) {
+    std::vector<LogLine> logs;
+    QgsTransport t(MUSTEK_TESTING, nullptr, QgsAnswer::Silence);
+    QxProber p(t, QX_SUBDRIVER_LIST, collect, &logs);
+    UPSData d;
+    TEST_ASSERT_EQUAL_UINT(0, p.detectionMs());
+    TEST_ASSERT_EQUAL_UINT(0, p.attemptStats(nullptr, 0));
+    QxProber::Step s;
+    uint32_t now = 1000;
+    while ((s = p.step(d, now)) != QxProber::Step::Claimed && now < 100000) {
+        // While it runs: the time so far, voltronic only
+        if (now == 10000) {
+            TEST_ASSERT_EQUAL_UINT(9000, p.detectionMs());
+            QxProber::AttemptStat st[QxProber::STATS_MAX];
+            TEST_ASSERT_EQUAL_UINT(1, p.attemptStats(st, QxProber::STATS_MAX));
+            TEST_ASSERT_EQUAL_STRING("Voltronic 0.15", st[0].protocol);
+            TEST_ASSERT_EQUAL_UINT(2, st[0].tries);
+            TEST_ASSERT_EQUAL_UINT(2, st[0].pauses);
+        }
+        now += 1000;
+    }
+    TEST_ASSERT_TRUE(s == QxProber::Step::Claimed);
+    TEST_ASSERT_EQUAL_UINT(22000, now);
+    TEST_ASSERT_EQUAL_UINT(21000, p.detectionMs());
+    QxProber::AttemptStat st[QxProber::STATS_MAX];
+    TEST_ASSERT_EQUAL_UINT(2, p.attemptStats(st, QxProber::STATS_MAX));
+    TEST_ASSERT_EQUAL_UINT(3, st[0].tries);
+    TEST_ASSERT_EQUAL_UINT(3, st[0].pauses);
+    TEST_ASSERT_EQUAL_STRING("Mustek 0.08", st[1].protocol);
+    TEST_ASSERT_EQUAL_UINT(1, st[1].tries);
+    TEST_ASSERT_EQUAL_UINT(0, st[1].pauses);
+    TEST_ASSERT_EQUAL_UINT(2, logs.size());
+    TEST_ASSERT_EQUAL_STRING("[Q*] Protocol found in 21.0 s, tries: Voltronic 0.15 3 (3 pauses), Mustek 0.08 1",
+                             logs[1].text.c_str());
+    // The claimed cycle stays readable, an array too small gets the first ones
+    TEST_ASSERT_TRUE(p.step(d, 50000) == QxProber::Step::Idle);
+    TEST_ASSERT_EQUAL_UINT(21000, p.detectionMs());
+    TEST_ASSERT_EQUAL_UINT(2, p.attemptStats(st, 1));
+    TEST_ASSERT_EQUAL_STRING("Voltronic 0.15", st[0].protocol);
+}
+
+// A cycle without a claim stays readable through the back-off; the next cycle starts its own
+// statistics, restart() drops them
+void test_detection_stats_per_cycle(void) {
+    std::vector<LogLine> logs;
+    QxTestingTransport t(nullptr, "(NAK\r"); // NAK to everything: nothing claims
+    QxProber p(t, QX_SUBDRIVER_LIST, collect, &logs);
+    UPSData d;
+    QxProber::Step s;
+    uint32_t now = 1000;
+    while ((s = p.step(d, now)) == QxProber::Step::Probing) now += 100;
+    TEST_ASSERT_TRUE(s == QxProber::Step::NotSupported);
+    const uint32_t firstCycle = p.detectionMs();
+    TEST_ASSERT_EQUAL_UINT(now - 1000, firstCycle);
+    QxProber::AttemptStat st[QxProber::STATS_MAX];
+    const size_t n = p.attemptStats(st, QxProber::STATS_MAX);
+    TEST_ASSERT_TRUE(n >= 7);
+    for (size_t i = 0; i < n; i++) TEST_ASSERT_EQUAL_UINT_MESSAGE(QX_MAXTRIES, st[i].tries, st[i].protocol);
+    TEST_ASSERT_TRUE(p.step(d, now + 1000) == QxProber::Step::Waiting);
+    TEST_ASSERT_EQUAL_UINT(firstCycle, p.detectionMs());
+
+    // Second cycle: its first attempt opens new statistics
+    now += QxProber::FIRST_RETRY_MS;
+    TEST_ASSERT_TRUE(p.step(d, now) == QxProber::Step::Probing);
+    TEST_ASSERT_EQUAL_UINT(0, p.detectionMs());
+    TEST_ASSERT_EQUAL_UINT(1, p.attemptStats(st, QxProber::STATS_MAX));
+    TEST_ASSERT_EQUAL_UINT(1, st[0].tries);
+
+    p.restart();
+    TEST_ASSERT_EQUAL_UINT(0, p.detectionMs());
+    TEST_ASSERT_EQUAL_UINT(0, p.attemptStats(st, QxProber::STATS_MAX));
+}
+
 #ifdef PIO_UNIT_TESTING
 #ifndef ARDUINO
 int main(int argc, char **argv) {
@@ -556,6 +637,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_qgs_echo_leaves_every_protocol_as_before);
     RUN_TEST(test_qgs_nak_leaves_every_protocol_as_before);
     RUN_TEST(test_qgs_silence_leaves_every_protocol_as_before);
+    RUN_TEST(test_detection_time_and_tries_with_pauses);
+    RUN_TEST(test_detection_stats_per_cycle);
     return UNITY_END();
 }
 #endif
