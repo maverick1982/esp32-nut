@@ -490,7 +490,11 @@ private:
     // HID supervision. Poll task only
     bool _serial_bound = false;
     uint32_t _serial_port_gen = 0;
+    // The bound HID UPS went away: an open serial device may take the port
+    bool _serial_reattach = false;
     void serviceSerialPort(uint32_t now);
+    // A HID UPS is being bound: the serial UPS bound before, if any, is released first
+    void releaseSerialUps();
     void attachSerialQxDriver(uint32_t now);
     void serviceSerialDriver(uint32_t now);
     void serviceFirstData(uint32_t now);
