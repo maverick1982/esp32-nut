@@ -434,6 +434,95 @@ void test_engine_reset_equals_new_engine(void) {
     TEST_ASSERT_NULL(a.find("ups.alarm"));
 }
 
+// --- Voltronic first: the other UPS kinds as before (ADR 0014) ---------------------------
+
+// A fake UPS of another protocol, with a chosen answer to the QGS of voltronic_claim()
+enum class QgsAnswer { Silence, Echo, Nak };
+
+struct QgsTransport : public IQxTransport {
+    QxTestingTransport inner;
+    QgsAnswer qgs;
+    int qgsSent = 0;
+    QgsTransport(const QxTesting* table, const char* rejected, QgsAnswer a) : inner(table, rejected), qgs(a) {}
+    int command(const char* cmd, size_t cmdlen, char* buf, size_t buflen) override {
+        if (strcmp(cmd, "QGS\r") != 0) return inner.command(cmd, cmdlen, buf, buflen);
+        qgsSent++;
+        switch (qgs) {
+        case QgsAnswer::Silence: return 0; // ser_get_buf() timed out: ETIMEDOUT
+        case QgsAnswer::Echo: return snprintf(buf, buflen, "%s", cmd);
+        case QgsAnswer::Nak: return snprintf(buf, buflen, "(NAK\r");
+        }
+        return -1;
+    }
+};
+
+struct Kind {
+    const char* label;
+    const QxTesting* table;
+    const char* rejected;
+};
+
+static const Kind KINDS[] = {
+    { "mustek", MUSTEK_TESTING, nullptr },
+    { "megatec/old", MEGATEC_OLD_TESTING, nullptr },
+    { "megatec", MEGATEC_TESTING, nullptr },
+    { "zinto", ZINTO_TESTING, nullptr },
+    { "hunnox", HUNNOX_TESTING, nullptr },
+    { "innovatae", INNOVATAE_TESTING, "NAK\r" },
+    { "q1", Q1_TESTING, nullptr },
+};
+
+// For each kind of UPS and each answer to QGS: the protocol, the commands that follow
+// voltronic and the status are those of a probing without it (the list as it was before
+// ADR 0014). A silent QGS costs one 5 s pause per try (3), echo and NAK none. The clock goes
+// on by 1 s per step, and no step sends more than one claim.
+static void assertVoltronicTransparent(QgsAnswer answer, int expectedPauses, int expectedQgs) {
+    for (const Kind& k : KINDS) {
+        std::vector<LogLine> refLogs;
+        QxTestingTransport ref(k.table, k.rejected);
+        QxProber refP(ref, QX_SUBDRIVER_LIST + 1, collect, &refLogs);
+        UPSData refD;
+        QxProber::Step s;
+        int n = 0;
+        while ((s = refP.step(refD, 0)) == QxProber::Step::Probing && ++n < 100) {}
+        TEST_ASSERT_TRUE_MESSAGE(s == QxProber::Step::Claimed, k.label);
+
+        std::vector<LogLine> logs;
+        QgsTransport t(k.table, k.rejected, answer);
+        QxProber p(t, QX_SUBDRIVER_LIST, collect, &logs);
+        UPSData d;
+        uint32_t now = 1000;
+        int steps = 0, pauses = 0;
+        bool wasPaused = false;
+        do {
+            const size_t before = t.inner.sent.size() + (size_t)t.qgsSent;
+            s = p.step(d, now);
+            TEST_ASSERT_TRUE_MESSAGE(t.inner.sent.size() + (size_t)t.qgsSent - before <= 2, k.label);
+            if (p.paused() && !wasPaused) pauses++;
+            wasPaused = p.paused();
+            now += 1000;
+        } while ((s == QxProber::Step::Probing || s == QxProber::Step::Paused) && ++steps < 200);
+
+        TEST_ASSERT_TRUE_MESSAGE(s == QxProber::Step::Claimed, k.label);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(refP.claimed()->name, p.claimed()->name, k.label);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(expectedPauses, pauses, k.label);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(expectedQgs, t.qgsSent, k.label);
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(ref.sent.size(), t.inner.sent.size(), k.label);
+        for (size_t i = 0; i < ref.sent.size() && i < t.inner.sent.size(); i++) {
+            TEST_ASSERT_EQUAL_STRING_MESSAGE(ref.sent[i].c_str(), t.inner.sent[i].c_str(), k.label);
+        }
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(UPSData::computeUPSStatusString(refD).c_str(),
+                                         UPSData::computeUPSStatusString(d).c_str(), k.label);
+    }
+}
+
+void test_qgs_echo_leaves_every_protocol_as_before(void) { assertVoltronicTransparent(QgsAnswer::Echo, 0, 3); }
+void test_qgs_nak_leaves_every_protocol_as_before(void) { assertVoltronicTransparent(QgsAnswer::Nak, 0, 3); }
+// Silent QGS: QGS, 5 s pause, QGS again, three times (voltronic_claim(), nutdrv_qx_voltronic.c:1704-1709)
+void test_qgs_silence_leaves_every_protocol_as_before(void) {
+    assertVoltronicTransparent(QgsAnswer::Silence, 3, 6);
+}
+
 #ifdef PIO_UNIT_TESTING
 #ifndef ARDUINO
 int main(int argc, char **argv) {
@@ -464,6 +553,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_one_engine_allocation_per_attach);
     RUN_TEST(test_reused_engine_state_is_fresh);
     RUN_TEST(test_engine_reset_equals_new_engine);
+    RUN_TEST(test_qgs_echo_leaves_every_protocol_as_before);
+    RUN_TEST(test_qgs_nak_leaves_every_protocol_as_before);
+    RUN_TEST(test_qgs_silence_leaves_every_protocol_as_before);
     return UNITY_END();
 }
 #endif
