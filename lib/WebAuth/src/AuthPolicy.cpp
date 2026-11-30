@@ -3,7 +3,7 @@
 
 bool AuthPolicy::isPublicRoute(const String& path, bool is_get) {
     if (is_get) {
-        return path == "/login" || path == "/api/auth/status";
+        return path == "/login" || path == "/api/auth/status" || path == "/metrics";
     }
     return path == "/api/auth/login" || path == "/api/auth/credentials" || path == "/api/auth/logout";
 }

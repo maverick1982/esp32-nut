@@ -3858,6 +3858,10 @@ body.auth-page {
                     <div class="status-indicator off"></div>
                     <span id="lbl-uptime">Uptime: --</span>
                 </div>
+                <div class="status-item">
+                    <div class="status-indicator info" id="ind-chip-temp"></div>
+                    <span id="lbl-chip-temp" title="Internal chip temperature, not ambient temperature">Chip: --</span>
+                </div>
             </div>
 
             <!-- US-061: session row, shown by bundle.js only with a valid session (never in AP mode) -->
@@ -4764,6 +4768,20 @@ body.auth-page {
                                     <path d="M12 8v4M12 16h.01" />
                                 </svg>
                                 <span id="fwcheck-error-text"></span>
+                            </div>
+                        </section>
+
+                        <section class="board-section" aria-labelledby="temperature-display-title">
+                            <div class="cred-section" id="temperature-display-title">Temperature display</div>
+                            <div class="form-group">
+                                <label for="temperature-unit">Unit</label>
+                                <div class="set-field">
+                                    <select id="temperature-unit">
+                                        <option value="C">Celsius (°C)</option>
+                                        <option value="F">Fahrenheit (°F)</option>
+                                    </select>
+                                </div>
+                                <span class="board-hint">Saved in this browser; applies to the chip temperature display.</span>
                             </div>
                         </section>
 
@@ -8950,6 +8968,36 @@ document.addEventListener('DOMContentLoaded', () => {
     let statusInFlight = false;
     // "Ethernet" on boards without Wi-Fi, from /api/system-status (US-092)
     let networkLabel = 'Wi-Fi';
+    const temperatureUnitSelect = document.getElementById('temperature-unit');
+    const temperatureUnitKey = 'esp32-nut-temperature-unit';
+    let temperatureUnit = 'C';
+    let lastChipTemperature = null;
+    try {
+        if (localStorage.getItem(temperatureUnitKey) === 'F') temperatureUnit = 'F';
+    } catch (_) { /* Storage can be unavailable in private or restricted browsing. */ }
+
+    function renderChipTemperature() {
+        const label = document.getElementById('lbl-chip-temp');
+        const indicator = document.getElementById('ind-chip-temp');
+        if (!label) return;
+        if (Number.isFinite(lastChipTemperature)) {
+            const value = temperatureUnit === 'F' ? lastChipTemperature * 9 / 5 + 32 : lastChipTemperature;
+            label.textContent = 'Chip: ' + value.toFixed(1) + ' °' + temperatureUnit;
+            if (indicator) indicator.className = 'status-indicator info';
+        } else {
+            label.textContent = 'Chip: unavailable';
+            if (indicator) indicator.className = 'status-indicator warning';
+        }
+    }
+
+    if (temperatureUnitSelect) {
+        temperatureUnitSelect.value = temperatureUnit;
+        temperatureUnitSelect.addEventListener('change', () => {
+            temperatureUnit = temperatureUnitSelect.value === 'F' ? 'F' : 'C';
+            try { localStorage.setItem(temperatureUnitKey, temperatureUnit); } catch (_) { /* Use it for this page. */ }
+            renderChipTemperature();
+        });
+    }
 
     async function fetchSystemStatus() {
         if (sessionExpired) return;
@@ -8985,6 +9033,9 @@ document.addEventListener('DOMContentLoaded', () => {
             renderTime(data);
             checkFirmwareRelease();
             renderNetworkStatus(data.network);
+
+            lastChipTemperature = data.diagnostics && data.diagnostics.chip_temperature_celsius;
+            renderChipTemperature();
 
             if (lblUps && data.ups) {
                 lblUps.textContent = 'UPS: ' + data.ups.status + (data.ups.stale ? ' (stale)' : '');

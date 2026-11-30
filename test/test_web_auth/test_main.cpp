@@ -672,6 +672,8 @@ void test_decide_table(void) {
         {"/login", true, false, true, false, AuthDecision::ALLOW},
         {"/api/auth/login", false, false, true, false, AuthDecision::ALLOW},
         {"/api/auth/status", true, false, true, false, AuthDecision::ALLOW},
+        // Prometheus has no browser session; this endpoint contains only board temperature.
+        {"/metrics", true, false, true, false, AuthDecision::ALLOW},
         {"/api/auth/credentials", false, false, false, false, AuthDecision::ALLOW},
         {"/api/auth/logout", false, false, true, false, AuthDecision::ALLOW},
         // Pagine senza sessione
@@ -688,6 +690,7 @@ void test_decide_table(void) {
         {"/login", false, false, true, false, AuthDecision::UNAUTHORIZED},
         {"/api/auth/login", true, false, true, false, AuthDecision::UNAUTHORIZED},
         {"/api/auth/status", false, false, true, false, AuthDecision::UNAUTHORIZED},
+        {"/metrics", false, false, true, false, AuthDecision::UNAUTHORIZED},
         {"/api/auth/credentials", true, false, false, false, AuthDecision::SETUP_REQUIRED},
         // Varianti dei path pubblici: confronto esatto e case-sensitive (la query
         // string la toglie già WebServer)
@@ -697,6 +700,7 @@ void test_decide_table(void) {
         {"/api/auth/loginX", false, false, true, false, AuthDecision::UNAUTHORIZED},
         {"/api/auth/login/", false, false, true, false, AuthDecision::UNAUTHORIZED},
         {"/api/auth/status/x", true, false, true, false, AuthDecision::UNAUTHORIZED},
+        {"/metrics/", true, false, true, false, AuthDecision::REDIRECT_LOGIN},
         {"/API/AUTH/STATUS", true, false, true, false, AuthDecision::REDIRECT_LOGIN},
         {"/api", true, false, true, false, AuthDecision::REDIRECT_LOGIN},
         {"/api/", true, false, true, false, AuthDecision::UNAUTHORIZED},

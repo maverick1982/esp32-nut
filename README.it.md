@@ -192,6 +192,10 @@ Compila con `pio run -e arduino-nano-esp32`. Durante l'esecuzione non sono dispo
 
 L'UPS richiede VBUS dall'host oltre a D+, D- e GND. **Provato su hardware:** un adattatore USB-C OTG con porta host USB-A e ingresso di alimentazione USB-C, alimentato da un adattatore Apple USB-A da 5 W, ha enumerato e letto i dati dagli UPS CyberPower CP1500PFCLCDa e CP685AVRG. Usa un'alimentazione adatta sia al Nano sia all'UPS; questo risultato non garantisce la corrente disponibile con ogni combinazione di adattatore e UPS.
 
+### Temperatura del chip e Prometheus
+
+Nelle build ESP32-S3 l'indicatore **Chip** della Web UI mostra la temperatura interna del chip, non quella ambientale. Il firmware la rileva ogni 30 secondi senza interferire con l'USB Host dell'UPS. In **Board Settings** puoi scegliere Celsius o Fahrenheit per la visualizzazione; la preferenza viene salvata nel browser. Prometheus può interrogare l'endpoint pubblico `GET /metrics`, che espone `esp32_nut_chip_temperature_celsius` solo quando è disponibile una lettura valida; fino a quel momento risponde con HTTP 503 invece di pubblicare un valore non valido.
+
 ### ESP32-P4 (Ethernet)
 
 Al posto dell'ESP32-S3 si può usare una scheda ESP32-P4 con porta Ethernet:

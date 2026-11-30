@@ -5,6 +5,7 @@
 #include "core/crash_diag.h"
 #include "core/mem_diag.h"
 #include "core/task_stack_probe.h"
+#include "core/chip_temperature.h"
 #include "core/driver_var_store.h"
 #include <Preferences.h>
 #include "esp_task_wdt.h"
@@ -31,6 +32,7 @@ AppNetworkManager network_mgr;
 NUTServer nut_server;
 DiagnosticLED diagnostic_led;
 WebConfigServer web_server(config_mgr);
+ChipTemperature chip_temperature;
 
 // Driver-side variables written with SET VAR (ups.delay.*, outlet.*.desc), NVS "nutrw" (US-067)
 static NvsDriverVarStore driver_var_store;
@@ -167,6 +169,7 @@ void setup() {
     CrashDiag::logBootInfo();
     MemDiag::logBootInfo();
     restart_policy = RestartPolicy(CrashDiag::consecutiveRestarts());
+    chip_temperature.begin();
 
     // Inizializzazione del LED diagnostico (pin dal profilo della scheda, US-090)
     diagnostic_led.begin(board().led.pin, board().led.power_pin);
@@ -242,6 +245,7 @@ void setup() {
         config_ok = config_mgr.save() && config_mgr.begin() && config_mgr.isValid();
     }
     web_server.setNetwork(&network_mgr);
+    web_server.setChipTemperature(&chip_temperature);
     web_server.setBoardSettings(&board_settings_store, board_settings);
     web_server.setHostnameStore(&hostname_store, saved_hostname);
     web_server.setEthSpi(&eth_spi_store, eth_spi, net_mode);
@@ -366,6 +370,7 @@ void loop() {
     uint32_t now = millis();
 
     esp_task_wdt_reset();
+    chip_temperature.update(now);
 
     // Check timer per azzeramento flag manual_ap
     closeManualApWindow(now);

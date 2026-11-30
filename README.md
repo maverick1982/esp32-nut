@@ -192,6 +192,10 @@ Build it with `pio run -e arduino-nano-esp32`. The USB-C serial port and Arduino
 
 The UPS needs host VBUS as well as D+, D- and GND. **Hardware tested:** a USB-C OTG adapter with a USB-A host port and USB-C power input, powered by an Apple 5 W USB-A power adapter, enumerated and reported data from CyberPower CP1500PFCLCDa and CP685AVRG UPSes. Use a power supply suitable for both the Nano and the UPS; this result does not guarantee the current capacity of every adapter or UPS combination.
 
+### Chip temperature and Prometheus
+
+On ESP32-S3 builds the **Chip** indicator in the Web UI shows the internal die temperature, not the ambient temperature. The firmware samples it every 30 seconds without touching the UPS USB host. In **Board Settings**, choose Celsius or Fahrenheit for the display; the preference is saved in the browser. Prometheus can scrape the public `GET /metrics` endpoint, which exposes `esp32_nut_chip_temperature_celsius` only after a valid reading is available; until then it returns HTTP 503 rather than publishing a made-up value.
+
 ### ESP32-P4 (Ethernet)
 
 An ESP32-P4 board with a wired Ethernet port can take the place of the ESP32-S3:
