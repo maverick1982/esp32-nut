@@ -419,7 +419,8 @@ void test_qx_without_driver(void) {
     std::string got = writeChunked(s, 7);
     TEST_ASSERT_TRUE(got.find("\"failed\": 0\r\n  },\r\n  \"qx\": {\r\n    \"transport\": \"krauler\",\r\n"
                               "    \"protocol\": \"\",\r\n    \"probe\": \"\",\r\n    \"tries\": 0,\r\n"
-                              "    \"failed_cycles\": 0,\r\n    \"retry_ms\": 0,\r\n    \"forced_protocol\": \"\",\r\n"
+                              "    \"failed_cycles\": 0,\r\n    \"retry_ms\": 0,\r\n"
+                              "    \"probe_ms\": 0,\r\n    \"probe_attempts\": [],\r\n    \"forced_protocol\": \"\",\r\n"
                               "    \"novendor\": false,\r\n    \"langid_fix\": \"\",\r\n"
                               "    \"exchanges\": []\r\n  },\r\n  \"scenarios\": [") != std::string::npos);
     JsonDocument doc;
@@ -479,6 +480,41 @@ void test_qx_two_exchanges(void) {
     // L'oggetto qx sta tra export_read e scenarios
     TEST_ASSERT_TRUE(got.find("\"export_read\"") < got.find("\"qx\""));
     TEST_ASSERT_TRUE(got.find("\"qx\"") < got.find("\"scenarios\""));
+}
+
+// Durata del rilevamento e tentativi per protocollo (ADR 0014), dopo retry_ms; lista vuota
+// come [] prima del primo tentativo
+void test_qx_probe_attempts(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    s.qx.present = true;
+    s.qx.transport = "serial";
+    s.qx.retry_ms = 0;
+    std::string empty = writeChunked(s, 1);
+    TEST_ASSERT_TRUE(empty.find("\"retry_ms\": 0,\r\n    \"probe_ms\": 0,\r\n    \"probe_attempts\": [],\r\n"
+                                "    \"forced_protocol\"") != std::string::npos);
+
+    s.qx.probe_ms = 21000;
+    UsbDiagQxAttempt v;
+    v.protocol = "Voltronic 0.15";
+    v.tries = 3;
+    v.pauses = 3;
+    UsbDiagQxAttempt m;
+    m.protocol = "Mustek 0.08";
+    m.tries = 1;
+    s.qx.probe_attempts.push_back(v);
+    s.qx.probe_attempts.push_back(m);
+    std::string got = writeChunked(s, 1);
+    TEST_ASSERT_TRUE(got.find("    \"probe_ms\": 21000,\r\n    \"probe_attempts\": [\r\n"
+                              "      {\r\n        \"protocol\": \"Voltronic 0.15\",\r\n        \"tries\": 3,\r\n"
+                              "        \"pauses\": 3\r\n      },\r\n"
+                              "      {\r\n        \"protocol\": \"Mustek 0.08\",\r\n        \"tries\": 1,\r\n"
+                              "        \"pauses\": 0\r\n      }\r\n    ],\r\n") != std::string::npos);
+    for (size_t cap : BUFFER_SIZES) TEST_ASSERT_TRUE(writeChunked(s, cap) == got);
+    JsonDocument doc;
+    TEST_ASSERT_TRUE(deserializeJson(doc, got) == DeserializationError::Ok);
+    TEST_ASSERT_EQUAL(21000, doc["qx"]["probe_ms"].as<int>());
+    TEST_ASSERT_EQUAL(2, (int)doc["qx"]["probe_attempts"].size());
+    TEST_ASSERT_EQUAL_STRING("Mustek 0.08", doc["qx"]["probe_attempts"][1]["protocol"]);
 }
 
 // Ogni byte di controllo o non ASCII della risposta dà JSON valido; truncated si vede
@@ -657,6 +693,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_qx_absent_keeps_hid_export);
     RUN_TEST(test_qx_without_driver);
     RUN_TEST(test_qx_two_exchanges);
+    RUN_TEST(test_qx_probe_attempts);
     RUN_TEST(test_qx_control_bytes_and_truncated);
     RUN_TEST(test_qx_langid_fix_and_string_failure);
     RUN_TEST(test_serial_absent_keeps_hid_export);

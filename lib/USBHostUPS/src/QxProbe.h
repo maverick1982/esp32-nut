@@ -41,12 +41,6 @@
 #include "UPSData.h"
 
 /**
- * Log sink of the probing: level as USBHostUPS::log() ("INFO", "ERROR"), text without
- * trailing newline.
- */
-using QxLogFn = void (*)(void* ctx, const char* level, const char* text);
-
-/**
  * @brief Detection of the Q* protocol (ADR 0013, section 4): subdriver_matcher() of
  * nut_repo/drivers/nutdrv_qx.c:4321-4373, split into steps.
  *
@@ -56,6 +50,12 @@ using QxLogFn = void (*)(void* ctx, const char* level, const char* text);
  * claim attempt (1-2 Q* commands), so the poll task stays responsive, and a cycle without a
  * claim is not fatal: "Device not supported!" is logged once per restart() and a new cycle
  * starts after a back-off (30 s, doubled up to 10 minutes), never in a tight loop.
+ *
+ * A claim that sleeps upstream (voltronic_claim(): 5 s before asking a silent UPS again)
+ * asks for a pause instead (QxEngine::pauseClaim()): the steps of the pause send nothing
+ * (Step::Paused), then the same attempt goes on (QxEngine::claimResumed()). The pause starts
+ * at the first step after the claim, so it follows the end of the claim's last command as
+ * the sleep does upstream, and it is not counted as an attempt.
  *
  * Memory: one QxEngine (~4 KB) is allocated at the first attempt after construction or
  * after takeEngine(), then reset for every other protocol and cycle (QxEngine::reset()).
@@ -74,6 +74,7 @@ public:
         Claimed,      // the claim of this step succeeded: engine ready
         NotSupported, // the last attempt of the cycle failed (or none was possible): back-off scheduled
         Waiting,      // back-off running, nothing sent
+        Paused,       // the current attempt paused its claim (QxEngine::pauseClaim()), nothing sent
         Idle          // already claimed earlier, nothing sent
     };
 
@@ -87,8 +88,7 @@ public:
      */
     void configure(const char* protocol, const QxOptions& options);
 
-    // New attach: first protocol, first try, back-off and "not supported" line reset, engine
-    // dropped
+    // New attach: first protocol, first try, back-off, pause and "not supported" line reset
     void restart();
 
     // At most one claim attempt; the claims write into data as upstream (input.voltage,
@@ -112,6 +112,22 @@ public:
     uint32_t retryDelayMs() const { return _retryDelayMs; }
     uint32_t nextProbeAtMs() const { return _nextProbeAtMs; }
     bool backingOff() const { return _backoff; }
+    // A claim pause is running or about to start
+    bool paused() const { return _pauseMs != 0; }
+
+    // The detection cycle in progress, or the last one (claimed or not supported): from its
+    // first attempt to the step that claimed or ended it, or to the last step while it runs.
+    // 0 before the first attempt. Step times, so a claim in the first step lasts 0 ms
+    uint32_t detectionMs() const { return _cycleStarted ? _cycleLastMs - _cycleStartMs : 0; }
+    struct AttemptStat {
+        const char* protocol; // name of the QxSubdriver
+        uint8_t tries;        // attempts made in the cycle (at most QX_MAXTRIES)
+        uint8_t pauses;       // claim pauses among them
+    };
+    // The protocols tried in that cycle, in the order of the list: up to max written into out,
+    // returns how many there are
+    size_t attemptStats(AttemptStat* out, size_t max) const;
+    static const size_t STATS_MAX = 16; // protocols of the list counted
     // "" when automatic
     const char* protocol() const { return _protocol; }
 
@@ -123,6 +139,8 @@ private:
     int nextAccepted(int from) const;
     Step endCycle(uint32_t nowMs);
     void log(const char* level, const char* text) const;
+    // "[Q*] Protocol found in 16.2 s, tries: Voltronic 0.15 3 (3 pauses), Mustek 0.08 1"
+    void logDetection() const;
 
     IQxTransport& _transport;
     const QxSubdriver* const* _list;
@@ -134,12 +152,25 @@ private:
     int _index = -1; // current protocol in _list, -1 when none is accepted
     int _tries = 0;
     std::unique_ptr<QxEngine> _engine;
+    // Claim pause (QxEngine::pauseClaim()): its length, 0 when none; started at the first
+    // step after the claim
+    uint32_t _pauseMs = 0;
+    bool _pauseStarted = false;
+    uint32_t _resumeAtMs = 0;
     const QxSubdriver* _claimed = nullptr;
     uint16_t _failedCycles = 0;
     uint32_t _retryDelayMs = 0;
     uint32_t _nextProbeAtMs = 0;
     bool _backoff = false;
     bool _notSupportedLogged = false;
+    // Detection statistics (export and System Log): the cycle opens at its first attempt and
+    // closes at the claim or at endCycle(); the next attempt after a close opens a new one
+    bool _cycleStarted = false;
+    bool _cycleOpen = false;
+    uint32_t _cycleStartMs = 0;
+    uint32_t _cycleLastMs = 0;
+    uint8_t _statTries[STATS_MAX] = {0};
+    uint8_t _statPauses[STATS_MAX] = {0};
 };
 
 #endif // QX_PROBE_H
