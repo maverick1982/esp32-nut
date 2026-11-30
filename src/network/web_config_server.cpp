@@ -861,6 +861,24 @@ void WebConfigServer::handleSystemStatus() {
     // 49.7 days like millis()
     doc["uptime_s"] = (uint64_t)(esp_timer_get_time() / 1000000LL);
 
+    // Board clock for the sidebar: the page shows the local time and warns when the time is
+    // missing or the zone is still UTC (what a full erase leaves), because the times in the
+    // logs follow it
+    if (ntp_clock) {
+        NtpClock::Status ts = ntp_clock->status();
+        String local, abbr;
+        if (ts.has_time) {
+            struct tm t;
+            char buf[12];
+            NtpClock::localTm(ts.epoch_ms, t);
+            strftime(buf, sizeof(buf), "%H:%M", &t);
+            local = buf;
+            strftime(buf, sizeof(buf), "%Z", &t);
+            abbr = buf;
+        }
+        WebApiJson::clockStatusJson(doc["time"].to<JsonObject>(), ts.has_time, ts.settings.zone, local, abbr);
+    }
+
     CrashDiag::fillJson(doc["diagnostics"].to<JsonObject>());
     // US-152: minimum free stack of the watched tasks, left out if the snapshot fails
     TaskStackReading stacks[TASK_STACKS_COUNT];

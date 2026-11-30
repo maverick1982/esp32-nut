@@ -2453,6 +2453,37 @@ void test_time_json_without_time(void) {
     TEST_ASSERT_EQUAL_STRING("waiting", doc["status"]["state"].as<const char*>());
 }
 
+// "time" of /api/system-status: the clock row of the sidebar
+
+void test_clock_status_json_with_time(void) {
+    JsonDocument doc;
+    WebApiJson::clockStatusJson(doc["time"].to<JsonObject>(), true, String("Asia/Jakarta"), String("14:05"), String("WIB"));
+    TEST_ASSERT_TRUE(doc["time"]["synced"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("Asia/Jakarta", doc["time"]["zone"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("14:05", doc["time"]["local"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("WIB", doc["time"]["abbr"].as<const char*>());
+}
+
+void test_clock_status_json_without_time(void) {
+    JsonDocument doc;
+    // Without a valid time there is no local time or abbreviation, not empty ones; the zone stays
+    // so the page can still tell a zone left on UTC
+    WebApiJson::clockStatusJson(doc["time"].to<JsonObject>(), false, String("UTC"), String(), String());
+    TEST_ASSERT_FALSE(doc["time"]["synced"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("UTC", doc["time"]["zone"].as<const char*>());
+    TEST_ASSERT_TRUE(doc["time"]["local"].isNull());
+    TEST_ASSERT_TRUE(doc["time"]["abbr"].isNull());
+}
+
+void test_clock_status_json_zone_utc_with_time(void) {
+    JsonDocument doc;
+    // The case the sidebar warns about: a valid time with the zone still on UTC
+    WebApiJson::clockStatusJson(doc["time"].to<JsonObject>(), true, String("UTC"), String("07:05"), String("UTC"));
+    TEST_ASSERT_TRUE(doc["time"]["synced"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("UTC", doc["time"]["zone"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("07:05", doc["time"]["local"].as<const char*>());
+}
+
 void test_time_json_zones(void) {
     TimeStatusView v = { TimeState::Waiting, false, String(), String(), String(), 0 };
     JsonDocument doc;
@@ -2884,6 +2915,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_remote_log_defaults);
     RUN_TEST(test_time_json_with_time);
     RUN_TEST(test_time_json_without_time);
+    RUN_TEST(test_clock_status_json_with_time);
+    RUN_TEST(test_clock_status_json_without_time);
+    RUN_TEST(test_clock_status_json_zone_utc_with_time);
     RUN_TEST(test_time_json_zones);
     RUN_TEST(test_time_body_full_update);
     RUN_TEST(test_time_body_partial_keeps_the_rest);

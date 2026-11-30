@@ -3721,3 +3721,8 @@ body.auth-page {
     .metric-card .metric-label.tm-label-row { padding-right: 4.2rem; }
     .metric-card .metric-label.tm-label-row.no-mark { padding-right: 0; }
 }
+
+/* Clock row of the sidebar: it opens the Time settings */
+.status-link { cursor: pointer; }
+.status-link:hover span { color: var(--text-primary); }
+.status-link:focus-visible { outline: 2px solid rgba(0, 240, 255, 0.55); outline-offset: 3px; border-radius: 4px; }
