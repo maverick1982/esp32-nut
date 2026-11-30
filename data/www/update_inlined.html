@@ -3839,6 +3839,7 @@ body.auth-page {
     const GITHUB = 'https://github.com/';
     const KEY_PREFIX = 'esp32nut.release.';
     const MAX_PART = 0xFFFFFF;
+    const DEFAULT_ENV = 'esp32-s3-standard';
     const inflight = {};
 
     // Same grammar as FirmwareVersion.h: "vX.Y.Z" or "vX.Y.Z-rcN". null when not a release version
@@ -3909,7 +3910,7 @@ body.auth-page {
         const assets = (Array.isArray(json.assets) ? json.assets : [])
             .filter((a) => a && typeof a.name === 'string' && typeof a.browser_download_url === 'string' &&
                 a.browser_download_url.indexOf(GITHUB) === 0)
-            .map((a) => ({ name: a.name, url: a.browser_download_url }));
+            .map((a) => ({ name: a.name, url: a.browser_download_url, size: typeof a.size === 'number' ? a.size : 0 }));
         return {
             ok: true,
             tag: json.tag_name,
@@ -3991,6 +3992,17 @@ body.auth-page {
         return assets.find((a) => a && a.name === name) || null;
     }
 
+    // firmware.bin of this board in the versioned folder of the web installer site (GitHub
+    // Pages), the same file as the release file. null for a pre-release, which is not published there
+    function pagesUrl(repo, tag, template) {
+        const v = parse(tag);
+        // The environment is the part of the file name between the tag and "-ota.bin"; the ESP32-S3 name has none
+        const m = /^esp32-nut-\{tag\}(?:-([A-Za-z0-9-]+))?-ota\.bin$/.exec(typeof template === 'string' ? template : '');
+        if (!validRepo(repo) || !v || v.prerelease || !m) return null;
+        const parts = repo.split('/');
+        return 'https://' + parts[0].toLowerCase() + '.github.io/' + parts[1] + '/' + tag + '/' + (m[1] || DEFAULT_ENV) + '/firmware.bin';
+    }
+
     const pad2 = (n) => String(n).padStart(2, '0');
 
     // Local time of this browser: "HH:MM"
@@ -4023,7 +4035,7 @@ body.auth-page {
         }
     }
 
-    window.ReleaseCheck = { parse, compare, isNewer, latest, cached, assetFor, errorText, dateTime };
+    window.ReleaseCheck = { parse, compare, isNewer, latest, cached, assetFor, pagesUrl, errorText, dateTime };
 })();
 </script>
 </head>
@@ -4039,7 +4051,8 @@ body.auth-page {
             <p class="ou-msg" id="ouMsg" aria-live="polite"></p>
             <div class="ou-actions">
                 <button type="button" class="btn btn-outline" id="btnCheckUpdate">Check now</button>
-                <a class="btn btn-primary" id="ouDownload" target="_blank" rel="noopener" hidden>Download</a>
+                <button type="button" class="btn btn-primary" id="ouInstall" hidden>Install</button>
+                <a class="btn btn-outline" id="ouDownload" target="_blank" rel="noopener" hidden>Download</a>
             </div>
         </div>
         <p>Drag and drop the compiled .bin file below or click to select.</p>
@@ -4185,6 +4198,7 @@ body.auth-page {
         // 6 hours); the board only says which version runs and which release file is its own
         const ou = (id) => document.getElementById(id);
         let ouInfo = null;
+        let ouTarget = null;
 
         function ouMessage(text, cls) {
             ou('ouMsg').textContent = text;
@@ -4218,6 +4232,9 @@ body.auth-page {
             const download = ou('ouDownload');
             download.hidden = true;
             download.removeAttribute('href');
+            const install = ou('ouInstall');
+            install.hidden = true;
+            ouTarget = null;
             if (result && result.ok) {
                 latest.appendChild(result.html_url ? ouLink(result.html_url, result.tag) : document.createTextNode(result.tag));
                 const day = /^\d{4}-\d{2}-\d{2}/.exec(result.published_at || '');
@@ -4239,7 +4256,15 @@ body.auth-page {
             } else {
                 const asset = ReleaseCheck.assetFor(result, info.ota_asset_template);
                 if (asset) {
-                    ouMessage('Firmware ' + result.tag + ' is available. Download the file for this board, then drop it below.', 'success');
+                    const url = asset.size > 0 ? ReleaseCheck.pagesUrl(info.repo, result.tag, info.ota_asset_template) : null;
+                    if (url) {
+                        ouTarget = { tag: result.tag, url: url, size: asset.size };
+                        install.textContent = 'Install ' + result.tag;
+                        install.hidden = false;
+                        ouMessage('Firmware ' + result.tag + ' is available. Install it here, or download the file for this board and drop it below.', 'success');
+                    } else {
+                        ouMessage('Firmware ' + result.tag + ' is available. Download the file for this board, then drop it below.', 'success');
+                    }
                     download.href = asset.url;
                     download.textContent = 'Download ' + result.tag + ' for this board';
                     download.hidden = false;
@@ -4276,6 +4301,37 @@ body.auth-page {
             ouRender(ouInfo, await ReleaseCheck.latest(ouInfo.repo));
         }
 
+        ou('ouInstall').addEventListener('click', async () => {
+            if (!ouTarget) return;
+            const target = ouTarget;
+            ou('ouInstall').disabled = true;
+            ou('btnCheckUpdate').disabled = true;
+            ouMessage('Downloading ' + target.tag + '...', '');
+            let data = null;
+            let error = '';
+            try {
+                const res = await fetch(target.url, { cache: 'no-store', credentials: 'omit' });
+                if (!res.ok) {
+                    error = 'The download answered HTTP ' + res.status + '.';
+                } else {
+                    data = await res.arrayBuffer();
+                    if (data.byteLength !== target.size) {
+                        data = null;
+                        error = 'The downloaded file does not have the size of the release file.';
+                    }
+                }
+            } catch (err) {
+                error = 'Could not download the file from this browser.';
+            }
+            if (!data) {
+                ouMessage(error + ' Use the download link, then drop the file below.', 'error');
+                ou('ouInstall').disabled = false;
+                ou('btnCheckUpdate').disabled = false;
+                return;
+            }
+            ouMessage('Downloaded ' + target.tag + '.', 'success');
+            performUpload(new File([data], 'firmware.bin', { type: 'application/octet-stream' }));
+        });
         ou('btnCheckUpdate').addEventListener('click', async () => {
             if (!ouInfo) return;
             ou('btnCheckUpdate').disabled = true;
