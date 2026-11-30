@@ -1221,7 +1221,7 @@ void USBHostUPS::attachSerialQxDriver(uint32_t now) {
     }
     port.sleepMs(QxSerialTransport::SETTLE_MS);
     esp_task_wdt_reset();
-    const UsbSerialDeviceInfo dev = _serial.portDevice();
+    const UsbSerialHost::PortDevice dev = _serial.portDevice();
     {
         std::lock_guard<std::recursive_mutex> lock(_mutex);
         _qx_transport = "serial";
