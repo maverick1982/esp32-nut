@@ -31,7 +31,7 @@ This allows you to easily integrate your USB-only UPS into Home Assistant, TrueN
 - **Remote Logging & Network Time**: Send the System Log to a syslog server (UDP, RFC 3164 or RFC 5424), with the time from an NTP server and the time zone of your choice.
 - **USB Diagnostics**: One click in the **System Logs** tab exports a file with everything the UPS reports, to attach to a bug or compatibility report.
 - **Over-The-Air (OTA) Updates**: Flash new firmware versions directly from the web browser without touching the board.
-- **Status LED (ESP32-S3)**: Visual feedback for the network and UPS connection, with adjustable brightness.
+- **Status LED (ESP32-S3)**: Visual feedback for the network and the UPS (on mains, charging, on battery, low battery, alarm), with customizable colours, patterns, battery thresholds, night mode and adjustable brightness.
 - **ESP32-P4 with Ethernet**: A wired network, and PoE on the boards that have it, with ESP32-P4 boards such as the Waveshare ESP32-P4-ETH (see [ESP32-P4 (Ethernet)](#esp32-p4-ethernet)).
 - **W5500 Ethernet on the ESP32-S3**: A wired network, and PoE on the boards that have it, with a W5500 SPI module or a board with one built in. In Automatic mode the board switches between cable and Wi-Fi by itself (see [Ethernet with a W5500 module](#ethernet-with-a-w5500-module-esp32-s3)).
 
@@ -316,7 +316,22 @@ The Web UI is protected by a username and password.
 - **W5500 Ethernet module** (**Network** tab, ESP32-S3, off by default): the pins of a W5500 wired to the board and the link to use (Automatic, Ethernet, Wi-Fi), see [Ethernet with a W5500 module](#ethernet-with-a-w5500-module-esp32-s3). The board restarts to apply them.
 - **Automatic shutdown** (**Board Settings** tab, off by default): when the UPS is on battery and reports low battery (`OB LB`), the board sends `shutdown.default` once, even with no NUT client connected, and not again until the UPS is back on line. The threshold is `battery.charge.low` / `battery.runtime.low` of the UPS (**UPS Settings** tab). Whether the UPS turns back on when power returns depends on the model.
 - **Time** (**Board Settings** tab): NTP on by default (`pool.ntp.org`, UTC), with a time zone list with automatic daylight saving time. The time is only shown in the System Log and written in the syslog lines; without Internet access the board works as before. The sidebar shows the board time (**Time**, next to **Uptime**): green with the network time and a time zone other than UTC, amber with **not synced** or while the zone is still UTC (what a full erase leaves, so the times in the logs and the syslog lines are in UTC without a hint); click it to open these settings.
-- **Status LED** (**Board Settings** tab, ESP32-S3): turn it off or choose its brightness.
+- **Status LED** (**Board Settings** tab, ESP32-S3): turn it off or choose its brightness. The **LED customization** section sets the colours and pattern of each state, the battery thresholds, a night mode (another brightness in a daily time window, which needs the network time) and a short red-green-blue colour test when the board starts. **Test** shows the colours and pattern you picked for 10 seconds, saved or not, and **Blink white** makes the LED blink for a minute to find the board. The defaults are:
+
+  | State | Default |
+  |---|---|
+  | Setup access point | blue and red animation (fixed) |
+  | Connecting to the network | yellow, slow blink |
+  | UPS not detected | red, fast blink |
+  | UPS not answering | cyan, slow blink |
+  | On mains, battery full (or status unknown) | green, short flash every 5 s |
+  | On mains, charging | green, slow pulse |
+  | On battery, charge good | orange alternating with green |
+  | On battery, charge medium (below 50%) | orange alternating with yellow |
+  | On battery, charge low (flag `LB`, or at or below 20%) | orange alternating with red, faster |
+  | Alarm (`OVER`, `RB` or `ALARM`) | purple, fast blink |
+
+  "Full" is at or above the full threshold (95% by default, adjustable from 80 to 100; a LiFePO4 battery usually stays at 97-98% and never reads 100%). The UPS percentage decides when the UPS reports it; the `CHRG` flag only counts when it does not. A pattern with two colours (alternate) uses the second colour; the other patterns ignore it. Settings are kept in NVS, in their own namespace (`led`), and the web page uses `GET`/`POST /api/led` and `POST /api/led/preview`.
 - **Q\* UPS driver** (**Board Settings** tab, only with a [Q\* UPS](#q-ups-units-megatecq1-nutdrv_qx) connected): the protocol the board detected, and the `protocol` and `novendor` options of NUT's `ups.conf`. Leave Protocol on **Automatic** unless NUT needs a specific one for your model: some protocols answer the same probe (`hunnox` is detected as `megatec`), as in NUT. Applied at once, with no restart.
 - **Custom variables** (**NUT Server** tab): up to 16 values that NUT clients see in place of the UPS ones, or as extra variables. `ups.status`, `ups.status.*`, `device.type` and `driver.parameter.*` cannot be set, and a writable variable with a custom value becomes read-only. When the UPS does not measure the real power, `ups.realpower.nominal` (W, the rating on the label) gives the board an estimate of `ups.realpower` from the load, shown in the Real Power card (marked "≈ Estimated", with the formula) and to NUT clients; without it `ups.power.nominal` (VA) gives load × VA × 0.6. The estimate is right only if the UPS reports the load as a percentage of the watts; if it reports it as a percentage of the VA, the estimate is too high.
 - **Remote logging** (**System Logs** tab, off by default): send the System Log to a syslog server over UDP, with server, port (default 514), format, facility, minimum level and rate limit. UDP syslog is not encrypted: anyone on the LAN can read the lines.

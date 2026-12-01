@@ -3211,7 +3211,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } else if (t) {
             text = 'Time: not synced';
             cls = 'warning';
-            title = 'The board has no network time (NTP off, no internet, or still starting). The times in the logs need it. Click to open the Time settings.';
+            title = 'The board has no network time (NTP off, no internet, or still starting). The LED night mode and the times in the logs need it. Click to open the Time settings.';
         }
         lbl.textContent = text;
         ind.className = 'status-indicator ' + cls;
@@ -4406,6 +4406,327 @@ document.addEventListener('DOMContentLoaded', () => {
             });
         });
         if (activeTab && activeTab.getAttribute('data-target') === 'board') loadBoard();
+    }
+
+    // --- LED customization of Board Settings: colours and pattern of each LED state, battery
+    // thresholds, night mode and colour test at start. GET /api/led when the tab opens (only on a
+    // board with a LED), POST /api/led saves everything at once, POST /api/led/preview tries one
+    // state on the LED, or blinks it white to find the board.
+    const ledxSection = document.getElementById('ledx-section');
+    if (ledxSection) {
+        const X = (id) => document.getElementById(id);
+        const LEDX_RESULT_MS = 4000;
+        const LEDX_ERRORS = { 400: 'Invalid request', 500: 'Failed to save settings', 503: 'LED settings not available' };
+        const LEDX_LABELS = {
+            online_full: 'On mains \u00b7 battery full',
+            online_charging: 'On mains \u00b7 charging',
+            on_battery: 'On battery \u00b7 charge good',
+            on_battery_medium: 'On battery \u00b7 charge medium',
+            low_battery: 'On battery \u00b7 charge low',
+            alarm: 'Alarm (overload or replace battery)',
+            data_stale: 'UPS not answering',
+            error: 'UPS not detected',
+            connecting: 'Connecting to the network'
+        };
+        const LEDX_PATTERNS = {
+            solid: 'Solid',
+            blink_slow: 'Blink, slow',
+            blink_fast: 'Blink, fast',
+            pulse_slow: 'Pulse, slow',
+            pulse_fast: 'Pulse, fast',
+            heartbeat: 'Heartbeat',
+            off: 'Off',
+            alternate_slow: 'Two colours, slow',
+            alternate_fast: 'Two colours, fast'
+        };
+        const LEDX_NIGHT_LEVELS = ['LED off', 'Level 1', 'Level 2', 'Level 3', 'Level 4', 'Level 5'];
+        let ledx = null;          // last GET /api/led, null when it could not be loaded
+        let ledxSeq = 0;
+        let ledxBusy = false;
+        let ledxLocating = false;
+        let ledxTimers = [];
+
+        function ledxClearResult() {
+            ledxTimers.forEach(t => clearTimeout(t));
+            ledxTimers = [];
+            X('ledx-result').className = 'cmd-result';
+            X('ledx-result').textContent = '';
+        }
+        function ledxShowResult(text) {
+            ledxClearResult();
+            X('ledx-error').hidden = true;
+            X('ledx-result').className = 'cmd-result success';
+            X('ledx-result').textContent = `\u2713 ${text}`;
+            ledxTimers.push(setTimeout(() => X('ledx-result').classList.add('fade'), LEDX_RESULT_MS));
+            ledxTimers.push(setTimeout(ledxClearResult, LEDX_RESULT_MS + 600));
+        }
+        function ledxShowError(text) {
+            ledxClearResult();
+            X('ledx-error-text').textContent = text;
+            X('ledx-error').hidden = false;
+        }
+
+        async function ledxRequest(url, method, payload) {
+            try {
+                const res = await apiFetch(url, {
+                    method,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                let json = null;
+                try { json = await res.json(); } catch (e) { json = null; }
+                if (res.status === 200 && (!json || json.success !== false)) return { ok: true };
+                const error = json && typeof json.error === 'string' && json.error !== '' ? json.error : null;
+                return { ok: false, message: error || LEDX_ERRORS[res.status] || `Failed (HTTP ${res.status})` };
+            } catch (err) {
+                console.error('LED settings error:', err);
+                return { ok: false, message: 'Network error' };
+            }
+        }
+
+        function ledxFill(select, items, selected) {
+            select.textContent = '';
+            items.forEach(([value, label]) => {
+                const opt = document.createElement('option');
+                opt.value = String(value);
+                opt.textContent = label;
+                select.appendChild(opt);
+            });
+            select.value = String(selected);
+        }
+
+        function ledxSetBusy(busy) {
+            ledxBusy = busy;
+            ledxSection.querySelectorAll('button, input, select').forEach(el => { el.disabled = busy || !ledx; });
+            if (!busy && ledx) ledxUpdateNightRow();
+        }
+
+        function ledxUpdateNightRow() {
+            const on = X('ledx-night-on').checked;
+            X('ledx-night-row').classList.toggle('is-disabled', !on);
+            ['ledx-night-start', 'ledx-night-end', 'ledx-night-level'].forEach(id => { X(id).disabled = !on; });
+            X('ledx-time-note').hidden = !(on && ledx && ledx.time_ok === false);
+        }
+
+        // What the board says about its clock: the time the LED uses, its time zone and whether
+        // night mode is on right now. A time zone left on UTC is the usual reason a window such as
+        // 22:00-06:00 seems to start at the wrong hour, so the page says it
+        function ledxUpdateClock() {
+            const el = X('ledx-clock');
+            if (!ledx) { el.textContent = ''; return; }
+            const zone = typeof ledx.zone === 'string' && ledx.zone !== '' ? ledx.zone : 'UTC';
+            const parts = [];
+            if (ledx.time_ok === true && typeof ledx.clock === 'string') parts.push(`Board time ${ledx.clock} (${zone})`);
+            else parts.push('Board time: not synchronized yet');
+            parts.push(ledx.night_active === true ? 'night mode is active now' : 'night mode is not active now');
+            let text = parts.join(' \u00b7 ');
+            if (ledx.time_ok === true && zone === 'UTC') {
+                text += '. The time zone is UTC: choose yours in the Time settings so the window follows your local time.';
+            }
+            el.textContent = text;
+        }
+
+        function ledxColorInput(value, fallback, label) {
+            const input = document.createElement('input');
+            input.type = 'color';
+            input.className = 'ledx-color';
+            input.value = typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value) ? value.toLowerCase() : fallback;
+            input.setAttribute('aria-label', label);
+            return input;
+        }
+
+        // The rows of the states come from the firmware list (page order); a state without a
+        // label shows its key. The second colour only shows with a two-colour pattern
+        function renderLedx() {
+            const list = X('ledx-list');
+            list.textContent = '';
+            const patterns = Array.isArray(ledx.patterns) ? ledx.patterns : Object.keys(LEDX_PATTERNS);
+            (ledx.states || []).forEach(st => {
+                const row = document.createElement('div');
+                row.className = 'ledx-row';
+                row.dataset.key = st.key;
+
+                const name = document.createElement('span');
+                name.className = 'ledx-row-name';
+                name.textContent = LEDX_LABELS[st.key] || st.key;
+
+                const color = ledxColorInput(st.color, '#ffffff', `${name.textContent} colour`);
+                const color2 = ledxColorInput(st.color2, '#000000', `${name.textContent} second colour`);
+                color2.classList.add('ledx-color2');
+
+                const pattern = document.createElement('select');
+                pattern.className = 'ledx-select';
+                pattern.setAttribute('aria-label', `${name.textContent} pattern`);
+                ledxFill(pattern, patterns.map(k => [k, LEDX_PATTERNS[k] || k]), st.pattern);
+                const syncSecond = () => { color2.hidden = !pattern.value.startsWith('alternate'); };
+                pattern.addEventListener('change', syncSecond);
+                syncSecond();
+
+                const test = document.createElement('button');
+                test.type = 'button';
+                test.className = 'btn btn-outline ledx-test';
+                test.textContent = 'Test';
+                test.addEventListener('click', () => ledxTest(st.key, color.value, color2.value, pattern.value));
+
+                row.append(name, color, color2, pattern, test);
+                list.appendChild(row);
+            });
+            const fixed = document.createElement('div');
+            fixed.className = 'ledx-row ledx-row-fixed';
+            const fixedName = document.createElement('span');
+            fixedName.className = 'ledx-row-name';
+            fixedName.textContent = 'Setup access point: blue and red animation (fixed)';
+            fixed.appendChild(fixedName);
+            list.appendChild(fixed);
+
+            ledxUpdateClock();
+            X('ledx-low').value = String(ledx.low_pct);
+            X('ledx-medium').value = String(ledx.medium_pct);
+            X('ledx-full').value = String(ledx.full_pct);
+            X('ledx-boot-test').checked = ledx.boot_test === true;
+            const night = ledx.night || {};
+            X('ledx-night-on').checked = night.on === true;
+            const hours = Array.from({ length: 24 }, (_, h) => [h, `${String(h).padStart(2, '0')}:00`]);
+            ledxFill(X('ledx-night-start'), hours, Number.isInteger(night.start) ? night.start : 22);
+            ledxFill(X('ledx-night-end'), hours, Number.isInteger(night.end) ? night.end : 6);
+            ledxFill(X('ledx-night-level'), LEDX_NIGHT_LEVELS.map((l, i) => [i, l]), Number.isInteger(night.level) ? night.level : 1);
+            ledxUpdateNightRow();
+        }
+
+        // What the page shows, as the body of POST /api/led; {error} when a number is not valid
+        // (the firmware checks again)
+        function ledxCollect() {
+            const states = {};
+            ledxSection.querySelectorAll('.ledx-row[data-key]').forEach(row => {
+                states[row.dataset.key] = {
+                    color: row.querySelector('.ledx-color').value,
+                    color2: row.querySelector('.ledx-color2').value,
+                    pattern: row.querySelector('.ledx-select').value
+                };
+            });
+            const low = Number(X('ledx-low').value);
+            const medium = Number(X('ledx-medium').value);
+            const full = Number(X('ledx-full').value);
+            if (!Number.isInteger(low) || low < 5 || low > 50) return { error: 'Low battery must be a whole number from 5 to 50' };
+            if (!Number.isInteger(medium) || medium < 20 || medium > 90) return { error: 'Medium battery must be a whole number from 20 to 90' };
+            if (medium <= low) return { error: 'Medium battery must be above the low battery level' };
+            if (!Number.isInteger(full) || full < 80 || full > 100) return { error: 'Battery full must be a whole number from 80 to 100' };
+            return {
+                body: {
+                    states,
+                    low_pct: low,
+                    medium_pct: medium,
+                    full_pct: full,
+                    boot_test: X('ledx-boot-test').checked,
+                    night: {
+                        on: X('ledx-night-on').checked,
+                        start: Number(X('ledx-night-start').value),
+                        end: Number(X('ledx-night-end').value),
+                        level: Number(X('ledx-night-level').value)
+                    }
+                }
+            };
+        }
+
+        async function ledxTest(key, color, color2, pattern) {
+            if (ledxBusy) return;
+            ledxClearResult();
+            X('ledx-error').hidden = true;
+            const r = await ledxRequest('/api/led/preview', 'POST', { state: key, color, color2, pattern });
+            if (r.ok) ledxShowResult('Showing on the LED for 10 seconds');
+            else ledxShowError(r.message);
+        }
+
+        function ledxSetLocating(on) {
+            ledxLocating = on;
+            X('ledx-locate').querySelector('.btn-label').textContent = on ? 'Stop blinking' : 'Blink white';
+        }
+
+        // The section shows whenever the board has a LED. If the settings cannot be loaded it
+        // says why (e.g. HTTP 404: this firmware has no LED settings API) instead of hiding
+        async function loadLedx() {
+            const seq = ++ledxSeq;
+            let board;
+            try {
+                const bres = await apiFetch('/api/board', { cache: 'no-store' });
+                if (!bres.ok) throw new Error(`board ${bres.status}`);
+                board = await bres.json();
+            } catch (err) {
+                console.error('LED customization: board settings not loaded:', err);
+                if (seq === ledxSeq) ledxSection.hidden = true;
+                return;
+            }
+            if (seq !== ledxSeq) return;
+            if (!board.led || board.led.present !== true) { ledxSection.hidden = true; return; }
+
+            ledxSection.hidden = false;
+            ledxSetLocating(false);
+            try {
+                const res = await apiFetch('/api/led', { cache: 'no-store' });
+                if (!res.ok) {
+                    const hint = res.status === 404 ? ' This firmware has no LED settings API: flash the new firmware.' : '';
+                    throw new Error(`The LED settings could not be loaded (HTTP ${res.status}).${hint}`);
+                }
+                const data = await res.json();
+                if (seq !== ledxSeq) return;
+                ledx = data;
+                X('ledx-error').hidden = true;
+                renderLedx();
+                ledxSetBusy(false);
+            } catch (err) {
+                if (seq !== ledxSeq) return;
+                console.error('LED customization load error:', err);
+                ledx = null;
+                X('ledx-list').textContent = '';
+                ledxSetBusy(false);
+                ledxShowError(err && err.message ? err.message : 'The LED settings could not be loaded');
+            }
+        }
+
+        X('ledx-night-on').addEventListener('change', ledxUpdateNightRow);
+
+        X('ledx-save').addEventListener('click', async () => {
+            if (ledxBusy || !ledx) return;
+            const collected = ledxCollect();
+            if (collected.error) { ledxShowError(collected.error); return; }
+            ledxClearResult();
+            X('ledx-error').hidden = true;
+            ledxSetBusy(true);
+            const r = await ledxRequest('/api/led', 'POST', collected.body);
+            if (!r.ok) { ledxSetBusy(false); ledxShowError(r.message); return; }
+            // The loop applies night mode once a second: reload after that to show its state
+            await new Promise(resolve => setTimeout(resolve, 1500));
+            await loadLedx();
+            ledxShowResult('LED settings saved');
+        });
+
+        X('ledx-reset').addEventListener('click', async () => {
+            if (ledxBusy || !ledx) return;
+            if (!window.confirm('Reset the colours, patterns, thresholds and night mode of the LED to the defaults?')) return;
+            ledxClearResult();
+            X('ledx-error').hidden = true;
+            ledxSetBusy(true);
+            const r = await ledxRequest('/api/led', 'POST', { reset: true });
+            if (!r.ok) { ledxSetBusy(false); ledxShowError(r.message); return; }
+            await loadLedx();
+            ledxShowResult('LED settings back to the defaults');
+        });
+
+        X('ledx-locate').addEventListener('click', async () => {
+            if (ledxBusy || !ledx) return;
+            const start = !ledxLocating;
+            const r = await ledxRequest('/api/led/preview', 'POST', { locate: start });
+            if (!r.ok) { ledxShowError(r.message); return; }
+            ledxSetLocating(start);
+            ledxShowResult(start ? 'The LED blinks white for one minute' : 'Back to the normal LED');
+        });
+
+        tabs.forEach(tab => {
+            tab.addEventListener('click', () => {
+                if (tab.getAttribute('data-target') === 'board') loadLedx();
+            });
+        });
+        if (activeTab && activeTab.getAttribute('data-target') === 'board') loadLedx();
     }
 
     // --- Firmware updates section of Board Settings (US-155: "Check for updates when the Web UI
