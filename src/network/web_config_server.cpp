@@ -122,6 +122,7 @@ void WebConfigServer::begin(bool isAPMode) {
     // protected by the login
     server.on("/api/nut/overrides", HTTP_GET, guarded([this]() { handleGetNutOverrides(); }));
     server.on("/api/nut/overrides", HTTP_POST, guarded([this]() { handleSetNutOverrides(); }));
+    server.on("/api/nut/ignorelb", HTTP_POST, guarded([this]() { handleSetIgnoreLb(); })); // US-158
     // Board page (US-094): not public in AuthPolicy, so protected by the login
     server.on("/api/board", HTTP_GET, guarded([this]() { handleGetBoard(); }));
     server.on("/api/board", HTTP_POST, guarded([this]() { handleSetBoard(); }));
@@ -368,9 +369,40 @@ void WebConfigServer::setHostnameStore(HostnameStore* store, const String& saved
     saved_hostname = saved;
 }
 
-void WebConfigServer::setNutOverrides(NvsNutOverrideStore* store, std::vector<NutOverride>* list) {
+void WebConfigServer::setNutOverrides(NvsNutOverrideStore* store, std::vector<NutOverride>* list, bool* ignorelb) {
     nut_override_store = store;
     nut_overrides = list;
+    nut_ignorelb = ignorelb;
+}
+
+void WebConfigServer::applyLowBatteryRule() {
+    if (!usb_ups || !nut_overrides) return;
+    usb_ups->setLowBatteryRule(NutOverrides::lowBatteryRule(*nut_overrides, nut_ignorelb && *nut_ignorelb));
+}
+
+// ignorelb of the NUT Server page (US-158): saved, then applied at once to the USB host
+// (ups.status of every reader) and read by the NUT server at the next reply
+void WebConfigServer::handleSetIgnoreLb() {
+    if (!requireJson()) return;
+    if (!nut_override_store || !nut_overrides || !nut_ignorelb) {
+        server.send(503, "application/json", "{\"error\":\"Not available\"}");
+        return;
+    }
+    bool on = false;
+    String response;
+    if (int status = WebApiJson::checkIgnoreLbBody(server.arg("plain"), on, response)) {
+        server.send(status, "application/json", response);
+        return;
+    }
+    if (!nut_override_store->saveIgnoreLb(on)) {
+        AppLogger::log("ERROR", "[NUT] Cannot save ignorelb to NVS");
+        server.send(500, "application/json", "{\"error\":\"Failed to save\"}");
+        return;
+    }
+    *nut_ignorelb = on;
+    applyLowBatteryRule();
+    AppLogger::log("INFO", "[NUT] ignorelb turned %s by '%s'", on ? "on" : "off", webUiUser().c_str());
+    server.send(200, "application/json", WebApiJson::nutOverridesJson(*nut_overrides, ups_source, on));
 }
 
 void WebConfigServer::setNutServer(NUTServer* server) {
@@ -381,7 +413,8 @@ void WebConfigServer::setNutServer(NUTServer* server) {
 void WebConfigServer::handleGetNutOverrides() {
     static const std::vector<NutOverride> none;
     server.send(200, "application/json",
-                WebApiJson::nutOverridesJson(nut_overrides ? *nut_overrides : none, ups_source));
+                WebApiJson::nutOverridesJson(nut_overrides ? *nut_overrides : none, ups_source,
+                                             nut_ignorelb && *nut_ignorelb));
 }
 
 // Replaces the whole list: saved first, then used by the NUT server at once (same task)
@@ -410,8 +443,10 @@ void WebConfigServer::handleSetNutOverrides() {
         NutOverrides::powerNominals(*nut_overrides, real_w, apparent_va);
         usb_ups->setCustomPowerNominals(real_w, apparent_va);
     }
+    applyLowBatteryRule(); // US-158: a new battery.charge.low applies at once
     AppLogger::log("INFO", "[NUT] Custom variables saved (%u) by '%s'", (unsigned)next.size(), webUiUser().c_str());
-    server.send(200, "application/json", WebApiJson::nutOverridesJson(*nut_overrides, ups_source));
+    server.send(200, "application/json", WebApiJson::nutOverridesJson(*nut_overrides, ups_source,
+                                                                     nut_ignorelb && *nut_ignorelb));
 }
 
 void WebConfigServer::handleSetHostname() {

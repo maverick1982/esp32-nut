@@ -52,7 +52,8 @@ public:
     void setEthSpi(EthSpiStore* store, const EthSpiSettings& settings, NetworkMode mode);
     // Custom variables of the NUT Server page (US-115): the list the NUT server reads,
     // replaced after it is saved, in the same task as the NUT server
-    void setNutOverrides(NvsNutOverrideStore* store, std::vector<NutOverride>* list);
+    // and ignorelb (US-158), the flag the NUT server and the USB host read
+    void setNutOverrides(NvsNutOverrideStore* store, std::vector<NutOverride>* list, bool* ignorelb);
     // NUT server that takes UPS name and credentials at once when they are saved (US-124):
     // same task as the web server, no lock
     void setNutServer(NUTServer* server);
@@ -95,6 +96,7 @@ private:
     void handleSetEthSpi();
     NvsNutOverrideStore* nut_override_store = nullptr;
     std::vector<NutOverride>* nut_overrides = nullptr;
+    bool* nut_ignorelb = nullptr; // US-158
     NUTServer* nut_server = nullptr;
     LogSettingsStore* log_store = nullptr;
     SyslogOutput* syslog_output = nullptr;
@@ -114,6 +116,9 @@ private:
     void handleNutConfig();
     void handleGetNutOverrides();
     void handleSetNutOverrides();
+    void handleSetIgnoreLb();
+    // Hands ignorelb and the custom values it compares to the USB host (US-158)
+    void applyLowBatteryRule();
     void handleGetBoard();
     void handleSetBoard();
     // US-114: UPS connected and offering shutdown.default

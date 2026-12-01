@@ -547,7 +547,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const CV_ICON_PEN = '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/>';
     const CV_KEY_RE = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$/;
     const CV_ASCII_RE = /^[\x20-\x7E]*$/;
-    const cvState = { list: [], max: 16, maxValue: 64, maxDesc: 64, editing: -1, busy: false, highlight: null };
+    const cvState = { list: [], max: 16, maxValue: 64, maxDesc: 64, editing: -1, busy: false, highlight: null,
+        // US-158: ignorelb and the pairs it can compare (method: charge, runtime, charge+runtime, none, unknown)
+        ignorelb: { on: false, method: 'unknown', missing: [] }, lbBusy: false };
 
     function cvProtected(key) {
         const k = key.toLowerCase();
@@ -724,11 +726,83 @@ document.addEventListener('DOMContentLoaded', () => {
                 row.classList.add(entry && entry.ups_value === null ? 'pulse-add' : 'pulse');
             }
         }
+        cvRenderIgnoreLb();
         cvRefreshForm();
+    }
+
+    // US-158: the ignorelb switch and the warning when the UPS LB is kept
+    function cvRenderIgnoreLb() {
+        const box = document.getElementById('cv-ignorelb');
+        if (!box) return;
+        const lb = cvState.ignorelb;
+        box.checked = lb.on;
+        box.disabled = cvState.lbBusy;
+        const state = document.getElementById('cv-ignorelb-state');
+        state.textContent = lb.on ? 'On' : 'Off';
+        state.classList.toggle('on', lb.on);
+        const warn = document.getElementById('cv-ignorelb-warn');
+        let text = '';
+        if (lb.on && lb.method === 'none') {
+            // A threshold helps only where the UPS reports the value it is compared with
+            const has = k => !lb.missing.includes(k);
+            const fixable = (has('battery.charge') && !has('battery.charge.low')) ||
+                            (has('battery.runtime') && !has('battery.runtime.low'));
+            text = `The UPS does not report ${lb.missing.join(', ')}: the UPS low battery is kept.` +
+                (fixable ? ' Add the threshold as a custom variable below.' : '');
+        } else if (lb.on && lb.method === 'unknown') {
+            text = 'Connect the UPS to check which values are available.';
+        }
+        document.getElementById('cv-ignorelb-warn-text').textContent = text;
+        warn.hidden = text === '';
+    }
+
+    function cvApplyIgnoreLb(json) {
+        const lb = json && json.ignorelb;
+        if (!lb || typeof lb !== 'object') return;
+        cvState.ignorelb = {
+            on: lb.on === true,
+            method: typeof lb.method === 'string' ? lb.method : 'unknown',
+            missing: Array.isArray(lb.missing) ? lb.missing.filter(k => typeof k === 'string') : []
+        };
+    }
+
+    async function cvSaveIgnoreLb(on) {
+        const before = cvState.ignorelb.on;
+        cvState.lbBusy = true;
+        cvRenderIgnoreLb();
+        let error = null;
+        try {
+            const res = await apiFetch('/api/nut/ignorelb', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ on })
+            });
+            let json = null;
+            try { json = await res.json(); } catch (e) { json = null; }
+            if (!res.ok) {
+                error = (json && typeof json.error === 'string') ? json.error : 'Failed to save ignorelb';
+            } else if (!cvApply(json)) {
+                error = 'Failed to save ignorelb';
+            }
+        } catch (err) {
+            error = 'Failed to save ignorelb';
+        }
+        cvState.lbBusy = false;
+        if (error) {
+            cvState.ignorelb.on = before;
+            cvRender();
+            cvShowError(error, null);
+            return;
+        }
+        cvHideError();
+        cvRender();
+        cvShowOk(on ? 'ignorelb on: low battery now comes from the thresholds.'
+                    : 'ignorelb off: the UPS low battery is used again.');
     }
 
     function cvApply(json) {
         if (!json || !Array.isArray(json.overrides)) return false;
+        cvApplyIgnoreLb(json);
         if (Number.isFinite(json.max)) cvState.max = json.max;
         if (Number.isFinite(json.max_value_length)) cvState.maxValue = json.max_value_length;
         if (Number.isFinite(json.max_description_length)) cvState.maxDesc = json.max_description_length;
@@ -864,6 +938,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (e.key === 'Escape' && cvState.editing >= 0) cvCancelEdit();
         });
         document.getElementById('cv-cancel').addEventListener('click', cvCancelEdit);
+        // US-158: saved at once, as the switches of Board Settings
+        document.getElementById('cv-ignorelb').addEventListener('change', (e) => cvSaveIgnoreLb(e.target.checked));
         ['cv-key', 'cv-value', 'cv-desc'].forEach(id => document.getElementById(id).addEventListener('input', () => {
             if (!document.getElementById('cv-error').hidden) cvHideError();
             cvRefreshForm();

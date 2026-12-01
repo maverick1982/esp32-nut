@@ -1,0 +1,562 @@
+schema: archetipo/plan/v2
+spec_code: US-158
+body: |-
+  ---
+  type: plan
+  title: "US-158: Opzione ignorelb nella pagina NUT Server: LB dalla carica o dall'autonomia sotto la soglia, al posto di quello dell'UPS (#159) — Piano di implementazione"
+  description: "Piano di implementazione per US-158"
+  tags: [plan, implementation, US-158]
+  ---
+  # US-158: Opzione ignorelb nella pagina NUT Server — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-01
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-003 — Server NUT
+  **Priorità:** MEDIUM | **Punti:** 5
+
+  Vedi la spec US-158. Con `ignorelb` attivo la scheda scarta il LB dell'UPS e lo ricalcola da `battery.charge` < `battery.charge.low` o `battery.runtime` < `battery.runtime.low`, usando anche le variabili personalizzate, come `dstate.c` upstream. Il nuovo LB vale ovunque. Senza nessuna delle due coppie si tiene il LB dell'UPS.
+
+  ---
+
+  ## Soluzione tecnica
+
+  Il LB si calcola dove si calcola oggi `ups.status`: in `UPSData::computeUPSStatusString()` (`lib/USBHostUPS/src/UPSData.h`). È l'unica sorgente dello stato per server NUT (`NUTServer::resolveVar` e `LIST VAR`), dashboard, telemetria e spegnimento automatico (`checkAutoShutdown()` in `src/core/main.cpp`). Così il requisito "vale ovunque" si ottiene senza toccare i consumatori. Lo schema è quello di US-146, `setCustomPowerNominals()`: i valori personalizzati entrano in `UPSData` come campi privati, non come chiavi, e quindi non cambiano ciò che vedono telemetria e client.
+
+  ### Regola in UPSData
+  - Nuova struct `LowBatteryRule` in `UPSData.h`: `bool ignorelb`, più 4 `String` con i valori personalizzati di `battery.charge`, `battery.charge.low`, `battery.runtime` e `battery.runtime.low`. Una stringa vuota vuol dire nessuna variabile personalizzata. `UPSData::setLowBatteryRule(const LowBatteryRule&)` e `lowBatteryRule()`.
+  - Nuovo enum `LowBatteryMethod { NONE, CHARGE, RUNTIME, CHARGE_AND_RUNTIME }`. `static LowBatteryMethod lowBatteryMethod(const UPSData& d, String* missing = nullptr)` dice quali coppie sono complete. Per ogni chiave conta prima il valore personalizzato, poi `find(key)`. In `missing` va l'elenco, separato da virgole, delle chiavi assenti delle due coppie. È il controllo di `main.c:3264` upstream, ma ripetuto a ogni chiamata, perché qui i dati cambiano a caldo.
+  - In `computeUPSStatusString()`, con `ignorelb` attivo e metodo diverso da `NONE`:
+    - il blocco LB di oggi (`battery_low` / `timeLimitExpired` / `shutdownImminent`, riga 174) non aggiunge nulla. Copre anche il bit LB dei Q*, che scrive `ups.status.battery_low` (`QxEngine.cpp:90`). È `status_set_callback()` di `dstate.c`;
+    - dopo tutti gli altri token, e prima del prefisso ALARM, si aggiunge `LB` se `strtol(charge) < strtol(charge.low)`, altrimenti se `strtol(runtime) < strtol(runtime.low)`. È `status_commit()` di `dstate.c`, che fa `snprintfcat(" LB")` in coda: con ignorelb il token LB va in fondo, come upstream (`OB DISCHRG RB LB`). Si confrontano interi in base 10, con la stessa semantica di `strtol` (39.6 → 39), su `c_str()` dei valori scelti.
+  - Con `ignorelb` attivo e metodo `NONE`, il LB dell'UPS resta com'è oggi: è la deviazione da upstream decisa con l'utente, che upstream qui esce con un errore fatale.
+  - Con `ignorelb` spento il codice segue il ramo di oggi, byte per byte, e la regressione si verifica con le suite dei driver che controllano `ups.status`.
+
+  ### Dalle variabili personalizzate alla regola
+  - `NutOverrides::lowBatteryRule(const std::vector<NutOverride>& list, bool ignorelb)` in `lib/NUTServer/src/NutOverrides.h` costruisce la `LowBatteryRule`: cerca le 4 chiavi con `find()`, che ignora le maiuscole, e copia i valori così come sono. È accanto a `powerNominals()`, e `NUTServer` include già `UPSData.h`.
+  - `isProtectedKey()` rifiuta anche `driver.flag.*`, perché `driver.flag.ignorelb` lo costruisce il server.
+  - Il flag si salva nello stesso namespace NVS delle variabili personalizzate (`nutovr`), con la nuova chiave `ignorelb` (u8): `NvsNutOverrideStore::loadIgnoreLb()` e `saveIgnoreLb(bool)`. Sopravvive all'OTA e si salva anche dall'access point, come la lista.
+
+  ### USBHostUPS
+  - `USBHostUPS::setLowBatteryRule(const LowBatteryRule&)`, sotto `_mutex`: salva la copia in `_lb_rule` e la scrive subito in `_ups_data`, così lo stato cambia alla lettura successiva. A differenza di US-146 non serve una generazione, perché non vengono scritte chiavi. `releaseBoundState()` la riapplica dopo `_ups_data = UPSData()`, come fa con le potenze nominali.
+  - Log dei passaggi nel task di poll, dopo `_driver->poll()`, solo con il flag attivo, `_first_data_ready` vero e i dati non stale. Si calcola `lowBatteryMethod()`, e quando cambia rispetto all'ultimo valore scritto nel log:
+    - verso `NONE`: WARN `[USB] ignorelb is on but neither battery.charge + battery.charge.low nor battery.runtime + battery.runtime.low are available (missing: ...): the UPS LB is kept`;
+    - verso un metodo: INFO `[USB] ignorelb: using 'battery.charge' to set battery low state`, e/o la stessa riga per `battery.runtime`, come le due righe di `main.c` upstream.
+  - Lo stato del log si azzera alla disconnessione e quando cambia la regola. Così dopo un salvataggio si rivede subito la riga giusta, e niente si ripete a ogni poll.
+  - `IUpsSource` riceve `virtual LowBatteryMethod lowBatteryMethod(String& missing) const`, con un'implementazione di default che restituisce `NONE` e lascia `missing` vuoto. I mock dei test non vanno toccati. `USBHostUPS` lo implementa sotto `_mutex`.
+  - Export diagnostico: `UsbDiagSnapshot` riceve `bool ignorelb` e `const char* lb_method`, e `UsbDiagJson::write` scrive l'oggetto `"low_battery": {"ignorelb": true, "method": "charge|runtime|charge+runtime|none"}`.
+
+  ### Server NUT
+  - `NUTServer::setIgnoreLb(const bool* flag)`, un puntatore al flag globale come `setOverrides()`. Se il flag è vero, `LIST VAR` scrive `VAR <ups> driver.flag.ignorelb "enabled"` dopo i `driver.parameter.override.*`, e `resolveVar` risponde a `driver.flag.ignorelb` con `enabled`. Se il flag è falso la variabile non c'è (`ERR VAR-NOT-SUPPORTED`). Lo stato arriva già calcolato da `getUPSStatusString()`.
+
+  ### Web API e wiring
+  - `GET /api/nut/overrides`: la risposta di `WebApiJson::nutOverridesJson()` riceve un nuovo parametro `bool ignorelb` e l'oggetto `"ignorelb": {"on": bool, "method": "charge"|"runtime"|"charge+runtime"|"none"|"unknown", "missing": [..]}`. `unknown` vale con UPS scollegato, e allora `missing` è vuoto.
+  - Nuova `POST /api/nut/ignorelb` con body `{"on": bool}`, validato da `WebApiJson::checkIgnoreLbBody` (400 "Invalid request" se non è un bool). L'handler:
+    1. salva in NVS (500 se non riesce);
+    2. aggiorna il flag globale;
+    3. chiama `usb_ups->setLowBatteryRule(NutOverrides::lowBatteryRule(...))`;
+    4. scrive nel log `[NUT] ignorelb turned on|off by '<utente>'`;
+    5. risponde con lo stesso JSON di GET.
+    La route è protetta come le altre (`guarded`).
+  - Anche `handleSetNutOverrides()` richiama `setLowBatteryRule`, perché una nuova `battery.charge.low` vale subito.
+  - `main.cpp`: `static bool nut_ignorelb` caricato con `loadIgnoreLb()` all'avvio, poi `usb_ups.setLowBatteryRule(...)` accanto a `setCustomPowerNominals` e prima di `begin()`. Il puntatore va a `NUTServer::setIgnoreLb` e a `WebConfigServer::setNutOverrides`, che riceve un terzo parametro `bool* ignorelb`.
+
+  ### Pagina NUT Server
+  - Nel pannello "Custom variables", sopra la lista, una riga con la casella `ignorelb` ("Ignore the UPS low battery (ignorelb)") e un testo: LB scatta quando `battery.charge` scende sotto `battery.charge.low` o `battery.runtime` sotto `battery.runtime.low`, impostabili qui sotto; vale per i client NUT, la dashboard e lo spegnimento automatico.
+  - Il cambio della casella fa subito il POST, senza un pulsante Salva separato, e mostra l'esito con l'alert esistente del pannello.
+  - Con `on` vero e `method` `none` compare un avviso ambra con le variabili di `missing` e il testo "the UPS low battery is kept". Con `unknown`: "Connect the UPS to check which values are available".
+  - Il testo introduttivo del pannello cita la terza eccezione alla regola dei valori reali, accanto alle potenze nominali.
+  - Niente mockup: è una casella con avviso dentro un pannello che esiste già, non un componente nuovo con un suo layout.
+
+  ### Fuori ambito
+  - MQTT non c'è ancora nel firmware, e il syslog inoltra le righe del System Log, che già contengono lo stato. Il criterio è soddisfatto dall'unica sorgente dello stato.
+  - `override.battery.voltage.low/high`, `runtimecal`.
+
+  ---
+
+  ## Strategia di test
+
+  Il cuore è puro (`UPSData`, `NutOverrides`, `WebApiJson`, `NUTServer`) e si prova nei test nativi. Il collegamento con il task di poll si prova sulla scheda.
+
+  - `test/test_ignorelb` (nuovo) su `computeUPSStatusString` e `lowBatteryMethod`, con UPSData costruiti a mano:
+    - flag spento, con e senza `battery.charge.low` personalizzata: stato identico a oggi;
+    - LB dell'UPS scartato con la carica sopra la soglia, per tutte e tre le origini;
+    - LB dalla carica, con soglia personalizzata e con soglia dell'UPS;
+    - LB dall'autonomia quando la coppia della carica manca o non scatta;
+    - confronto intero: 39.6 contro 40 dà LB, 40.9 contro 40 no;
+    - valore personalizzato di `battery.charge` che vince su quello dell'UPS;
+    - LB in coda ai token e ALARM in testa;
+    - coppia mancante (caso Mustek #159: carica stimata, niente `battery.charge.low` né `battery.runtime`, `battery_low` a 1), dove il LB dell'UPS resta e `missing` elenca le chiavi;
+    - stato vuoto con il solo LB calcolato, che dà `LB`.
+  - `test_nut_overrides`: `lowBatteryRule()` (maiuscole, chiavi assenti) e rifiuto di `driver.flag.*`.
+  - `test_nut_server`: `driver.flag.ignorelb` in `LIST VAR` e `GET VAR` con il flag acceso, assente con il flag spento.
+  - `test_web_api`: JSON di GET con i quattro metodi e `unknown`, e `checkIgnoreLbBody` con valori validi e non validi.
+  - `test_auto_shutdown`: lo stato `OB DISCHRG LB` prodotto da `computeUPSStatusString` con ignorelb e carica sotto soglia fa partire lo spegnimento, mentre `OL LB` no.
+  - Le suite dei driver (eaton, apc, generic, powercom, belkin, liebert, legrand, ecoflow, openups, qx) passano senza modifiche: è la regressione del flag spento.
+  - Prova sulla scheda (Eaton 3S, con il sì dell'utente): la dimostrazione della spec, con `battery.charge.low = 101` → `OL LB` e `driver.flag.ignorelb`, poi tolta la variabile e spento il flag, più la riga WARN togliendo `battery.charge.low` dove l'UPS non la riporta (se l'Eaton la riporta, va bene il test nativo).
+
+  ### Test E2E — simulazione utente
+
+  **Framework:** Playwright (`e2e/`, `npm run e2e`, `serveIndex` di `e2e/support/webui.ts` con le API simulate)
+  **Video demo:** non previsto: lo stato LB si vede con `upsc` e sulla dashboard collegata a un UPS reale, non nel mock della pagina (lo decide `archetipo-review`).
+
+  | Scenario | Flusso utente |
+  |---|---|
+  | Attivare ignorelb | L'utente apre la scheda NUT Server con il flag spento, spunta la casella, la pagina invia `POST /api/nut/ignorelb {on:true}`, mostra l'esito e la casella resta spuntata dopo aver riaperto la scheda |
+  | Coppia mancante | Il GET risponde `on:true, method:none, missing:[battery.charge.low, battery.runtime, battery.runtime.low]`: compare l'avviso con le tre chiavi. L'utente aggiunge `battery.charge.low = 40`, il mock risponde `method:charge` e l'avviso sparisce |
+  | UPS scollegato | `method:unknown`: compare il testo "Connect the UPS..." e nessun elenco |
+  | Errore di salvataggio | Il POST risponde 500: compare il messaggio di errore e la casella torna allo stato precedente |
+
+  ---
+
+  _Piano generato via ARchetipo Planning — 2026-12-01_
+tasks:
+  - id: TASK-01
+    title: 'UPSData: LowBatteryRule, lowBatteryMethod e LB di ignorelb in computeUPSStatusString'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** portare in `UPSData` la regola di `status_set_callback()` e `status_commit()` di `nut_repo/drivers/dstate.c`, con i valori personalizzati come campi privati.
+
+      **Leggere:**
+      - `lib/USBHostUPS/src/UPSData.h`: tutto, in particolare `computeUPSStatusString` alle righe 117-205 e `setCustomPowerNominals`;
+      - `nut_repo/drivers/dstate.c`, righe 2120-2200;
+      - `nut_repo/drivers/main.c`, righe 3264-3285.
+
+      **Passi:**
+      1. Prima di `struct UPSData`, definire `struct LowBatteryRule { bool ignorelb = false; String charge, charge_low, runtime, runtime_low; }` (stringa vuota = nessuna variabile personalizzata) e `enum class LowBatteryMethod : uint8_t { NONE, CHARGE, RUNTIME, CHARGE_AND_RUNTIME }`, più `inline const char* lowBatteryMethodName(LowBatteryMethod)`, che restituisce "none", "charge", "runtime" o "charge+runtime".
+      2. In `UPSData`:
+         - campo privato `LowBatteryRule _lbRule`, con `void setLowBatteryRule(const LowBatteryRule& r)` e `const LowBatteryRule& lowBatteryRule() const`;
+         - helper privato statico `const String* lbValue(const UPSData& d, const char* key, const String& custom)`, che restituisce `&custom` se non è vuoto, altrimenti `d.find(key)`.
+      3. `static LowBatteryMethod lowBatteryMethod(const UPSData& d, String* missing = nullptr)`: le coppie (charge, charge.low) e (runtime, runtime.low) sono complete quando entrambi i valori esistono. `missing` riceve le chiavi assenti delle due coppie, separate da ", ", nell'ordine `battery.charge`, `battery.charge.low`, `battery.runtime`, `battery.runtime.low`.
+      4. In `computeUPSStatusString`, calcolare all'inizio `bool lbRule = d._lbRule.ignorelb && lowBatteryMethod(d) != LowBatteryMethod::NONE`.
+         - Alla riga 174 il LB dell'UPS si aggiunge solo con `!lbRule`.
+         - Dopo il token FSD e prima di `status.trim()`, se `lbRule`: si aggiunge `"LB "` se `strtol(charge->c_str(), nullptr, 10) < strtol(charge_low->c_str(), nullptr, 10)` con la coppia della carica completa, altrimenti si fa lo stesso controllo con la coppia dell'autonomia completa.
+         - Commento con le righe di `dstate.c` e la deviazione: senza coppia si tiene il LB dell'UPS, mentre upstream va in fatal a `main.c:3264`.
+      5. Includere `<stdlib.h>` se `strtol` non è già disponibile.
+
+      **Non modificare:** il ramo con il flag spento (nessun cambio di token né di ordine) e `updateRealPower`.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/UPSData.h — LowBatteryRule, LowBatteryMethod, lowBatteryMethod, LB di ignorelb
+
+      ## Verifica
+      Compila con TASK-02: `pio test -e native -f test_ignorelb` (PATH con toolchain-gccmingw32, vedi le note di progetto).
+
+      ## Criteri di Completamento
+      - [ ] Con `_lbRule.ignorelb` falso il codice di computeUPSStatusString segue il percorso di oggi
+      - [ ] Con il flag acceso e una coppia completa il LB dell'UPS (tutte e tre le origini) non compare e il LB calcolato va in coda ai token
+      - [ ] Con il flag acceso e nessuna coppia il LB dell'UPS resta
+      - [ ] lowBatteryMethod riporta le chiavi mancanti nell'ordine fissato
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-01
+  - id: TASK-02
+    title: Test nativi test_ignorelb su stato e metodo
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare il comportamento di TASK-01 con casi piccoli e leggibili.
+
+      **Leggere:**
+      - una suite che usa `UPSData` direttamente (`test/test_generic_driver/test_main.cpp`, intorno a `computeUPSStatusString`);
+      - la sezione `[env:native]` di `platformio.ini`.
+
+      **Passi:**
+      1. Creare `test/test_ignorelb/test_main.cpp` (Unity, sullo schema delle altre suite) con un helper che costruisce un `UPSData` con `ups.status.online`/`ac_present` o `discharging` e le chiavi della batteria.
+      2. Casi:
+         - flag spento, con `battery.charge.low` personalizzata a 101: stato invariato;
+         - flag acceso, carica 80 e soglia 40, con `battery_low` a 1: niente LB, e lo stesso con `remaining_time_limit_expired` e con `shutdown_imminent`;
+         - carica 35 e soglia personalizzata 40: `OB DISCHRG LB`;
+         - soglia dell'UPS (chiave `battery.charge.low` dei dati) e niente variabile personalizzata;
+         - autonomia 100 contro soglia 120, senza `battery.charge`: LB;
+         - coppia della carica completa ma non scattata e autonomia sotto la soglia: LB, come la seconda verifica di `dstate.c`;
+         - 39.6 contro 40: LB; 40.9 contro 40: niente LB;
+         - `battery.charge` personalizzata a 10 con il valore dell'UPS a 90: LB;
+         - token in coda: con `replace_battery` lo stato è `OB DISCHRG RB LB`; con `ups.alarm` comincia per `ALARM `;
+         - caso Mustek #159: chiavi `battery.charge` stimata, `battery.voltage`, `ups.status.battery_low=1` e niente `charge.low` né `runtime`. Con il flag acceso LB resta, `lowBatteryMethod` dà `NONE` e `missing` è `battery.charge.low, battery.runtime, battery.runtime.low`;
+         - `lowBatteryMethod` con entrambe le coppie complete: `CHARGE_AND_RUNTIME`.
+
+      ## File Coinvolti
+      - test/test_ignorelb/test_main.cpp — nuovo
+
+      ## Verifica
+      `pio test -e native -f test_ignorelb` verde; `pio test -e native -f test_generic_driver -f test_eaton_driver -f test_apc_driver -f test_powercom_driver -f test_qx_driver` verdi senza modifiche.
+
+      ## Criteri di Completamento
+      - [ ] Tutti i casi elencati presenti e verdi
+      - [ ] Suite dei driver verdi senza modifiche
+
+      ## Blocchi
+      TASK-01.
+    ref: TASK-02
+  - id: TASK-03
+    title: NutOverrides::lowBatteryRule, driver.flag.* protetto e flag ignorelb in NVS
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** dalle variabili personalizzate alla `LowBatteryRule`, e il flag salvato accanto alla lista.
+
+      **Leggere:**
+      - `lib/NUTServer/src/NutOverrides.h` (`isProtectedKey`, `find`, `powerNominals`);
+      - `src/core/nut_override_store.h` e `src/core/nut_override_store.cpp`;
+      - `test/test_nut_overrides/test_main.cpp`.
+
+      **Passi:**
+      1. `NutOverrides.h`: includere `UPSData.h`, se non arriva già da `NUTServer.h`, e aggiungere `inline LowBatteryRule lowBatteryRule(const std::vector<NutOverride>& list, bool ignorelb)`, che copia `value` delle chiavi `battery.charge`, `battery.charge.low`, `battery.runtime` e `battery.runtime.low` trovate con `find()`.
+      2. `isProtectedKey`: aggiungere `startsWithIgnoreCase(key, "driver.flag.")`, con un commento che dice che `driver.flag.ignorelb` lo costruisce il server (US-158). Aggiornare il commento in testa al file e quello di `errorMessage`, se elenca le chiavi protette.
+      3. `NvsNutOverrideStore`:
+         - `bool loadIgnoreLb()` legge la chiave `ignorelb` (u8) nel namespace `nutovr` e dà default `false`;
+         - `bool saveIgnoreLb(bool on)` restituisce false se la scrittura non riesce.
+         - Aggiornare il commento della classe.
+      4. In `test_nut_overrides` aggiungere i casi: `lowBatteryRule` con chiavi in maiuscolo (`Battery.Charge.Low`), con chiavi assenti (stringhe vuote) e con altre variabili ignorate. `driver.flag.ignorelb` e `DRIVER.FLAG.x` vanno rifiutate con `PROTECTED_KEY`.
+
+      ## File Coinvolti
+      - lib/NUTServer/src/NutOverrides.h — lowBatteryRule, driver.flag.* protetto
+      - src/core/nut_override_store.h, src/core/nut_override_store.cpp — loadIgnoreLb/saveIgnoreLb
+      - test/test_nut_overrides/test_main.cpp — nuovi casi
+
+      ## Verifica
+      `pio test -e native -f test_nut_overrides` verde.
+
+      ## Criteri di Completamento
+      - [ ] lowBatteryRule restituisce i 4 valori ignorando le maiuscole
+      - [ ] driver.flag.* rifiutato come chiave protetta
+      - [ ] loadIgnoreLb/saveIgnoreLb presenti nel namespace nutovr
+      - [ ] test_nut_overrides verde
+
+      ## Blocchi
+      TASK-01.
+    ref: TASK-03
+  - id: TASK-04
+    title: 'USBHostUPS: setLowBatteryRule, righe di log dei passaggi, IUpsSource e export diagnostico'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** applicare la regola ai dati vivi, scrivere nel System Log i cambi di metodo e riportare tutto nell'export.
+
+      **Leggere:**
+      - `lib/USBHostUPS/src/USBHostUPS.h` (campi di US-146, righe 390-405) e `lib/USBHostUPS/src/USBHostUPS.cpp`:
+        - `setCustomPowerNominals`, righe 992-1015;
+        - `releaseBoundState`, righe 790-800;
+        - il punto dopo `_driver->poll`, righe 455-480;
+        - `snapshotUSBDiagnostics`;
+      - `lib/USBHostUPS/src/IUpsSource.h`, `lib/USBHostUPS/src/UsbDiagSnapshot.h` e `lib/WebApi/src/UsbDiagJson.h` con il suo `.cpp`.
+
+      **Passi:**
+      1. In `USBHostUPS.h` aggiungere:
+         - `LowBatteryRule _lb_rule` e `int8_t _lb_logged = -1`, dove -1 vuol dire nessuna riga scritta e gli altri valori sono il metodo;
+         - `void setLowBatteryRule(const LowBatteryRule&)`;
+         - l'override di `lowBatteryMethod(String& missing) const`.
+      2. `setLowBatteryRule`: sotto `_mutex`, `_lb_rule = r; _ups_data.setLowBatteryRule(r); _lb_logged = -1;`.
+      3. `releaseBoundState`: dopo `_ups_data = UPSData()`, `_ups_data.setLowBatteryRule(_lb_rule); _lb_logged = -1;`.
+      4. Nuovo metodo privato `logLowBatteryMethod()`, chiamato subito dopo `logOnlineDischarge(now)`.
+         - Esce subito se il flag è spento, se `!_first_data_ready` o se `isDataStale()`.
+         - Sotto `_mutex` calcola il metodo e `missing`. Se il metodo è uguale a `_lb_logged` esce.
+         - Altrimenti aggiorna `_lb_logged` e, fuori dal lock, scrive:
+           - per `NONE`: `log("WARN", "[USB] ignorelb is on but neither battery.charge + battery.charge.low nor battery.runtime + battery.runtime.low are available (missing: %s): the UPS LB is kept", ...)`;
+           - altrimenti: una riga INFO `[USB] ignorelb: using 'battery.charge' to set battery low state` e/o la stessa riga con `battery.runtime`.
+      5. `IUpsSource.h`: `virtual LowBatteryMethod lowBatteryMethod(String& missing) const { missing = String(); return LowBatteryMethod::NONE; }`, con l'include di `UPSData.h` se manca. `USBHostUPS` lo implementa sotto `_mutex`.
+      6. Export:
+         - in `UsbDiagSnapshot` aggiungere `bool ignorelb = false; const char* lb_method = "none";`;
+         - `snapshotUSBDiagnostics` li riempie con `lowBatteryMethodName`;
+         - `UsbDiagJson::write` scrive `"low_battery":{"ignorelb":..,"method":".."}` accanto agli altri oggetti di stato. Seguire lo stile `ChunkWriter`, senza JsonDocument.
+
+      **Non modificare:** `getUPSStatusString`, che resta un semplice inoltro a `computeUPSStatusString`.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/USBHostUPS.h, lib/USBHostUPS/src/USBHostUPS.cpp — regola, log, snapshot
+      - lib/USBHostUPS/src/IUpsSource.h — lowBatteryMethod con default
+      - lib/USBHostUPS/src/UsbDiagSnapshot.h — campi low_battery
+      - lib/WebApi/src/UsbDiagJson.cpp (e .h se serve) — oggetto low_battery
+
+      ## Verifica
+      Build `esp32-s3-standard` ok (da PowerShell: `~/.platformio/penv/Scripts/pio.exe run -e esp32-s3-standard`); `pio test -e native -f test_usb_diag_json`, o la suite che copre UsbDiagJson, verde, con un caso per `low_battery`.
+
+      ## Criteri di Completamento
+      - [ ] La regola sopravvive alla disconnessione (riapplicata in releaseBoundState)
+      - [ ] WARN/INFO solo al cambio di metodo, mai a ogni poll, e mai con il flag spento
+      - [ ] IUpsSource ha un default e nessun mock dei test va modificato
+      - [ ] L'export contiene low_battery.ignorelb e low_battery.method, con un test della suite UsbDiagJson
+
+      ## Blocchi
+      TASK-01.
+    ref: TASK-04
+  - id: TASK-05
+    title: 'NUTServer: driver.flag.ignorelb in LIST VAR e GET VAR, con test'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** pubblicare il flag come `main.c` upstream (`dstate_setinfo("driver.flag.ignorelb", "enabled")`).
+
+      **Leggere:**
+      - `lib/NUTServer/src/NUTServer.h` (`setOverrides`, `_overrides`);
+      - `lib/NUTServer/src/NUTServer.cpp`: `resolveVar`, righe 190-235, e il blocco LIST VAR, righe 660-697;
+      - `test/test_nut_server/test_main.cpp`, con `MockUSBHost` e i test degli override di US-115.
+
+      **Passi:**
+      1. `NUTServer.h`: `void setIgnoreLb(const bool* flag) { _ignorelb = flag; }`, il campo `const bool* _ignorelb` inizializzato a `nullptr` nel costruttore e l'helper `bool ignoreLbOn() const { return _ignorelb && *_ignorelb; }`.
+      2. `resolveVar`: dopo `device.type`, se `varNameLower == "driver.flag.ignorelb"`, restituire false con il flag spento, altrimenti `out = "enabled"` e true.
+      3. LIST VAR: dopo il ciclo dei `driver.parameter.override.*`, fuori da `if (_overrides)`, se `ignoreLbOn()` scrivere `VAR <ups> driver.flag.ignorelb "enabled"`.
+      4. Test in `test_nut_server`:
+         - flag acceso: `GET VAR ups driver.flag.ignorelb` dà `VAR ups driver.flag.ignorelb "enabled"`, e LIST VAR contiene la riga;
+         - flag spento: GET VAR dà `ERR VAR-NOT-SUPPORTED` e LIST VAR non ha la riga;
+         - flag acceso senza override: la riga c'è lo stesso.
+
+      ## File Coinvolti
+      - lib/NUTServer/src/NUTServer.h, lib/NUTServer/src/NUTServer.cpp — setIgnoreLb, driver.flag.ignorelb
+      - test/test_nut_server/test_main.cpp — tre casi
+
+      ## Verifica
+      `pio test -e native -f test_nut_server` verde.
+
+      ## Criteri di Completamento
+      - [ ] driver.flag.ignorelb presente solo con il flag acceso, in GET VAR e LIST VAR
+      - [ ] test_nut_server verde
+
+      ## Blocchi
+      TASK-03.
+    ref: TASK-05
+  - id: TASK-06
+    title: 'Web API e wiring: JSON di ignorelb, POST /api/nut/ignorelb, regola applicata all''avvio e a ogni salvataggio'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+      - TASK-04
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** collegare flag, variabili personalizzate e regola nel firmware, ed esporli alla pagina.
+
+      **Leggere:**
+      - `lib/WebApi/src/WebApiJson.h` e il `.cpp` (`nutOverridesJson`, `checkNutOverridesBody`, `sendError`);
+      - `src/network/web_config_server.cpp` (route alle righe 123-124, `setNutOverrides`, `handleGetNutOverrides` e `handleSetNutOverrides`, righe 371-415) e `include/network/web_config_server.h`;
+      - `src/core/main.cpp`: creazione di `nut_overrides`, righe 300-325, e collegamento di NUTServer e WebConfigServer;
+      - `test/test_web_api/test_main.cpp`, con `APIMockUSBHost`.
+
+      **Passi:**
+      1. `WebApiJson::nutOverridesJson(list, usb_ups, bool ignorelb)` aggiunge l'oggetto `ignorelb`:
+         - `on`;
+         - `method`: `unknown` se `!usb_ups || !usb_ups->isConnected()`, altrimenti `lowBatteryMethodName(usb_ups->lowBatteryMethod(missing))`;
+         - `missing`: un array ricavato dalla stringa separata da ", ".
+         Aggiornare tutte le chiamate.
+      2. `static int WebApiJson::checkIgnoreLbBody(const String& body, bool& on, String& response)`: JSON con `on` bool, altrimenti `sendError(response, 400, "Invalid request")`.
+      3. `WebConfigServer`:
+         - `setNutOverrides(store, list, bool* ignorelb)` e campo `bool* nut_ignorelb`;
+         - route `server.on("/api/nut/ignorelb", HTTP_POST, guarded(...))`;
+         - `handleSetIgnoreLb()`: `requireJson` come gli altri POST, poi `checkIgnoreLbBody`, `nut_override_store->saveIgnoreLb(on)` (500 `{"error":"Failed to save"}` se fallisce), `*nut_ignorelb = on`, `usb_ups->setLowBatteryRule(NutOverrides::lowBatteryRule(*nut_overrides, on))`, il log `AppLogger::log("INFO", "[NUT] ignorelb turned %s by '%s'", on ? "on" : "off", webUiUser().c_str())` e la risposta `nutOverridesJson(...)`;
+         - `handleSetNutOverrides`: dopo `setCustomPowerNominals`, chiamare anche `usb_ups->setLowBatteryRule(NutOverrides::lowBatteryRule(*nut_overrides, *nut_ignorelb))`.
+      4. `main.cpp`:
+         - `static bool nut_ignorelb = false;` caricato con `nut_override_store.loadIgnoreLb()` subito dopo il caricamento della lista;
+         - `usb_ups.setLowBatteryRule(NutOverrides::lowBatteryRule(nut_overrides, nut_ignorelb))` accanto a `setCustomPowerNominals`, prima di `begin()`;
+         - `nut_server.setIgnoreLb(&nut_ignorelb)` accanto a `setOverrides`;
+         - `web_server.setNutOverrides(&store, &nut_overrides, &nut_ignorelb)`.
+      5. `test_web_api`, con `APIMockUSBHost` che riceve un override di `lowBatteryMethod` impostabile dal test:
+         - JSON con `on` falso o vero;
+         - `method` uguale a `charge`, `runtime`, `charge+runtime`, `none` con `missing` a tre elementi, e `unknown` con il mock scollegato;
+         - `checkIgnoreLbBody` con `{"on":true}`, `{"on":"yes"}`, `{}` e un body non JSON.
+
+      ## File Coinvolti
+      - lib/WebApi/src/WebApiJson.h, lib/WebApi/src/WebApiJson.cpp — oggetto ignorelb, checkIgnoreLbBody
+      - src/network/web_config_server.cpp, include/network/web_config_server.h — route e handler
+      - src/core/main.cpp — flag caricato e collegato
+      - test/test_web_api/test_main.cpp — nuovi casi
+
+      ## Verifica
+      `pio test -e native -f test_web_api -f test_nut_overrides -f test_nut_server` verdi; build `esp32-s3-standard` ok.
+
+      ## Criteri di Completamento
+      - [ ] GET /api/nut/overrides contiene ignorelb {on, method, missing}
+      - [ ] POST /api/nut/ignorelb salva in NVS, applica subito la regola e scrive chi l'ha cambiata nel System Log
+      - [ ] Salvare le variabili personalizzate riapplica la regola
+      - [ ] All'avvio la regola è applicata prima di usb_ups.begin()
+      - [ ] test_web_api verde
+
+      ## Blocchi
+      TASK-03, TASK-04, TASK-05.
+    ref: TASK-06
+  - id: TASK-07
+    title: 'Pagina NUT Server: casella ignorelb, avviso coppia mancante, testo del pannello'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-06
+    body: |-
+      ## Descrizione
+      **Obiettivo:** la casella nella pagina, con l'avviso, nello stile del pannello "Custom variables".
+
+      **Leggere:**
+      - `data/www/index.html`, righe 588-640 (pannello `#nut-overrides`);
+      - `data/www/bundle.js`, righe 720-800 (`cvApply`, `loadOverrides`, `cvSave`, `cvShowOk`, `cvShowError`);
+      - `data/www/bundle.css`, per le classi `cv-*`, `auth-alert` e le caselle già usate in Board Settings (`#auto-shutdown`), da riusare.
+
+      **Passi:**
+      1. `index.html`, nel pannello `#nut-overrides` dopo il paragrafo `cv-lead`:
+         - un blocco `cv-ignorelb` con la casella `#cv-ignorelb` e l'etichetta "Ignore the UPS low battery (ignorelb)";
+         - un testo breve: "LB is set when battery.charge falls below battery.charge.low, or battery.runtime below battery.runtime.low, as with ignorelb in ups.conf. Set the thresholds as custom variables below. It applies to NUT clients, the dashboard and the automatic shutdown.";
+         - l'alert ambra `#cv-ignorelb-warn`, nascosto di default, con `<span id="cv-ignorelb-warn-text">`.
+      2. Aggiornare `cv-lead` con la terza eccezione: "With ignorelb on, battery.charge.low and battery.runtime.low also set the low battery of the board".
+      3. `bundle.js`:
+         - `cvApply` legge `json.ignorelb` (`on`, `method` e `missing`, con controlli di tipo come per gli altri campi) e lo mette in `cvState.ignorelb`;
+         - il render aggiorna la casella e l'avviso:
+           - con `on` e `method === 'none'`: "The UPS does not report <missing>: the UPS low battery is kept.";
+           - con `on` e `unknown`: "Connect the UPS to check which values are available.";
+           - altrimenti l'avviso è nascosto;
+         - al `change` della casella si chiama `cvSaveIgnoreLb(checked)`, che fa `POST /api/nut/ignorelb` con `{on}`, disabilita la casella durante la richiesta e poi chiama `cvApply` sulla risposta e `cvShowOk('Low battery from the UPS ignored'|'Low battery from the UPS restored')`. In caso di errore chiama `cvShowError` e riporta la casella allo stato precedente.
+      4. Eseguire `python scripts/embed_web.py`, perché il pre-script non rigenera nulla, e controllare che `index_inlined.html` e `web_assets.h` cambino.
+
+      ## File Coinvolti
+      - data/www/index.html — casella, testo, avviso
+      - data/www/bundle.js — stato, render, POST
+      - data/www/bundle.css — solo se le classi esistenti non bastano
+      - data/www/index_inlined.html, header generato da scripts/embed_web.py — rigenerati
+
+      ## Verifica
+      E2E di TASK-08; controllo visivo con `npm run e2e:screenshots`, se la suite ha già uno screenshot della scheda NUT Server.
+
+      ## Criteri di Completamento
+      - [ ] La casella riflette `ignorelb.on` del GET e salva al cambio
+      - [ ] L'avviso compare per none (con le chiavi mancanti) e per unknown, ed è nascosto negli altri casi
+      - [ ] Errore di salvataggio: messaggio e casella riportata allo stato precedente
+      - [ ] Asset rigenerati con embed_web.py
+
+      ## Blocchi
+      TASK-06.
+    ref: TASK-07
+  - id: TASK-08
+    title: 'E2E Playwright: casella ignorelb e avvisi nella scheda NUT Server'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire i flussi utente della casella con le API simulate.
+
+      **Leggere:**
+      - `e2e/nut-overrides.spec.ts`, per mock, `answer()` e `serveIndex`;
+      - `e2e/support/webui.ts`.
+
+      **Passi:**
+      1. In `nut-overrides.spec.ts`:
+         - estendere `Mock` con `ignorelb: { on, method, missing }` e `ignorelbPosts: boolean[]`, e `answer()` con l'oggetto `ignorelb`;
+         - aggiungere la route `**/api/nut/ignorelb`.
+      2. Scenari:
+         - **Attivare ignorelb**: la casella parte spenta, si spunta, il POST riceve `{on:true}`, compare il messaggio di esito, e riaprendo la scheda la casella è spuntata;
+         - **Coppia mancante**: con `on:true`, `method:'none'` e `missing` uguale alle tre chiavi, l'avviso le elenca. Si aggiunge `battery.charge.low = 40` dal form, il mock risponde `method:'charge'` e l'avviso sparisce;
+         - **UPS scollegato**: con `method:'unknown'` compare il testo "Connect the UPS";
+         - **Errore**: il POST risponde 500 con `{error:'Failed to save'}`, compare l'errore e la casella torna spenta.
+      3. I test già presenti nel file restano verdi: il mock di default ha `ignorelb: {on:false, method:'unknown', missing:[]}`.
+
+      ## File Coinvolti
+      - e2e/nut-overrides.spec.ts — mock esteso e 4 scenari
+
+      ## Verifica
+      `npx playwright test e2e/nut-overrides.spec.ts e2e/telemetry-overrides.spec.ts` verde.
+
+      ## Criteri di Completamento
+      - [ ] Quattro scenari presenti e verdi
+      - [ ] I test di US-115 e US-144 restano verdi
+
+      ## Blocchi
+      TASK-07.
+    ref: TASK-08
+  - id: TASK-09
+    title: test_auto_shutdown con LB calcolato, suite complete e quattro build
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-06
+      - TASK-08
+    body: |-
+      ## Descrizione
+      **Obiettivo:** provare che il LB calcolato fa partire lo spegnimento automatico e che il resto non è cambiato.
+
+      **Leggere:**
+      - `test/test_auto_shutdown/test_main.cpp`;
+      - `include/core/auto_shutdown.h` (`update`, `onBatteryLow`, `hasToken`).
+
+      **Passi:**
+      1. In `test_auto_shutdown` aggiungere due casi:
+         - un `UPSData` OB, con carica 30, `battery.charge.low` personalizzata a 40, ignorelb acceso e `battery_low` a 0: lo stato di `computeUPSStatusString` contiene LB e `AutoShutdown::update`, armato prima con OL, restituisce true;
+         - lo stesso con OL e carica 30: `OL LB`, niente spegnimento.
+         Se la suite non include `UPSData.h`, aggiungere l'include, che è header-only.
+      2. Lanciare tutta la suite nativa, in parallelo a 4 gruppi come nelle note di progetto, più `native-arduino-nano-esp32`.
+      3. Build da PowerShell: `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`.
+      4. Lanciare tutta la suite e2e (`npm run e2e`).
+
+      ## File Coinvolti
+      - test/test_auto_shutdown/test_main.cpp — due casi
+
+      ## Verifica
+      Tutte le suite native e2e verdi e le quattro build ok. Numero di test riportato nel riepilogo.
+
+      ## Criteri di Completamento
+      - [ ] Casi OB LB e OL LB in test_auto_shutdown verdi
+      - [ ] Suite nativa completa verde (native e native-arduino-nano-esp32)
+      - [ ] Suite e2e completa verde
+      - [ ] Quattro build ok
+
+      ## Blocchi
+      TASK-02, TASK-06, TASK-08.
+    ref: TASK-09
+  - id: TASK-10
+    title: 'Prova sull''Eaton e build di test per #159'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-09
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fare sulla scheda reale la dimostrazione della spec e preparare lo zip per Peppercorn27.
+
+      **Prima di iniziare:** serve il sì esplicito dell'utente per installare la build sulla scheda di test (S3 + Eaton 3S) e, separatamente, per pubblicare il commento su #159. Senza sì il task resta TODO.
+
+      **Passi:**
+      1. OTA della build S3 di TASK-09 sulla scheda di test. Le credenziali sono nel file delle note di progetto: non stamparle mai.
+      2. Con l'UPS in rete e carico al 100%:
+         - attivare ignorelb e aggiungere `battery.charge.low = 101`;
+         - `upsc ups@<ip>` deve dare `ups.status: OL LB` e `driver.flag.ignorelb: enabled`;
+         - la dashboard mostra LB, e lo spegnimento automatico, se attivo, non parte;
+         - nel System Log ci sono le righe `ignorelb turned on by` e `using 'battery.charge'`.
+      3. Togliere la variabile: LB sparisce al poll successivo. Spegnere ignorelb: `driver.flag.ignorelb` sparisce.
+      4. L'export diagnostico contiene `low_battery`.
+      5. Annotare l'esito nella spec, in una sezione Prova, come per US-155.
+      6. Preparare lo zip OTA S3 (`FIRMWARE_VERSION` ignorelb-v1, nella root del repo) con la procedura delle build di test precedenti.
+      7. Preparare il testo per #159: cosa attivare (ignorelb e `battery.charge.low = 40`), cosa allegare (l'export diagnostico) e la riga "Refs #159". Lo zip lo allega l'utente modificando il commento.
+
+      ## File Coinvolti
+      - .archetipo/specs/US-158.yaml — sezione Prova
+      - esp32-nut-ignorelb-v1.zip — build di test (non versionata)
+
+      ## Verifica
+      `upsc` mostra `OL LB` con la soglia a 101, e lo stato di prima quando la soglia viene tolta.
+
+      ## Criteri di Completamento
+      - [ ] Sì dell'utente prima dell'installazione e prima della pubblicazione
+      - [ ] Dimostrazione della spec riprodotta sull'Eaton
+      - [ ] Zip ignorelb-v1 pronto e testo per #159 preparato (o pubblicato, con il sì)
+
+      ## Blocchi
+      TASK-09; consenso dell'utente.
+    ref: TASK-10

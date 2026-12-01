@@ -456,6 +456,7 @@ void USBHostUPS::service() {
                         (now - _diag_last_at) < _driver->requestSpacingMs();
     if (!diag_spacing) _driver->poll(_ups_data, now); // on this transport (DriverDispatch::attach)
     logOnlineDischarge(now);
+    logLowBatteryMethod();
     // After the poll, so the poll goes first when both are due
     serviceDiagRead();
 
@@ -795,6 +796,8 @@ void USBHostUPS::releaseBoundState() {
     _in_restart_pending = false;
     _ups_data = UPSData();
     _ups_data.setCustomPowerNominals(_custom_real_w, _custom_apparent_va); // US-146
+    _ups_data.setLowBatteryRule(_lb_rule); // US-158
+    _lb_logged = -1;
     _device_product = "";
     if (_driver) { delete _driver; _driver = nullptr; }
     _hid_parser = HIDParser();
@@ -1009,6 +1012,42 @@ void USBHostUPS::applyPowerNominals() {
     }
     log("INFO", "[USB] Nominal power for the ups.realpower estimate (custom variables): %.0f W, %.0f VA",
         (double)real_w, (double)apparent_va);
+}
+
+void USBHostUPS::setLowBatteryRule(const LowBatteryRule& rule) {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    // Turned on: the line of the pairs is written again at the next poll. A save of the
+    // custom variables writes it only when the pairs change
+    if (rule.ignorelb && !_lb_rule.ignorelb) _lb_logged = -1;
+    _lb_rule = rule;
+    _ups_data.setLowBatteryRule(rule);
+}
+
+LowBatteryMethod USBHostUPS::lowBatteryMethod(String& missing) const {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    return UPSData::lowBatteryMethod(_ups_data, &missing);
+}
+
+// The lines of main.c after the first upsdrv_updateinfo() (US-158), written when the pairs
+// change instead of once: here the data and the custom variables change while running
+void USBHostUPS::logLowBatteryMethod() {
+    if (!_first_data_ready || isDataStale()) return;
+    LowBatteryMethod method;
+    String missing;
+    {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
+        if (!_lb_rule.ignorelb) return;
+        method = UPSData::lowBatteryMethod(_ups_data, &missing);
+        if (_lb_logged == (int8_t)method) return;
+        _lb_logged = (int8_t)method;
+    }
+    if (method == LowBatteryMethod::NONE) {
+        // Short: log() formats into 160 bytes and missing can hold the four keys
+        log("WARN", "[USB] ignorelb: no charge or runtime pair (missing %s), UPS LB kept", missing.c_str());
+        return;
+    }
+    if (method != LowBatteryMethod::RUNTIME) log("INFO", "[USB] ignorelb: using 'battery.charge' to set battery low state");
+    if (method != LowBatteryMethod::CHARGE) log("INFO", "[USB] ignorelb: using 'battery.runtime' to set battery low state");
 }
 
 bool USBHostUPS::qxDriverInfo(String& detected) const {
@@ -1989,6 +2028,8 @@ void USBHostUPS::snapshotUSBDiagnostics(UsbDiagSnapshot& s) {
     s.ep_in_mps = _ep_in_mps;
 
     s.export_read = diagReadStatus();
+    s.ignorelb = _lb_rule.ignorelb; // US-158
+    s.lb_method = lowBatteryMethodName(UPSData::lowBatteryMethod(_ups_data));
 
     s.reports.clear();
     s.reports.reserve(_cached_reports.size() + _diag.results().size());

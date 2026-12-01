@@ -126,6 +126,9 @@ public:
     // Custom variables of the NUT Server page (US-115), read at every reply: the Web UI
     // replaces the list in the same task, so a change applies at once. nullptr = none
     void setOverrides(const std::vector<NutOverride>* list) { _overrides = list; }
+    // ignorelb of the NUT Server page (US-158), read at every reply: driver.flag.ignorelb
+    // "enabled" while on, as main.c upstream. nullptr = off
+    void setIgnoreLb(const bool* flag) { _ignorelb = flag; }
 
     // Orologio e sorgente casuale di TRACKING, sostituibili nei test (default millis ed esp_random)
     typedef uint32_t (*ClockFn)();
@@ -181,6 +184,8 @@ private:
     ClockFn _now;
     LogFn _log_cb;
     const std::vector<NutOverride>* _overrides;
+    const bool* _ignorelb;
+    bool ignoreLbOn() const { return _ignorelb && *_ignorelb; }
 };
 
 #endif // NUT_SERVER_H

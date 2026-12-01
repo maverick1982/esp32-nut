@@ -310,6 +310,16 @@ void UsbDiagJson::write(const UsbDiagSnapshot& s, ChunkWriter& w) {
     newline(w, 1);
     w.write('}');
 
+    // ignorelb (US-158), only when on: the pairs it compares, "none" when the UPS LB is kept
+    if (s.ignorelb) {
+        key(w, 1, "low_battery", false);
+        w.write('{');
+        key(w, 2, "ignorelb", true);  raw(w, "true");
+        key(w, 2, "method", false);   str(w, String(s.lb_method ? s.lb_method : "none"));
+        newline(w, 1);
+        w.write('}');
+    }
+
     // Q* section (US-136), only with a Q* UPS: the HID export stays byte for byte as before
     if (s.qx.present) qxSection(w, s.qx);
     // Serial section (ADR 0014), only with a serial device: the HID and Q* export stay as before

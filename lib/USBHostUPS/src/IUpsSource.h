@@ -42,6 +42,12 @@ public:
 
     virtual UPSDataLock getUPSData() const = 0;
     virtual String getUPSStatusString() const = 0;
+    // The pairs ignorelb can compare on the current data and the missing keys (US-158);
+    // NONE by default, for the sources without the rule
+    virtual LowBatteryMethod lowBatteryMethod(String& missing) const {
+        missing = String();
+        return LowBatteryMethod::NONE;
+    }
     virtual bool isConnected() const = 0;
     // True when the values can no longer be refreshed: control pipe not answering, or
     // no device attached (after the boot grace). Consumers must not serve them as current.

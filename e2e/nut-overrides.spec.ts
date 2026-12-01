@@ -13,12 +13,23 @@ interface Entry {
   description: string;
 }
 
+// US-158: ignorelb as the firmware reports it (method on the current data)
+interface IgnoreLb {
+  on: boolean;
+  method: string;
+  missing: string[];
+}
+
 interface Mock {
   list: Entry[];
   upsValues: Record<string, string>;
   posts: Entry[][];
   postStatus: number;
   postError: string;
+  ignorelb: IgnoreLb;
+  lbPosts: boolean[];
+  lbStatus: number;
+  lbAfterSave?: IgnoreLb;
 }
 
 function answer(mock: Mock) {
@@ -26,6 +37,7 @@ function answer(mock: Mock) {
     max: 16,
     max_value_length: 64,
     max_description_length: 64,
+    ignorelb: mock.ignorelb,
     overrides: mock.list.map(e => ({
       key: e.key,
       value: e.value,
@@ -46,7 +58,21 @@ async function mockOverrides(page: Page, mock: Mock): Promise<void> {
         return;
       }
       mock.list = body.overrides.map(o => ({ key: o.key, value: o.value, description: o.description ?? '' }));
+      // US-158: the firmware compares the pairs again with the new custom values
+      if (mock.lbAfterSave) mock.ignorelb = { ...mock.lbAfterSave, on: mock.ignorelb.on };
     }
+    await route.fulfill({ json: answer(mock) });
+  });
+  await page.route('**/api/nut/ignorelb', async route => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().headers()['content-type']).toContain('application/json');
+    const body = route.request().postDataJSON() as { on: boolean };
+    mock.lbPosts.push(body.on);
+    if (mock.lbStatus !== 200) {
+      await route.fulfill({ status: mock.lbStatus, json: { error: 'Failed to save' } });
+      return;
+    }
+    mock.ignorelb = { ...mock.ignorelb, on: body.on };
     await route.fulfill({ json: answer(mock) });
   });
 }
@@ -58,6 +84,9 @@ function newMock(list: Entry[] = []): Mock {
     posts: [],
     postStatus: 200,
     postError: '',
+    ignorelb: { on: false, method: 'unknown', missing: [] },
+    lbPosts: [],
+    lbStatus: 200,
   };
 }
 
@@ -267,5 +296,84 @@ test.describe('NUT Server custom variables', () => {
     await page.locator('.set-row[data-var="battery.charge.low"] .cv-link').click();
     await expect(page.locator('#content-nut')).toHaveClass(/active/);
     await expect(row(page, 'Battery.Charge.Low')).toHaveClass(/(^|\s)pulse(\s|$)/);
+  });
+});
+
+// US-158 — ignorelb of the NUT Server tab: saved at once with POST /api/nut/ignorelb;
+// the warning names the keys missing for both pairs, or asks to connect the UPS
+test.describe('NUT Server ignorelb', () => {
+  test.beforeEach(async ({ page }) => {
+    await serveIndex(page);
+  });
+
+  test('turns ignorelb on and keeps it on the next opening', async ({ page }) => {
+    const mock = newMock();
+    mock.ignorelb = { on: false, method: 'charge+runtime', missing: [] };
+    await mockOverrides(page, mock);
+    await openNutTab(page);
+
+    const box = page.locator('#cv-ignorelb');
+    await expect(box).not.toBeChecked();
+    await expect(page.locator('#cv-ignorelb-state')).toHaveText('Off');
+    await page.locator('#cv-ignorelb-row .slider').click();
+
+    await expect(page.locator('#cv-ok')).toContainText('ignorelb on');
+    expect(mock.lbPosts).toEqual([true]);
+    await expect(box).toBeChecked();
+    await expect(page.locator('#cv-ignorelb-state')).toHaveText('On');
+    await expect(page.locator('#cv-ignorelb-warn')).toBeHidden();
+
+    // A new opening of the tab reads the flag again
+    await page.click('.tab[data-target="ups"]');
+    await page.click('.tab[data-target="nut"]');
+    await expect(box).toBeChecked();
+  });
+
+  test('names the missing keys until a threshold is added', async ({ page }) => {
+    const mock = newMock();
+    mock.ignorelb = { on: true, method: 'none', missing: ['battery.charge.low', 'battery.runtime', 'battery.runtime.low'] };
+    mock.lbAfterSave = { on: true, method: 'charge', missing: ['battery.runtime', 'battery.runtime.low'] };
+    await mockOverrides(page, mock);
+    await openNutTab(page);
+
+    const warn = page.locator('#cv-ignorelb-warn');
+    await expect(page.locator('#cv-ignorelb')).toBeChecked();
+    await expect(warn).toBeVisible();
+    await expect(warn).toContainText('battery.charge.low, battery.runtime, battery.runtime.low');
+    await expect(warn).toContainText('the UPS low battery is kept');
+
+    await page.fill('#cv-key', 'battery.charge.low');
+    await page.fill('#cv-value', '40');
+    await page.click('#cv-submit');
+
+    await expect(row(page, 'battery.charge.low')).toBeVisible();
+    await expect(warn).toBeHidden();
+    expect(mock.lbPosts).toEqual([]);
+  });
+
+  test('asks to connect the UPS when the pairs are unknown', async ({ page }) => {
+    const mock = newMock();
+    mock.ignorelb = { on: true, method: 'unknown', missing: [] };
+    await mockOverrides(page, mock);
+    await openNutTab(page);
+
+    await expect(page.locator('#cv-ignorelb-warn')).toBeVisible();
+    await expect(page.locator('#cv-ignorelb-warn')).toContainText('Connect the UPS');
+  });
+
+  test('a failed save shows the error and turns the switch back off', async ({ page }) => {
+    const mock = newMock();
+    mock.lbStatus = 500;
+    await mockOverrides(page, mock);
+    await openNutTab(page);
+
+    await page.locator('#cv-ignorelb-row .slider').click();
+
+    await expect(page.locator('#cv-error')).toBeVisible();
+    await expect(page.locator('#cv-error-text')).toHaveText('Failed to save');
+    expect(mock.lbPosts).toEqual([true]);
+    await expect(page.locator('#cv-ignorelb')).not.toBeChecked();
+    await expect(page.locator('#cv-ignorelb-state')).toHaveText('Off');
+    await expect(page.locator('#cv-ignorelb')).toBeEnabled();
   });
 });

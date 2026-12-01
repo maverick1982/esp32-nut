@@ -43,6 +43,8 @@ static EthSpiStore eth_spi_store;  // US-126
 // and replaced by the web server, both from loop(): no lock needed
 static NvsNutOverrideStore nut_override_store;
 static std::vector<NutOverride> nut_overrides;
+// ignorelb of the NUT Server page (US-158), same namespace, same readers and writer
+static bool nut_ignorelb = false;
 
 // Remote logging (US-116, ADR 0012): queue + log task, syslog output, settings in NVS
 // "logout"
@@ -245,7 +247,9 @@ void setup() {
     if (!nut_overrides.empty()) {
         AppLogger::log("INFO", "[NUT] %u custom variables loaded", (unsigned)nut_overrides.size());
     }
-    web_server.setNutOverrides(&nut_override_store, &nut_overrides);
+    nut_ignorelb = nut_override_store.loadIgnoreLb();
+    if (nut_ignorelb) AppLogger::log("INFO", "[NUT] ignorelb is on");
+    web_server.setNutOverrides(&nut_override_store, &nut_overrides, &nut_ignorelb);
     // US-124: the NUT Server page applies UPS name and credentials at once
     web_server.setNutServer(&nut_server);
 
@@ -320,6 +324,8 @@ void setup() {
         NutOverrides::powerNominals(nut_overrides, real_w, apparent_va);
         usb_ups.setCustomPowerNominals(real_w, apparent_va);
     }
+    // US-158: ignorelb and the custom values it compares, before the first connection
+    usb_ups.setLowBatteryRule(NutOverrides::lowBatteryRule(nut_overrides, nut_ignorelb));
     usb_ups.setAutomaticRestartCount(CrashDiag::consecutiveRestarts()); // US-121
     if (!usb_ups.begin()) {
         AppLogger::log("ERROR", "[MAIN] ERROR: USBHostUPS initialization failed!");
@@ -340,6 +346,7 @@ void setup() {
             AppLogger::log(level, "%s", msg);
         });
         nut_server.setOverrides(&nut_overrides);
+        nut_server.setIgnoreLb(&nut_ignorelb); // US-158
         if (!nut_server.begin(nut_server_config, &usb_ups)) {
             AppLogger::log("ERROR", "[MAIN] ERROR: NUTServer initialization failed!");
         } else {
