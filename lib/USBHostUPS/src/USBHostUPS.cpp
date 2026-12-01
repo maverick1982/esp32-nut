@@ -628,10 +628,17 @@ void USBHostUPS::handleEvent(const HidEvent& ev) {
                 break;
             case InputErrorBackoff::Action::CYCLE_PORT:
                 // Issue #163: a new enumeration without the board restart; service() runs it
-                log("WARN", "[USB] INPUT transfer error, status %s (%d), %u bytes: still failing "
-                            "after %u interface restarts",
-                    xferStatusName(ev.xfer_status), (int)ev.xfer_status, (unsigned)ev.length,
-                    (unsigned)_in_errors.recoveries());
+                if (_in_errors.earlyStreak()) {
+                    log("WARN", "[USB] INPUT transfer error, status %s (%d), %u bytes: still failing "
+                                "after %u interface restarts, %u ms after the claim",
+                        xferStatusName(ev.xfer_status), (int)ev.xfer_status, (unsigned)ev.length,
+                        (unsigned)_in_errors.recoveries(), (unsigned)_in_errors.streakAfterClaimMs());
+                } else {
+                    log("WARN", "[USB] INPUT transfer error, status %s (%d), %u bytes: still failing "
+                                "after %u interface restarts",
+                        xferStatusName(ev.xfer_status), (int)ev.xfer_status, (unsigned)ev.length,
+                        (unsigned)_in_errors.recoveries());
+                }
                 _in_cycle_due = true;
                 break;
             default:
@@ -788,7 +795,7 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
     memset(_failed_strings, 0, sizeof(_failed_strings));
     memset(_input_seen, 0, sizeof(_input_seen));
     _in_restart_pending = false;
-    _in_errors.reset();
+    _in_errors.onClaimed(millis()); // errors right after a plug-in escalate early (issue #163)
     // Stale until the first full poll: the values are partial (issue #60)
     _first_data_ready = false;
     _claimed_at = millis();
@@ -885,6 +892,9 @@ void USBHostUPS::handleDisconnected(hid_host_device_handle_t handle) {
     if (_hid_dev_handle != handle) return;
 
     log("INFO", "HID Device Disconnected");
+    // Issue #163: not our port cycle (still waiting for the UPS until its first full poll),
+    // so the cable pulled or the UPS gone by itself. The next plug-in gets its own cycle.
+    if (!_port_cycles.waiting()) _in_errors.forgetCycle();
     // US-140: with fresh data the values stay while the same UPS comes back, as upsd keeps
     // its values while usbhid-ups reconnects
     bool keep;
@@ -1072,7 +1082,7 @@ void USBHostUPS::attachQxDriver(hid_host_device_handle_t handle, const DriverReg
     _in_reasm.reset();
     _ep_in_mps = hid_host_device_get_ep_in_mps(handle);
     _in_restart_pending = false;
-    _in_errors.reset();
+    _in_errors.onClaimed(millis());
     _first_data_ready = false;
     _claimed_at = millis();
     _get_ok_since_claim = 0;

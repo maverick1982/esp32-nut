@@ -25,6 +25,15 @@
  * while network, web UI and NUT keep running. One cycle per PORT_CYCLE_GAP_MS: an
  * escalation closer to the last cycle asks for the restart. reset() does not forget the
  * cycle, since the cycle itself ends the streak with a disconnection.
+ *
+ * hotplug-v2 on the Vertiv (issue #163, 3 replugs): status ERROR (1) every time, 9 interface
+ * restarts never helped, the port cycle always did. So:
+ * - a streak that starts within EARLY_STREAK_MS of the claim (onClaimed()) escalates after
+ *   MIN_RECOVERIES restarts, without waiting ESCALATE_AFTER_MS: about 1 s of errors instead
+ *   of 12 s. Later in the session the errors keep the slow path of issue #36;
+ * - forgetCycle(), on a disconnection that is not our cycle (the cable pulled, the UPS gone
+ *   by itself): the next plug-in gets its own cycle. A replug 62 s after a cycle restarted
+ *   the board, as if that cycle had not helped.
  */
 class InputErrorBackoff {
 public:
@@ -34,10 +43,21 @@ public:
     static const uint8_t MIN_RECOVERIES = 3;
     static const uint32_t QUIET_RESET_MS = 30000;
     static const uint32_t PORT_CYCLE_GAP_MS = 600000;
+    static const uint32_t EARLY_STREAK_MS = 30000;
 
     enum class Action : uint8_t { RECOVER, CYCLE_PORT, RESTART };
 
-    InputErrorBackoff() : _cycled(false), _cycledAt(0) { reset(); }
+    InputErrorBackoff() : _cycled(false), _cycledAt(0), _claimed(false), _claimedAt(0) { reset(); }
+
+    // A new claim: the streak ends, and the errors in the next EARLY_STREAK_MS escalate early
+    void onClaimed(uint32_t now) {
+        reset();
+        _claimed = true;
+        _claimedAt = now;
+    }
+
+    // A disconnection that is not our port cycle: the next escalation gets a cycle again
+    void forgetCycle() { _cycled = false; }
 
     /**
      * @brief The IN pipe reported an error.
@@ -52,7 +72,8 @@ public:
             _streakStart = now;
             _delay = FIRST_DELAY_MS;
         } else {
-            if (_recoveries >= MIN_RECOVERIES && now - _streakStart >= ESCALATE_AFTER_MS) {
+            if (_recoveries >= MIN_RECOVERIES &&
+                (earlyStreak() || now - _streakStart >= ESCALATE_AFTER_MS)) {
                 _pending = false;
                 if (_cycled && now - _cycledAt < PORT_CYCLE_GAP_MS) return Action::RESTART;
                 _cycled = true;
@@ -81,6 +102,12 @@ public:
     uint8_t recoveries() const { return _recoveries; }
     uint32_t delayMs() const { return _delay; }
     uint32_t streakMs(uint32_t now) const { return _recoveries ? now - _streakStart : 0; }
+    // The streak started within EARLY_STREAK_MS of the claim (a UPS plugged in, issue #163)
+    bool earlyStreak() const {
+        return _claimed && _recoveries > 0 && _streakStart - _claimedAt < EARLY_STREAK_MS;
+    }
+    // From the claim to the first error of the streak
+    uint32_t streakAfterClaimMs() const { return _claimed && _recoveries ? _streakStart - _claimedAt : 0; }
 
     void reset() {
         _pending = false;
@@ -94,6 +121,8 @@ public:
 private:
     bool _cycled;       // a CYCLE_PORT was returned once, at _cycledAt (kept by reset())
     uint32_t _cycledAt;
+    bool _claimed;      // onClaimed() was called, at _claimedAt (kept by reset())
+    uint32_t _claimedAt;
     bool _pending;
     uint8_t _recoveries;
     uint32_t _delay;
