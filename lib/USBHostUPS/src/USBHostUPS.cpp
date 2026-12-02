@@ -317,8 +317,12 @@ void USBHostUPS::postEvent(const HidEvent& ev, bool reserved_slot) {
 void USBHostUPS::service() {
     processEvents();
     // The serial family drains its own queue (ADR 0014, section 3): the HID events above are
-    // unchanged. A new device record counts as an enumeration, as the HID CONNECTED event
-    if (_serial.service(millis())) _enum_seen = true;
+    // unchanged. A new device record counts as an enumeration, as the HID CONNECTED event,
+    // and stops the pending power on attempts like it (US-159)
+    if (_serial.service(millis())) {
+        _enum_seen = true;
+        cancelPortPowerOn();
+    }
 
     uint32_t now = millis();
     if (_desc_retry.due(now)) {
