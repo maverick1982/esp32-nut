@@ -412,6 +412,20 @@ void USBHostUPS::service() {
         return;
     }
 
+#if defined(NUT_TEST_INPUT_CYCLE) && NUT_TEST_INPUT_CYCLE
+    // Test build (issue #163): TEST_INPUT_CYCLE_EVERY_MS after the pipe is proven, take the
+    // port cycle of an IN pipe that stays stuck, with the data still fresh as on the Vertiv
+    if (!isControlPipeProven() || _port_cycles.waiting()) {
+        _test_input_cycle_at = now;
+    } else if (now - _test_input_cycle_at >= TEST_INPUT_CYCLE_EVERY_MS) {
+        log("WARN", "[TEST] Simulated INPUT errors after the claim (NUT_TEST_INPUT_CYCLE)");
+        _test_input_cycle_at = now;
+        serviceQxRequest(false);
+        cycleAfterInputErrors(now);
+        return;
+    }
+#endif
+
 #if defined(NUT_TEST_STUCK_CYCLE) && NUT_TEST_STUCK_CYCLE
     // Test build (US-122): TEST_STUCK_EVERY_MS after the pipe is proven, act as if a control
     // transfer were stuck. No request goes out meanwhile, so nothing clears the failure.
@@ -899,13 +913,25 @@ void USBHostUPS::handleDisconnected(hid_host_device_handle_t handle) {
     // its values while usbhid-ups reconnects
     bool keep;
     bool again;
+    bool cycle;
     {
         std::lock_guard<std::recursive_mutex> lock(_mutex);
-        const bool fresh = _first_data_ready && !isDataStale();
-        again = _bridge.active();
-        keep = _bridge.onDisconnected(millis(), fresh, _bound_id);
+        // Issue #163: the bridge started by our port cycle (powerCyclePort()) already waits
+        // for the UPS, from when the cycle began
+        cycle = _bridge_on_cycle && _bridge.state() == ReconnectBridge::State::WAITING_ENUM;
+        _bridge_on_cycle = false;
+        if (cycle) {
+            keep = true;
+            again = false;
+        } else {
+            const bool fresh = _first_data_ready && !isDataStale();
+            again = _bridge.active();
+            keep = _bridge.onDisconnected(millis(), fresh, _bound_id);
+        }
     }
-    if (keep && !again) {
+    if (cycle) {
+        // logged when the cycle started
+    } else if (keep && !again) {
         log("INFO", "[USB] Last values served while the same UPS comes back (up to %u s)",
             (unsigned)(ReconnectBridge::ENUM_WINDOW_MS / 1000));
     } else if (keep) {
@@ -1346,6 +1372,7 @@ void USBHostUPS::requestRestart(const char* why) {
 void USBHostUPS::applyBridgeClaim(const UpsIdentity& id) {
     const uint32_t now = millis();
     const uint32_t since = _bridge.elapsedMs(now);
+    _bridge_on_cycle = false; // a cycle with no disconnection event: nothing more to wait for
     switch (_bridge.onClaim(now, id)) {
     case ReconnectBridge::Claim::KEEP_VALUES:
         log("INFO", "[USB] Same UPS back after %u ms: last values served until the first full poll",
@@ -1558,10 +1585,26 @@ const char* USBHostUPS::xferStatusName(int status) {
 }
 
 void USBHostUPS::powerCyclePort(uint32_t now) {
+    bool keep;
+    bool again;
     {
-        // Stale at once, and no more requests to a device that is going away
+        // No more requests to a device that is going away. Issue #163: with fresh data the
+        // values stay across our own cycle too (US-140), the same UPS is back in about 2 s.
+        // The bridge starts here, before _is_ready_to_poll turns the data stale, and the
+        // disconnection event of the cycle finds it waiting (handleDisconnected())
         std::lock_guard<std::recursive_mutex> lock(_mutex);
+        const bool fresh = _first_data_ready && !isDataStale();
+        again = _bridge.active();
+        keep = _bridge.onDisconnected(now, fresh, _bound_id);
+        _bridge_on_cycle = keep;
         _is_ready_to_poll = false;
+    }
+    if (keep && !again) {
+        log("INFO", "[USB] Last values served across the USB port power cycle (up to %u s)",
+            (unsigned)(ReconnectBridge::ENUM_WINDOW_MS / 1000));
+    } else if (keep) {
+        log("INFO", "[USB] USB port power cycle: last values still served, within %u s of the first drop-off",
+            (unsigned)(ReconnectBridge::MAX_BRIDGE_MS / 1000));
     }
     // No other RESTART before the disconnection event; claimInterface() resets it again
     _link.reset(now);
