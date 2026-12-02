@@ -4,6 +4,7 @@
 #include "IUPSDriver.h"
 #include "DriverDispatch.h"
 #include "DriverRegistry.h"
+#include "Ep0Cancel.h"
 #include "FirstData.h"
 #include "QxDriver.h"
 #include "QxUsbTransports.h"
@@ -439,6 +440,9 @@ void USBHostUPS::service() {
         }
     }
 #endif
+#if defined(NUT_TEST_EP0_CANCEL) && NUT_TEST_EP0_CANCEL
+    serviceTestEp0Cancel(now);
+#endif
 
     // Under _op_mutex: no request of ours is in progress, so in flight means stuck
     bool ctrl_stuck = _link.failures() > 0 && hid_host_device_ctrl_stuck(_hid_dev_handle);
@@ -554,7 +558,7 @@ void USBHostUPS::service() {
 void USBHostUPS::logStats(uint32_t now) {
     if ((now - _stat_since) < STATS_PERIOD_MS) return;
     if (_stat_input || _stat_in_packets || _stat_get_ok || _stat_get_failed || _stat_diag_empty ||
-        _stat_port_cycles || _stat_qx_ok || _stat_qx_failed) {
+        _stat_port_cycles || _stat_ep0_cancels_win || _stat_qx_ok || _stat_qx_failed) {
         // The empty answers of the export read (US-119) are not failures: their own count,
         // written only when there are some, so the line stays as before without an export.
         // Same for the USB port power cycles of a stuck transfer (US-122).
@@ -566,19 +570,25 @@ void USBHostUPS::logStats(uint32_t now) {
         if (_stat_port_cycles) {
             snprintf(cycles, sizeof(cycles), ", %u USB port power cycles", (unsigned)_stat_port_cycles);
         }
+        // And the EP0 cancels of a stuck transfer (US-157)
+        char cancels[32] = "";
+        if (_stat_ep0_cancels_win) {
+            snprintf(cancels, sizeof(cancels), ", %u EP0 cancels", (unsigned)_stat_ep0_cancels_win);
+        }
         // And the transfers of the Q* driver (US-136)
         char qx[48] = "";
         if (_stat_qx_ok || _stat_qx_failed) {
             snprintf(qx, sizeof(qx), ", %u Q* transfers ok, %u failed", (unsigned)_stat_qx_ok,
                      (unsigned)_stat_qx_failed);
         }
-        log("INFO", "[USB] Last %u s: %u INPUT reports (%u packets), %u GET_REPORT ok, %u failed%s%s%s",
+        log("INFO", "[USB] Last %u s: %u INPUT reports (%u packets), %u GET_REPORT ok, %u failed%s%s%s%s",
             (unsigned)((now - _stat_since) / 1000), (unsigned)_stat_input, (unsigned)_stat_in_packets,
-            (unsigned)_stat_get_ok, (unsigned)_stat_get_failed, empty, cycles, qx);
+            (unsigned)_stat_get_ok, (unsigned)_stat_get_failed, empty, cycles, cancels, qx);
     }
     _stat_since = now;
     _stat_input = _stat_in_packets = _stat_get_ok = _stat_get_failed = _stat_diag_empty = 0;
     _stat_port_cycles = 0;
+    _stat_ep0_cancels_win = 0;
     _stat_qx_ok = _stat_qx_failed = 0;
 }
 
@@ -793,6 +803,19 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
     }
 
     _link.reset(millis());
+    // US-157: whether a stuck control transfer can be canceled on EP0 on this device, checked
+    // once here (device_t layout, pipe context); otherwise the USB port power cycle of US-122
+    _stuck_cancel.clearPending();
+    _ep0_cancel_ok = false;
+    _ep0_dev = nullptr;
+    _ep0_ep_in = 0;
+    {
+        const char* why = "no USB device handle or interrupt IN";
+        if (hid_host_device_get_usb_ids(handle, &_ep0_dev, &_ep0_ep_in) == ESP_OK) {
+            _ep0_cancel_ok = ep0CancelAvailable(_ep0_dev, _ep0_ep_in, &why);
+        }
+        if (!_ep0_cancel_ok) noteEp0CancelUnavailable(why);
+    }
     if (_quirks & QUIRK_NO_INTERRUPT_PIPE) {
         // upslogx(LOG_INFO, "interrupt pipe disabled ...") of apc-hid.c:51-62 (US-108)
         log("INFO", "[USB] Interrupt pipe disabled: values read with GET_REPORT (APC 5G, apc-hid)");
@@ -943,6 +966,11 @@ void USBHostUPS::handleDisconnected(hid_host_device_handle_t handle) {
 
 void USBHostUPS::releaseBoundState(bool keep_values) {
     std::lock_guard<std::recursive_mutex> lock(_mutex);
+    // US-157: the device handle of the EP0 cancel goes away with the device
+    _ep0_cancel_ok = false;
+    _ep0_dev = nullptr;
+    _ep0_ep_in = 0;
+    _stuck_cancel.clearPending();
     _hid_dev_handle = NULL;
     _is_ready_to_poll = false;
     _in_restart_pending = false;
@@ -1287,8 +1315,16 @@ void USBHostUPS::noteControlResult(esp_err_t err, uint32_t now) {
     _last_ctrl_at = now;
     // A STALL or an oversized answer still proves the device is talking to us
     if (err == ESP_OK || err == ESP_ERR_INVALID_RESPONSE || err == ESP_ERR_INVALID_SIZE) {
-        if (_link.failures() > 0) log("INFO", "[USB] Control pipe answering again");
+        const bool was_failing = _link.failures() > 0;
         _link.onAlive(now);
+        uint32_t since_cancel = 0;
+        if (_stuck_cancel.onProven(now, since_cancel)) {
+            // US-157: one line, with the time since the EP0 cancel
+            log("INFO", "[USB] Control pipe answering again after the EP0 cancel in %u ms",
+                (unsigned)since_cancel);
+        } else if (was_failing) {
+            log("INFO", "[USB] Control pipe answering again");
+        }
     } else {
         _link.onLinkFailure(now);
     }
@@ -1534,14 +1570,94 @@ void USBHostUPS::servicePortPowerOn(uint32_t now) {
     if (_port_power.pending()) tryRootPortPowerOn(now);
 }
 
-// A timed-out control URB stays in flight in the ESP-IDF stack (issue #120): switching the
-// port off makes the device go away, and the USBH halts and flushes EP0 and hands the URB
-// back with its callback before DEV_GONE (usbh.c, ADR 0008). The UPS then re-enumerates;
-// a restart only if the cycle did not help (PortCyclePolicy).
+#if defined(NUT_TEST_EP0_CANCEL) && NUT_TEST_EP0_CANCEL
+USBHostUPS* USBHostUPS::s_test_ep0_owner = nullptr;
+
+// On the requesting task, inside hid_control_transfer() right after the submit: one shot
+void USBHostUPS::testEp0CancelHook(usb_device_handle_t) {
+    hid_host_test_set_after_ctrl_submit(nullptr);
+    USBHostUPS* self = s_test_ep0_owner;
+    if (self == nullptr) return;
+    const char* why = "";
+    const Ep0CancelResult r = ep0Cancel(self->_ep0_dev, self->_ep0_ep_in, &why);
+    if (r == Ep0CancelResult::OK) {
+        if (self->_stat_ep0_cancels < 0xFFFFFFFFu) self->_stat_ep0_cancels++;
+        self->_stat_ep0_cancels_win++;
+    }
+    self->_test_ep0_result = (int)r;
+}
+
+// Test build (US-157): cancel a GET_REPORT really in flight every TEST_EP0_CANCEL_EVERY_MS
+void USBHostUPS::serviceTestEp0Cancel(uint32_t now) {
+    const int r = _test_ep0_result.exchange(-1);
+    if (r >= 0) {
+        static const char* const names[] = {"OK", "UNAVAILABLE", "FAILED"};
+        log("WARN", "[TEST] EP0 cancel of an in-flight GET_REPORT: %s, transfer status %d",
+            r < 3 ? names[r] : "?", hid_host_test_last_ctrl_status());
+        _test_ep0_armed = false;
+        _test_ep0_at = now;
+        return;
+    }
+    if (_test_ep0_armed) return;
+    if (!isControlPipeProven() || _port_cycles.waiting() || _link.failures() > 0) {
+        _test_ep0_at = now;
+    } else if (now - _test_ep0_at >= TEST_EP0_CANCEL_EVERY_MS) {
+        s_test_ep0_owner = this;
+        _test_ep0_armed = true;
+        hid_host_test_set_after_ctrl_submit(&USBHostUPS::testEp0CancelHook);
+    }
+}
+#endif
+
+void USBHostUPS::noteEp0CancelUnavailable(const char* why) {
+    if (_ep0_unavailable_logged) return;
+    _ep0_unavailable_logged = true;
+    log("WARN", "[USB] EP0 cancel not available (%s): using the USB port power cycle", why);
+}
+
+// A timed-out control URB stays in flight in the ESP-IDF stack (issues #78, #120). First the
+// URB is canceled on EP0 with halt, flush and clear of the default pipe, and the UPS stays
+// attached (US-157, StuckCancelPolicy). If the cancel is not available, fails, or the
+// request after it gets stuck too, the port is switched off: the device goes away, and the
+// USBH halts and flushes EP0 and hands the URB back with its callback before DEV_GONE
+// (usbh.c, ADR 0008). The UPS then re-enumerates; a restart only if the cycle did not help
+// (PortCyclePolicy).
 void USBHostUPS::recoverStuckTransfer(uint32_t now) {
 #if defined(NUT_TEST_STUCK_CYCLE) && NUT_TEST_STUCK_CYCLE
     _test_stuck_active = false;
+    // The test build of US-122 checks the fallback: no cancel
+    const bool cancel_avail = false;
+#else
+    const bool cancel_avail = _ep0_cancel_ok;
 #endif
+    switch (_stuck_cancel.onStuck(now, cancel_avail)) {
+    case StuckCancelPolicy::Decision::WAIT:
+        // The callback of the cancel is on its way
+        return;
+    case StuckCancelPolicy::Decision::CANCEL_EP0: {
+        const char* why = "";
+        switch (ep0Cancel(_ep0_dev, _ep0_ep_in, &why)) {
+        case Ep0CancelResult::OK:
+            if (_stat_ep0_cancels < 0xFFFFFFFFu) _stat_ep0_cancels++;
+            _stat_ep0_cancels_win++;
+            log("WARN", "[USB] Control transfer stuck: canceled on EP0, retrying (cancel %u since boot)",
+                (unsigned)_stat_ep0_cancels);
+            return;
+        case Ep0CancelResult::UNAVAILABLE:
+            _ep0_cancel_ok = false;
+            noteEp0CancelUnavailable(why);
+            break;
+        default:
+            log("WARN", "[USB] EP0 cancel failed (%s): power-cycling the USB port", why);
+            break;
+        }
+        _stuck_cancel.clearPending();
+        break;
+    }
+    default: // PORT_CYCLE
+        _stuck_cancel.clearPending();
+        break;
+    }
     if (_port_cycles.onStuck(now) == PortCyclePolicy::Decision::RESTART) {
         requestRestart(_port_cycles.lastRestartReason());
         return;
@@ -2330,6 +2446,7 @@ void USBHostUPS::snapshotUSBDiagnostics(UsbDiagSnapshot& s) {
     s.input_watchdog = DriverDispatch::inputWatchdogActive(_driver, (_quirks & QUIRK_NO_INTERRUPT_PIPE) != 0);
     s.port_cycles = _port_cycles.cyclesSinceBoot();
     s.port_off_refused = portOffRefusedCount();
+    s.ep0_cancels = _stat_ep0_cancels;
     s.incomplete_input_reports = _in_reasm.dropped();
     s.ep_in_mps = _ep_in_mps;
 

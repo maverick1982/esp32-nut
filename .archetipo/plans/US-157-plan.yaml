@@ -1,0 +1,415 @@
+schema: archetipo/plan/v2
+spec_code: US-157
+body: |
+  ---
+  type: plan
+  title: "US-157: Annullare la richiesta di controllo bloccata su EP0 prima di ricorrere al ciclo della porta USB (#78, #120) — Piano di implementazione"
+  description: "Piano di implementazione per US-157"
+  tags: [plan, implementation, US-157]
+  ---
+  # US-157: Annullare la richiesta di controllo bloccata su EP0 prima di ricorrere al ciclo della porta USB (#78, #120) — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-01
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-001 — Gestione USB Host
+  **Priorità:** HIGH | **Punti:** 5
+
+  **User Story**
+  Come utente di uno Smart-UPS che ogni tanto lascia senza risposta una richiesta USB (#78, #120), voglio che la scheda annulli solo la richiesta bloccata e riprovi, senza staccare l'UPS dalla porta USB, in modo che non capiti più che un ciclo della porta stacchi l'UPS e che questo non torni finché qualcuno non ricollega il cavo.
+
+  **Criteri di Accettazione**
+  - Al timeout, halt/flush/clear della default pipe di EP0 con `hcd_pipe_command`; la richiesta torna annullata, `ctrl_inflight` si azzera, la successiva parte.
+  - Controlli a runtime sulla struttura interna di IDF, `#error` fuori da IDF 5.5.x, ripiego sul ciclo della porta se un controllo fallisce (scritto una volta).
+  - Ciclo della porta di US-122 come ripiego (annullamento fallito, nuovo timeout, troppi annullamenti in un'ora); `PortCyclePolicy` e `RestartPolicy` invariate.
+  - WARN per ogni annullamento, contatore in `[USB] Last 60 s` e nell'export accanto a `link.port_cycles`.
+  - `ERR DATA-STALE` durante il recupero come oggi.
+  - Build di prova per l'Eaton e per i reporter; prove sulla scheda solo con un sì esplicito.
+  - Test nativi della logica pura, suite verde, build di tutte le schede, addendum all'ADR 0008.
+
+  ---
+
+  ## Soluzione tecnica
+
+  Oggi un timeout di GET_REPORT lascia l'URB di EP0 in volo nello stack di IDF: dopo 3 s `LinkMonitor` chiede RESTART con `ctrlStuck` e `recoverStuckTransfer()` spegne e riaccende la porta root (US-122). Nel seriale di F607D4 (v1.18) 39 cicli su 40 hanno riportato lo Smart-UPS, il 40° l'ha perso per sempre. La soluzione inserisce un gradino prima del ciclo: annullare solo l'URB bloccato con i comandi HCD che `usbh.c` usa già al device gone, senza staccare l'UPS. Il ciclo della porta resta, invariato, come ripiego.
+
+  - **Accesso a EP0 (unica parte non pura, `Ep0Cancel.cpp`).** L'API pubblica rifiuta EP0 (`check_ep_addr`, usbh.c:197). Si dichiarano in C i tre simboli interni esportati da `libusb.a` (`usbh_ep_get_handle`, `hcd_pipe_get_context`, `hcd_pipe_command`; valori `HCD_PIPE_CMD_HALT=0`, `FLUSH=1`, `CLEAR=2` da `private_include/hcd.h:109-111`). Sequenza: HALT (hcd_dwc.c:1771, ferma davvero il canale se la porta è valida), FLUSH (hcd_dwc.c:1798, l'URB passa in done con `USB_TRANSFER_STATUS_CANCELED` e parte `ep0_pipe_callback` → DEV_ACTION_EP0_DEQUEUE → `ctrl_xfer_done` di `hid_host.c`, che azzera `ctrl_inflight`), CLEAR (hcd_dwc.c:1846, pipe di nuovo attiva). Lo stesso ordine flush/dequeue/clear è quello di `usbh.c` per gli errori di EP0. La chiamata parte dal task del poll con `_op_mutex` preso, come già `cycleRootPort()` chiama `usb_host_lib_set_root_port_power()` da lì.
+  - **Trovare la default pipe in sicurezza (`Ep0PipeLocator.h`, puro).** `default_pipe` è in `device_t`, privata. L'header rispecchia la disposizione di IDF 5.5.5 (TAILQ_ENTRY + flags + action_flags + num_ctrl_xfers_inflight + state + open_count = 28 byte, poi `endpoints[30]`, poi `default_pipe` a 148 byte su 32 bit, con `static_assert` solo quando `sizeof(void*) == 4`). Indice dell'endpoint come `get_ep_from_addr()` (usbh.c:212-222): numero−1, più 15 se IN. Tre controlli prima di usare la pipe: (1) `usbh_ep_get_handle(dev, ep_in)` riesce; (2) `endpoints[indice]` del device coincide con quell'handle; (3) il puntatore alla pipe è in RAM interna (`esp_ptr_internal`) e `hcd_pipe_get_context(pipe) == dev` (il contesto della default pipe è il device, usbh.c:376). Il risultato si memorizza per device e si rifà a ogni claim. In compilazione: `#error` se `ESP_IDF_VERSION` non è 5.5.x. IDF 5.5.6 non tocca `components/usb`; IDF 6.x sposta lo stack in `espressif/usb` e va rivalutato.
+  - **Decisione (`StuckCancelPolicy.h`, puro, come `PortCyclePolicy`).** `onStuck(now, cancelAvailable)` restituisce `CANCEL_EP0`, `WAIT` o `PORT_CYCLE`. `CANCEL_EP0` se non c'è un annullamento in attesa di prova e gli annullamenti nell'ultima ora sono meno di `MAX_CANCELS_PER_WINDOW = 12` (`WINDOW_MS = 3600000`). `WAIT` se un annullamento è partito da meno di `SETTLE_MS = 1000` (la callback attraversa task USB e task HID: `LinkMonitor` può ripetere RESTART nel frattempo). `PORT_CYCLE` se il cancel non è disponibile, se la finestra è piena, o se un annullamento in attesa è più vecchio di `SETTLE_MS` (callback non arrivata o nuovo timeout prima di una risposta). `onProven()` chiude l'attesa (prima risposta di EP0 dopo l'annullamento, da `noteControlResult()`), `clearPending()` la azzera al ciclo della porta e alla disconnessione, `cancelsSinceBoot()` per export e log.
+  - **Integrazione in `USBHostUPS`.** `recoverStuckTransfer()` consulta prima `StuckCancelPolicy`; con `PORT_CYCLE` esegue il codice di oggi (`PortCyclePolicy` invariata) e chiama `clearPending()`. Annullamento riuscito: WARN `[USB] Control transfer stuck: canceled on EP0, retrying (cancel N since boot)`, `_stat_ep0_cancels++`, nessuna modifica a `_is_ready_to_poll`: la richiesta annullata è già passata da `noteControlResult()` come fallimento, `LinkMonitor` resta con il suo backoff e i dati diventano stale con le regole di oggi. Annullamento non disponibile: WARN una volta per avvio `[USB] EP0 cancel not available (<motivo>): using the USB port power cycle`. Annullamento fallito (errore HCD): WARN `[USB] EP0 cancel failed (<err>): power-cycling the USB port` e ciclo subito. Alla prima risposta: INFO `[USB] Control pipe answering again after the EP0 cancel in N ms`. Contatore `, N EP0 cancels` nella riga `[USB] Last 60 s` (solo se > 0, come i cicli) e campo `link.ep0_cancels` nell'export dopo `port_cycles`.
+  - **Build di prova.** `NUT_TEST_STUCK_CYCLE=1` continua a provare il ciclo della porta: in quella build l'annullamento è dichiarato non disponibile. Nuova `NUT_TEST_EP0_CANCEL=1`: ogni 90 s (`TEST_EP0_CANCEL_EVERY_MS`) `hid_host.c` chiama un hook subito dopo `usb_host_transfer_submit_control()`, e il hook esegue `ep0Cancel()` sulla richiesta appena partita (una GET_REPORT full speed dura almeno un frame, quindi il canale è attivo). Il log dice se la richiesta è tornata `CANCELED` o era già completata. Sull'Eaton non esiste un NAK infinito: questa build prova il percorso HCD reale; la conferma sul guasto vero arriva dai reporter con lo zip della build normale.
+  - **Fuori scope.** La causa per cui lo Smart-UPS smette di rispondere, la riduzione delle richieste, il taglio della VBUS, il manuale utente e le note di rilascio.
+
+  ---
+
+  ## Strategia di test
+
+  La logica di decisione e il controllo della disposizione sono puri e si provano nei test nativi; il percorso HCD si prova solo sulla scheda.
+
+  - `test/test_stuck_cancel_policy`: primo stuck → CANCEL_EP0; stuck entro SETTLE_MS → WAIT; stuck dopo SETTLE_MS senza prova → PORT_CYCLE; onProven → di nuovo CANCEL_EP0; 13° annullamento entro un'ora → PORT_CYCLE e dopo un'ora di nuovo CANCEL_EP0; cancel non disponibile → PORT_CYCLE; clearPending; contatore; aritmetica wrap-safe su `millis()`.
+  - `test/test_ep0_pipe_locator`: con un buffer finto della disposizione rispecchiata, indice IN/OUT, endpoint che coincide → pipe restituita, endpoint diverso o nullo → nessuna pipe, numero di endpoint fuori intervallo → nessuna pipe.
+  - `test/test_usb_diag_json`: `link.ep0_cancels` presente, dopo `port_cycles`, anche con `UINT32_MAX`.
+  - Regressione: suite nativa completa verde (`test_port_cycle_policy`, `test_link_monitor` invariati), build di `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1` (verifica anche che i simboli interni si linkino su tutte), più le due build di prova.
+  - Sulla scheda, solo con un sì esplicito: build `NUT_TEST_EP0_CANCEL` sull'Eaton 3S per almeno 20 annullamenti (nessun `HID Device Disconnected`, nessun ciclo della porta, richiesta successiva ok, heap stabile), build `NUT_TEST_STUCK_CYCLE` per il ripiego, poi la build normale. Esito in `docs/test-results/US-157/` (gitignored).
+  - Nessuna parte della web UI cambia: niente test e2e e niente video demo.
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-12-01_
+tasks:
+  - id: TASK-01
+    title: 'Classe pura StuckCancelPolicy: annullamento su EP0, attesa e ripiego sul ciclo della porta'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** decidere, davanti a un transfer di controllo bloccato, se annullare su EP0, aspettare la callback o passare al ciclo della porta di US-122.
+
+      **Passi:**
+      1. Creare `lib/USBHostUPS/src/StuckCancelPolicy.h` sul modello di `PortCyclePolicy.h` (solo `<stdint.h>`, header-only, commento iniziale in inglese che cita US-157, #78, #120 e ADR 0008).
+      2. `enum class Decision : uint8_t { CANCEL_EP0, WAIT, PORT_CYCLE };` e costanti `SETTLE_MS = 1000`, `MAX_CANCELS_PER_WINDOW = 12`, `WINDOW_MS = 3600000` (niente variabili inline C++17: toolchain nativo GCC 5.1).
+      3. `Decision onStuck(uint32_t now, bool cancelAvailable)`: se `!cancelAvailable` → PORT_CYCLE; se `_pending` e `now - _cancelAt < SETTLE_MS` → WAIT; se `_pending` (più vecchio) → `_pending = false`, PORT_CYCLE; se il ring di 12 stamp è pieno e il più vecchio è entro WINDOW_MS → PORT_CYCLE; altrimenti registra lo stamp, `_pending = true`, `_cancelAt = now`, `_cancelsSinceBoot++` (saturato) → CANCEL_EP0.
+      4. `bool onProven(uint32_t now, uint32_t& elapsedMs)`: se `_pending`, lo chiude, scrive i ms dall'annullamento e restituisce true (serve alla riga INFO); altrimenti false.
+      5. `void clearPending()`, `bool pending() const`, `uint32_t cancelsSinceBoot() const`.
+      6. Differenze di tempo solo come `now - stamp` su `uint32_t` (wrap-safe).
+
+      ## File Coinvolti
+      - Leggere: `lib/USBHostUPS/src/PortCyclePolicy.h` (stile, ring degli stamp)
+      - Creare: `lib/USBHostUPS/src/StuckCancelPolicy.h`
+
+      ## Verifica
+      - Compila nel test di TASK-02.
+
+      ## Criteri di Completamento
+      - [ ] Header puro senza dipendenze da IDF o Arduino
+      - [ ] Le tre decisioni seguono esattamente le regole dei passi 3-4
+      - [ ] Costanti e commenti in inglese come il resto di `lib/USBHostUPS/src`
+
+      ## Blocchi
+      - Nessuno
+    ref: TASK-01
+  - id: TASK-02
+    title: Test nativi di StuckCancelPolicy
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire tutte le decisioni di `StuckCancelPolicy`.
+
+      **Passi:** creare `test/test_stuck_cancel_policy/test_main.cpp` (Unity, come `test/test_port_cycle_policy/test_main.cpp`) con almeno questi casi:
+      1. primo stuck → CANCEL_EP0, `pending()` vero, contatore 1;
+      2. secondo stuck entro 999 ms → WAIT, contatore invariato;
+      3. stuck a 1000 ms o più senza `onProven` → PORT_CYCLE, `pending()` falso;
+      4. `onProven` dopo un annullamento → true con i ms giusti; senza annullamento → false;
+      5. dopo `onProven` un nuovo stuck → CANCEL_EP0;
+      6. 12 annullamenti provati in meno di un'ora → il 13° dà PORT_CYCLE; un'ora dopo il più vecchio → di nuovo CANCEL_EP0;
+      7. `cancelAvailable = false` → PORT_CYCLE senza toccare contatore né pending;
+      8. `clearPending()` → il successivo stuck dà CANCEL_EP0;
+      9. tempi a cavallo del wrap di `uint32_t` (es. 0xFFFFFF00 e poi 0x00000100).
+
+      ## File Coinvolti
+      - Creare: `test/test_stuck_cancel_policy/test_main.cpp`
+
+      ## Verifica
+      - `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native -f test_stuck_cancel_policy`
+
+      ## Criteri di Completamento
+      - [ ] Tutti i casi elencati presenti e verdi
+      - [ ] Nessuna modifica a `platformio.ini` necessaria (la suite viene presa da `test/`)
+
+      ## Blocchi
+      - Nessuno
+    ref: TASK-02
+  - id: TASK-03
+    title: Header puro Ep0PipeLocator con la disposizione di device_t di IDF 5.5.5
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** trovare la default pipe di EP0 dentro `device_t` solo dopo aver verificato che la disposizione rispecchiata coincide con quella reale.
+
+      **Passi:**
+      1. Rileggere `struct device_s` in `~/.platformio/packages/framework-espidf/components/usb/usbh.c:50-95` e `get_ep_from_addr()` (righe 210-222), costanti `EP_NUM_MIN 1`, `EP_NUM_MAX 16`, `NUM_NON_DEFAULT_EP 30` (righe 23-25).
+      2. Creare `lib/USBHostUPS/src/Ep0PipeLocator.h` (solo `<stdint.h>`, `<stddef.h>`), con `struct Idf55DeviceLayout { void* tqe_next; void** tqe_prev; uint32_t flags; uint32_t action_flags; int num_ctrl_xfers_inflight; int state; uint32_t open_count; void* endpoints[30]; void* default_pipe; };` e un commento che cita file e righe di IDF 5.5.5.
+      3. `static_assert(offsetof(Idf55DeviceLayout, endpoints) == 28 && offsetof(Idf55DeviceLayout, default_pipe) == 148)` solo se `sizeof(void*) == 4` (sul nativo a 64 bit gli offset cambiano, la logica resta).
+      4. `int ep0EndpointIndex(uint8_t epAddr)`: numero = `epAddr & 0x0F`; fuori da 1..15 → -1; indice = numero−1, +15 se `epAddr & 0x80`.
+      5. `void* ep0LocateDefaultPipe(const void* dev, const void* epHdl, uint8_t epAddr)`: nullptr se `dev`/`epHdl` nulli o indice -1; nullptr se `endpoints[indice] != epHdl`; altrimenti `default_pipe` (anche nullptr se è nullo).
+
+      ## File Coinvolti
+      - Leggere: `~/.platformio/packages/framework-espidf/components/usb/usbh.c`
+      - Creare: `lib/USBHostUPS/src/Ep0PipeLocator.h`
+
+      ## Verifica
+      - Compila nel test di TASK-04 e nella build S3 di TASK-05.
+
+      ## Criteri di Completamento
+      - [ ] Disposizione e indici identici a usbh.c di IDF 5.5.5, con riferimenti alle righe
+      - [ ] `static_assert` attivi solo a 32 bit
+      - [ ] Nessuna dereferenziazione della pipe nell'header (lo fa `Ep0Cancel.cpp`)
+
+      ## Blocchi
+      - Nessuno
+    ref: TASK-03
+  - id: TASK-04
+    title: Test nativi di Ep0PipeLocator
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** provare indice e controllo della disposizione con un `device_t` finto.
+
+      **Passi:** creare `test/test_ep0_pipe_locator/test_main.cpp` con:
+      1. `ep0EndpointIndex`: 0x01 → 0, 0x0F → 14, 0x81 → 15, 0x8F → 29, 0x00 e 0x80 → -1;
+      2. buffer `Idf55DeviceLayout` azzerato, `endpoints[ep0EndpointIndex(0x81)] = &fakeEp`, `default_pipe = &fakePipe`: `ep0LocateDefaultPipe(&dev, &fakeEp, 0x81)` restituisce `&fakePipe`;
+      3. handle diverso, handle nullo, device nullo, indirizzo 0x00 → nullptr;
+      4. endpoint messo all'indice OUT (0x01) ma cercato come IN (0x81) → nullptr.
+
+      ## File Coinvolti
+      - Creare: `test/test_ep0_pipe_locator/test_main.cpp`
+
+      ## Verifica
+      - `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native -f test_ep0_pipe_locator`
+
+      ## Criteri di Completamento
+      - [ ] Tutti i casi verdi
+
+      ## Blocchi
+      - Nessuno
+    ref: TASK-04
+  - id: TASK-05
+    title: 'Ep0Cancel.cpp: halt/flush/clear della default pipe con i controlli a runtime, getter in hid_host'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** l'unico punto del firmware che tocca gli interni dello stack USB di IDF.
+
+      **Passi:**
+      1. In `lib/usb_host_hid/hid_host.c` e `include/usb/hid_host.h` aggiungere `esp_err_t hid_host_device_get_usb_ids(hid_host_device_handle_t h, usb_device_handle_t* dev_hdl, uint8_t* ep_in)` (da `iface->parent->dev_hdl` e `iface->ep_in`; `ESP_ERR_INVALID_STATE` se parent nullo o ep_in 0), con il marcatore `[esp32-nut, US-157]` come le altre deviazioni (ADR 0007/0008).
+      2. Creare `lib/USBHostUPS/src/Ep0Cancel.h` con `enum class Ep0CancelResult : uint8_t { OK, UNAVAILABLE, FAILED };` e `Ep0CancelResult ep0Cancel(usb_device_handle_t dev, uint8_t epIn, const char** why);` più `bool ep0CancelAvailable(usb_device_handle_t dev, uint8_t epIn, const char** why);` (solo i controlli, per memorizzare l'esito al claim).
+      3. Creare `lib/USBHostUPS/src/Ep0Cancel.cpp`: `#include "esp_idf_version.h"` e `#if !(ESP_IDF_VERSION_MAJOR == 5 && ESP_IDF_VERSION_MINOR == 5)` → `#error "Ep0Cancel relies on the device_t layout of ESP-IDF 5.5 (US-157, ADR 0008)"`. Dichiarazioni `extern "C"`: `esp_err_t usbh_ep_get_handle(usb_device_handle_t, uint8_t, void**)`, `void* hcd_pipe_get_context(void*)`, `esp_err_t hcd_pipe_command(void*, int)`; costanti locali HALT=0, FLUSH=1, CLEAR=2 con il riferimento a `private_include/hcd.h:109-111`.
+      4. Controlli in ordine, ognuno con il suo `why` breve in inglese: `usbh_ep_get_handle` ok ("endpoint handle not found"); `ep0LocateDefaultPipe` non nullo ("device layout mismatch"); `esp_ptr_internal(pipe)` ("pipe pointer outside internal RAM"); `hcd_pipe_get_context(pipe) == dev` ("pipe context mismatch"). Un fallimento → UNAVAILABLE.
+      5. Annullamento: HALT, poi FLUSH, poi CLEAR; il primo errore → FAILED con `why = esp_err_to_name(err)` (CLEAR può fallire solo se il device è sparito nel frattempo: ok trattarlo come FAILED).
+      6. Rileggere in `hcd_dwc.c` che `hcd_urb_dequeue()` non richieda la pipe ferma (il dequeue di usbh può arrivare dopo il CLEAR) e annotarlo nel commento del file.
+      7. Il file si compila solo per ESP32 (fuori da `build_src_filter` del nativo; `USBHostUPS` è già in `lib_ignore` del nativo).
+
+      ## File Coinvolti
+      - Modificare: `lib/usb_host_hid/hid_host.c`, `lib/usb_host_hid/include/usb/hid_host.h`
+      - Creare: `lib/USBHostUPS/src/Ep0Cancel.h`, `lib/USBHostUPS/src/Ep0Cancel.cpp`
+      - Leggere: `~/.platformio/packages/framework-espidf/components/usb/hcd_dwc.c` (1771-1869), `usbh.c` (366-380, 537-570)
+
+      ## Verifica
+      - Da PowerShell: `& "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -e esp32-s3-standard -e arduino-nano-esp32 -e esp32-p4-eth -e esp32-p4-eth-v1` (il link deve trovare i tre simboli su tutte)
+
+      ## Criteri di Completamento
+      - [ ] Le quattro build linkano senza simboli mancanti
+      - [ ] `#error` chiaro fuori da IDF 5.5.x
+      - [ ] Nessuna dereferenziazione della pipe prima dei controlli 1-3
+
+      ## Blocchi
+      - Se un simbolo non è esportato in `libusb.a` di una scheda: fermarsi e riferire (niente copie di usbh.c)
+    ref: TASK-05
+  - id: TASK-06
+    title: 'Integrare l''annullamento in USBHostUPS: recoverStuckTransfer, prova, log, contatori, export'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** usare l'annullamento come primo gradino del recupero, con il ciclo della porta di oggi come ripiego.
+
+      **Passi:**
+      1. In `USBHostUPS.h`: membro `StuckCancelPolicy _stuck_cancel;`, `uint32_t _stat_ep0_cancels = 0;`, stato del claim `bool _ep0_cancel_ok = false; usb_device_handle_t _ep0_dev = nullptr; uint8_t _ep0_ep_in = 0; bool _ep0_unavailable_logged = false;`, getter `getEp0CancelsSinceBoot()`.
+      2. In `claimInterface()` (USBHostUPS.cpp:562): `hid_host_device_get_usb_ids` + `ep0CancelAvailable`; esito in `_ep0_cancel_ok`; se non disponibile e `!_ep0_unavailable_logged`, WARN `[USB] EP0 cancel not available (<why>): using the USB port power cycle` una sola volta per avvio. Alla disconnessione (dove c'è `HID Device Disconnected`, riga 787) `_ep0_cancel_ok = false` e `_stuck_cancel.clearPending()`.
+      3. `recoverStuckTransfer()` (riga 1255): tenere il reset di `_test_stuck_active`; `bool avail = _ep0_cancel_ok` (forzato a false se `NUT_TEST_STUCK_CYCLE`); `switch (_stuck_cancel.onStuck(now, avail))`: WAIT → return; CANCEL_EP0 → `ep0Cancel(...)`: OK → WARN `[USB] Control transfer stuck: canceled on EP0, retrying (cancel %u since boot)`, `_stat_ep0_cancels++`, return; UNAVAILABLE → `_ep0_cancel_ok = false`, WARN come al passo 2 se non già scritto, `clearPending()`, poi ciclo; FAILED → WARN `[USB] EP0 cancel failed (%s): power-cycling the USB port`, `clearPending()`, poi ciclo. PORT_CYCLE → codice di oggi (`_port_cycles.onStuck`, `requestRestart` o `powerCyclePort`) preceduto da `_stuck_cancel.clearPending()`.
+      4. `noteControlResult()` (riga 1083): nel ramo vivo, dopo `_link.onAlive(now)`, se `_stuck_cancel.onProven(now, ms)` → INFO `[USB] Control pipe answering again after the EP0 cancel in %u ms` (al posto della riga generica "Control pipe answering again" in quel caso, per non scriverne due).
+      5. Nessuna modifica a `_is_ready_to_poll` per l'annullamento: la richiesta annullata torna con ESP_FAIL e passa già da `onLinkFailure`; stale e backoff restano quelli di `LinkMonitor`.
+      6. `logStats()` (riga 479): includere `_stat_ep0_cancels` nella condizione, suffisso `, %u EP0 cancels` dopo quello dei cicli, azzeramento insieme agli altri.
+      7. `UsbDiagSnapshot.h`: `uint32_t ep0_cancels = 0; // EP0 cancels of a stuck control transfer since the boot (US-157)`; riempito accanto a `s.port_cycles` (riga 1987). `lib/WebApi/src/UsbDiagJson.cpp`: `key(w, 2, "ep0_cancels", false); num(w, s.ep0_cancels);` subito dopo `port_cycles`.
+      8. Aggiornare i commenti di `PortCyclePolicy.h` e `LinkMonitor.h` che dicono "the owner power-cycles the root port": prima prova l'annullamento su EP0 (US-157).
+
+      ## File Coinvolti
+      - Modificare: `lib/USBHostUPS/src/USBHostUPS.h`, `lib/USBHostUPS/src/USBHostUPS.cpp`, `lib/USBHostUPS/src/UsbDiagSnapshot.h`, `lib/WebApi/src/UsbDiagJson.cpp`, `lib/USBHostUPS/src/PortCyclePolicy.h` (solo commento), `lib/USBHostUPS/src/LinkMonitor.h` (solo commento)
+
+      ## Verifica
+      - Build delle quattro schede come in TASK-05
+
+      ## Criteri di Completamento
+      - [ ] Con l'annullamento disponibile un transfer bloccato non spegne più la porta al primo colpo
+      - [ ] Ciclo della porta e riavvio raggiungibili solo tramite i ripieghi descritti
+      - [ ] Righe di log, contatore e campo dell'export come nei passi 3-7
+      - [ ] `PortCyclePolicy` e `RestartPolicy` senza modifiche di codice
+
+      ## Blocchi
+      - Nessuno
+    ref: TASK-06
+  - id: TASK-07
+    title: Test dell'export e suite nativa completa
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-04
+      - TASK-06
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire il nuovo campo dell'export e verificare che nulla di esistente cambi.
+
+      **Passi:**
+      1. `test/test_usb_diag_json/test_main.cpp`: dove si verifica `link["port_cycles"]` (riga 66) aggiungere `link["ep0_cancels"]`; nel caso con i massimi (riga 262) impostare anche `s.ep0_cancels = UINT32_MAX` e verificarlo; verificare che la chiave segua `port_cycles`.
+      2. Eseguire la suite nativa completa (eventualmente in 4 gruppi in parallelo come d'abitudine).
+
+      ## File Coinvolti
+      - Modificare: `test/test_usb_diag_json/test_main.cpp`
+
+      ## Verifica
+      - `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native`
+      - `... pio.exe test -e native-arduino-nano-esp32`
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa verde, con `test_port_cycle_policy` e `test_link_monitor` invariati
+      - [ ] Nuove suite di TASK-02 e TASK-04 incluse nel conteggio
+
+      ## Blocchi
+      - Nessuno
+    ref: TASK-07
+  - id: TASK-08
+    title: 'Build di prova NUT_TEST_EP0_CANCEL: annullare una GET_REPORT in volo ogni 90 s'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-06
+    body: |-
+      ## Descrizione
+      **Obiettivo:** provare sull'Eaton il percorso HCD reale (canale attivo fermato, URB restituito CANCELED, richiesta successiva ok), che sul banco non si può ottenere con un NAK infinito.
+
+      **Passi:**
+      1. In `hid_host.c`, solo `#if defined(NUT_TEST_EP0_CANCEL) && NUT_TEST_EP0_CANCEL`: hook globale `void (*)(usb_device_handle_t)` con setter `hid_host_test_set_after_ctrl_submit(...)`, chiamato in `hid_control_transfer()` subito dopo un `usb_host_transfer_submit_control()` riuscito; dopo il ritorno della richiesta, una funzione `hid_host_test_last_ctrl_status()` restituisce lo `status` del transfer.
+      2. In `USBHostUPS.cpp`, stessa guardia: ogni `TEST_EP0_CANCEL_EVERY_MS = 90000` con pipe provata arma il hook per la prossima richiesta; il hook esegue `ep0Cancel(_ep0_dev, _ep0_ep_in, &why)`, conta l'annullamento in `_stat_ep0_cancels` e disarma. Dopo la richiesta: WARN `[TEST] EP0 cancel of an in-flight GET_REPORT: <OK|UNAVAILABLE|FAILED>, transfer status <n>` (CANCELED atteso, COMPLETED se era già finita).
+      3. `NUT_TEST_STUCK_CYCLE` resta com'è (con l'annullamento disabilitato da TASK-06 prova il ripiego).
+      4. Nell'ADR (TASK-09) documentare il comando: `PLATFORMIO_BUILD_FLAGS=-DNUT_TEST_EP0_CANCEL=1`.
+
+      ## File Coinvolti
+      - Modificare: `lib/usb_host_hid/hid_host.c`, `lib/usb_host_hid/include/usb/hid_host.h`, `lib/USBHostUPS/src/USBHostUPS.cpp`, `lib/USBHostUPS/src/USBHostUPS.h`
+
+      ## Verifica
+      - Da PowerShell: `$env:PLATFORMIO_BUILD_FLAGS='-DNUT_TEST_EP0_CANCEL=1'; & "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -e esp32-s3-standard`; la stringa `[TEST] EP0 cancel` c'è solo in questo binario
+      - Copiare i binari in `firmware-to-test/us157_ep0_cancel_test/` prima di rilanciare i test nativi (il cambio di flag svuota `.pio/build`)
+
+      ## Criteri di Completamento
+      - [ ] Nessun codice di prova nella build normale
+      - [ ] La build di prova compila e i binari sono in `firmware-to-test/us157_ep0_cancel_test/`
+
+      ## Blocchi
+      - Nessuno
+    ref: TASK-08
+  - id: TASK-09
+    title: 'Addendum all''ADR 0008: annullamento su EP0 tramite l''HCD interno'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-06
+      - TASK-08
+    body: |-
+      ## Descrizione
+      **Obiettivo:** registrare la decisione e i suoi limiti.
+
+      **Passi:** aggiungere in fondo a `docs/adr/0008-non-blocking-hid-callbacks-and-control-pipe-recovery.md` un addendum US-157 (in inglese come il resto dell'ADR) con:
+      1. la prova dalla #78 (40 stuck in 34 h, 39 cicli ok, il 40° perde lo Smart-UPS, solo il cavo lo riporta);
+      2. perché non l'API pubblica (`check_ep_addr`, usbh.c:197) e perché aggiornare non basta (IDF 5.5.6 senza modifiche a `components/usb`; `espressif/usb` 1.6.1 con EP0 ancora chiuso);
+      3. la sequenza HALT/FLUSH/CLEAR con i riferimenti a hcd_dwc.c e il percorso della callback fino a `ctrl_xfer_done`;
+      4. i controlli sulla disposizione di `device_t`, il `#error` e cosa fare passando a IDF 6.x;
+      5. la scala del recupero: annullamento → ciclo della porta (US-122) → riavvio, con le costanti di `StuckCancelPolicy`;
+      6. le due build di prova e i loro comandi;
+      7. correggere le frasi dell'ADR che dicono che un client non può fare halt/flush di EP0, aggiungendo "through the public API".
+
+      ## File Coinvolti
+      - Modificare: `docs/adr/0008-non-blocking-hid-callbacks-and-control-pipe-recovery.md`
+
+      ## Verifica
+      - Rilettura: ogni costante e riga citata coincide con il codice
+
+      ## Criteri di Completamento
+      - [ ] Addendum presente con i 7 punti
+      - [ ] Nessun riferimento al manuale utente o alle note di rilascio
+
+      ## Blocchi
+      - Nessuno
+    ref: TASK-09
+  - id: TASK-10
+    title: 'Prova sull''Eaton 3S: build di prova dell''annullamento, ripiego sul ciclo, build normale (solo con un sì esplicito)'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-07
+      - TASK-08
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare sul ferro il percorso HCD e che il ripiego funzioni ancora.
+
+      **Prima di iniziare chiedere un sì esplicito all'utente** (regola del progetto per le prove sull'UPS reale).
+
+      **Passi:**
+      1. OTA della build `NUT_TEST_EP0_CANCEL` (TASK-08) sull'Eaton 3S; lasciarla girare per almeno 20 annullamenti (circa 30 min) raccogliendo il System Log o il seriale.
+      2. Controllare: ogni `[TEST] EP0 cancel` con status CANCELED (o COMPLETED se già finita), la richiesta successiva ok, nessun `HID Device Disconnected`, nessun `power-cycling the USB port`, heap libera e minima stabili, nessun `leaking device context`.
+      3. OTA della build `NUT_TEST_STUCK_CYCLE=1`: almeno 3 cicli della porta con l'UPS di ritorno, come in US-122 (l'annullamento risulta non disponibile e il ripiego parte).
+      4. OTA della build normale: 15 min puliti, nessun annullamento né ciclo, `link.ep0_cancels` = 0 nell'export.
+      5. Scrivere l'esito in `docs/test-results/US-157/field-eaton3s.md` (gitignored) con estratti di log e misure.
+
+      ## File Coinvolti
+      - Creare: `docs/test-results/US-157/field-eaton3s.md`
+
+      ## Verifica
+      - I criteri del passo 2-4 sono visibili negli estratti di log
+
+      ## Criteri di Completamento
+      - [ ] Sì esplicito dell'utente prima della prova
+      - [ ] Almeno 20 annullamenti senza distacchi né cicli
+      - [ ] Ripiego sul ciclo della porta ancora funzionante
+      - [ ] Scheda lasciata sulla build normale e annotato quale
+
+      ## Blocchi
+      - Senza il sì dell'utente il task resta TODO e la spec può andare in review con la prova indicata come mancante
+    ref: TASK-10
+  - id: TASK-11
+    title: Zip di prova per i reporter Smart-UPS (non pubblicato)
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** avere pronto il pacchetto da allegare su #78 e #120, che contiene la build normale di questa spec.
+
+      **Passi:**
+      1. Build S3 con `FIRMWARE_VERSION` uguale a `ep0-cancel-v1`, con la stessa procedura degli zip di prova precedenti (`esp32-nut-enum-delay-v3.zip`, `esp32-nut-hotplug-v2.zip`: `scripts/release_package.py` o i suoi passi, con un README da build di prova al posto di quello di release).
+      2. Nel README: cosa cambia (annullamento su EP0 prima del ciclo della porta), le righe da cercare nel System Log (`canceled on EP0`, `answering again after the EP0 cancel`, `EP0 cancel not available`, `EP0 cancel failed`, `power-cycling the USB port`), la richiesta del seriale o del syslog se l'UPS si perde ancora.
+      3. Salvare `esp32-nut-ep0-cancel-v1.zip` nella root del repo (non committato) prima di rilanciare i test nativi.
+      4. Non pubblicare nulla: il commento su #78/#120 e l'allegato si fanno solo su richiesta dell'utente.
+
+      ## File Coinvolti
+      - Creare: `esp32-nut-ep0-cancel-v1.zip` (root, non versionato)
+      - Leggere: `scripts/release_package.py`
+
+      ## Verifica
+      - Lo zip contiene firmware completo, `-ota.bin` e README; la versione riportata è `ep0-cancel-v1`
+
+      ## Criteri di Completamento
+      - [ ] Zip pronto nella root
+      - [ ] Nessun commento pubblicato senza ok
+
+      ## Blocchi
+      - Nessuno
+    ref: TASK-11

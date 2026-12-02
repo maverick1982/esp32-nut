@@ -1100,6 +1100,23 @@ static esp_err_t hid_device_lock_ctrl(hid_device_t *hid_device, uint32_t timeout
     return ESP_OK;
 }
 
+#if defined(NUT_TEST_EP0_CANCEL) && NUT_TEST_EP0_CANCEL
+// [esp32-nut, US-157] Test build only: a hook called right after the submit of a control
+// transfer, so the EP0 cancel can stop a GET_REPORT really in flight on the bench
+static hid_host_test_ctrl_hook_t s_test_after_ctrl_submit = NULL;
+static volatile int s_test_last_ctrl_status = -1;
+
+void hid_host_test_set_after_ctrl_submit(hid_host_test_ctrl_hook_t hook)
+{
+    s_test_after_ctrl_submit = hook;
+}
+
+int hid_host_test_last_ctrl_status(void)
+{
+    return s_test_last_ctrl_status;
+}
+#endif
+
 /**
  * @brief HID control transfer synchronous.
  *
@@ -1142,11 +1159,24 @@ static esp_err_t hid_control_transfer(hid_device_t *hid_device,
         return ret;
     }
 
+#if defined(NUT_TEST_EP0_CANCEL) && NUT_TEST_EP0_CANCEL
+    hid_host_test_ctrl_hook_t test_hook = s_test_after_ctrl_submit;
+    if (test_hook) {
+        test_hook(hid_device->dev_hdl);
+    }
+#endif
+
     BaseType_t received = xSemaphoreTake(hid_device->ctrl_xfer_done, pdMS_TO_TICKS(timeout_ms));
+#if defined(NUT_TEST_EP0_CANCEL) && NUT_TEST_EP0_CANCEL
+    if (test_hook) {
+        s_test_last_ctrl_status = (received == pdTRUE) ? (int)ctrl_xfer->status : -1;
+    }
+#endif
 
     // [esp32-nut, ADR 0008] The HCD does not implement transfer timeouts and a client cannot
-    // halt/flush EP0, so the URB stays owned by the stack. ctrl_inflight remains set and
-    // hid_device_lock_ctrl() rejects further requests until the callback shows up.
+    // halt/flush EP0 through the public API, so the URB stays owned by the stack.
+    // ctrl_inflight remains set and hid_device_lock_ctrl() rejects further requests until
+    // the callback shows up: late, or brought by the EP0 cancel of USBHostUPS (US-157).
     HID_RETURN_ON_FALSE(received == pdTRUE, ESP_ERR_TIMEOUT, "Control transfer timeout");
 
     switch (ctrl_xfer->status) {
@@ -2096,6 +2126,22 @@ bool hid_host_device_ctrl_stuck(hid_host_device_handle_t hid_dev_handle)
     // serialize this call with its own requests (USBHostUPS: _op_mutex).
     hid_iface_t *iface = get_iface_by_handle(hid_dev_handle);
     return iface && iface->parent && iface->parent->ctrl_inflight;
+}
+
+esp_err_t hid_host_device_get_usb_ids(hid_host_device_handle_t hid_dev_handle,
+                                      usb_device_handle_t *dev_hdl, uint8_t *ep_in)
+{
+    // [esp32-nut, US-157] For the cancel of a stuck control transfer on EP0 (ADR 0008)
+    HID_RETURN_ON_INVALID_ARG(dev_hdl);
+    HID_RETURN_ON_INVALID_ARG(ep_in);
+    hid_iface_t *iface = get_iface_by_handle(hid_dev_handle);
+    HID_RETURN_ON_INVALID_ARG(iface);
+    if (iface->parent == NULL || iface->parent->dev_hdl == NULL || iface->ep_in == 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    *dev_hdl = iface->parent->dev_hdl;
+    *ep_in = iface->ep_in;
+    return ESP_OK;
 }
 
 esp_err_t hid_host_device_get_string_descriptor(hid_host_device_handle_t hid_dev_handle,

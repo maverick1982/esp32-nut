@@ -1,0 +1,50 @@
+schema: archetipo/spec/v2
+code: US-157
+title: 'Annullare la richiesta di controllo bloccata su EP0 prima di ricorrere al ciclo della porta USB (#78, #120)'
+epic:
+  code: EP-001
+  title: Gestione USB Host
+priority: HIGH
+points: 5
+status: REVIEW
+body: |-
+  #### US-157: Annullare la richiesta di controllo bloccata su EP0 prima di ricorrere al ciclo della porta USB (#78, #120)
+
+  **Epic:** EP-001 | **Priorità:** HIGH | **Punti:** 5 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente di uno Smart-UPS che ogni tanto lascia senza risposta una richiesta USB (i due Smart-UPS 750 di miskor-bgd nella #78, lo Smart-UPS 1500 di tevaadarelsol nella #120),
+  voglio che la scheda annulli solo la richiesta bloccata e riprovi, senza staccare l'UPS dalla porta USB,
+  in modo che non capiti più che un ciclo della porta stacchi l'UPS e che questo non torni finché qualcuno non ricollega il cavo.
+
+  **Dimostrazione**
+  - **Test nativo:** dopo il timeout di una richiesta di controllo, la logica di recupero chiede prima l'annullamento su EP0. Passa al ciclo della porta di US-122 solo in tre casi: l'annullamento non riesce, i controlli sulla struttura interna falliscono, oppure anche la richiesta dopo l'annullamento va in timeout.
+  - **Sulla scheda (Eaton 3S):** una build di prova annulla ogni N secondi una GET_REPORT in volo. Nel System Log compare la riga dell'annullamento e la richiesta successiva riesce. L'UPS non si stacca (nessun "HID Device Disconnected") e non parte nessun ciclo della porta. Dopo almeno 20 annullamenti l'heap è stabile.
+
+  **Criteri di Accettazione**
+  - [ ] Al timeout di una richiesta di controllo, il firmware ferma la default pipe di EP0 con halt, flush e clear (`hcd_pipe_command`), lo stesso percorso che `usbh.c` usa quando il dispositivo sparisce. La richiesta torna al driver HID con stato annullato e `ctrl_inflight` si azzera. La richiesta successiva parte senza "Control pipe not available".
+  - [ ] Prima di usare la pipe, il firmware verifica a runtime la struttura interna di IDF. L'endpoint INTERRUPT IN dato da `usbh_ep_get_handle()` deve trovarsi nella posizione attesa dentro `device_t`, e `hcd_pipe_get_context()` deve restituire il device. Se la versione di IDF non è 5.5.x, la compilazione fallisce con un messaggio chiaro. Se un controllo fallisce a runtime, il firmware usa il ciclo della porta di oggi e lo scrive una sola volta nel System Log.
+  - [ ] Il ciclo della porta di US-122 resta il ripiego. Si usa se l'annullamento fallisce, se anche la richiesta successiva va in timeout, o se gli annullamenti in una finestra di tempo superano un limite deciso dal piano. Le regole di `PortCyclePolicy` e `RestartPolicy` non cambiano.
+  - [ ] Ogni annullamento lascia un WARN nel System Log, per esempio "Control transfer stuck: canceled on EP0, retrying". Il numero di annullamenti dall'avvio compare nella riga `[USB] Last 60 s` e nell'export, accanto a `link.port_cycles`.
+  - [ ] Durante il recupero i client NUT ricevono `ERR DATA-STALE` come oggi, mai valori vecchi spacciati per freschi.
+  - [ ] Il piano prevede due build di prova (il flag lo decide il piano): una per l'Eaton 3S, che annulla periodicamente una GET_REPORT in volo, e una per i reporter Smart-UPS, con il log degli annullamenti. Le prove sulla scheda si fanno solo dopo un sì esplicito.
+  - [ ] La nuova logica (pura) ha i suoi test nativi. Suite nativa verde, build di tutte le schede ok, addendum all'ADR 0008 che spiega anche perché si usa l'HCD interno.
+
+  **Assunzioni**
+  - **Prova dalla #78** (seriale di F607D4 su v1.18, 28-30/11): 40 "control transfer stuck" in circa 34 h, ognuno dopo il timeout di una GET_REPORT FEATURE (report 44, 43, 32, 30, 29, 42, 24). 39 cicli della porta hanno riportato l'UPS in circa 3,5 s. Al 40° l'UPS non è tornato, nemmeno dopo 4 riavvii: l'ha riportato solo il ricollegamento del cavo.
+  - **Verifica in IDF 5.5.5:** l'API pubblica rifiuta EP0 (`check_ep_addr`, usbh.c:197); HALT ferma il canale se la porta è valida (hcd_dwc.c:1771), FLUSH chiude l'URB come `CANCELED` e chiama `ep0_pipe_callback` (hcd_dwc.c:1798), CLEAR riattiva la pipe (hcd_dwc.c:1846); i simboli `hcd_pipe_command`, `hcd_pipe_get_context` e `usbh_ep_get_handle` sono esportati in `libusb.a`; `default_pipe` sta dentro `device_t`, una struttura privata senza una funzione per leggerla.
+  - **Lato UPS:** il SETUP della richiesta successiva azzera lo stato di EP0 sul dispositivo, come prevede la specifica USB 2.0. Su Linux libusb fa la stessa cosa, e lì NUT con lo stesso UPS non ha problemi.
+  - **Limiti della prova al banco:** l'Eaton non lascia mai una richiesta in sospeso all'infinito. La conferma vera può arrivare solo dai reporter.
+  - **Versioni:** IDF 5.5.6 non tocca `components/usb`; nel componente `espressif/usb` 1.6.1 (IDF 6.x) EP0 resta chiuso ai client e i trasferimenti non hanno un timeout. Aggiornare non risolve.
+  - **Fuori scope:** il motivo per cui lo Smart-UPS smette di rispondere, la riduzione delle richieste (già in main) e il taglio della VBUS (niente modifiche hardware).
+  - Le issue restano aperte fino alla release ("Refs #78", "Refs #120").
+history:
+  - status: TODO
+    at: "2026-12-01T16:16:13Z"
+  - status: PLANNED
+    at: "2026-12-01T16:21:51Z"
+  - status: IN PROGRESS
+    at: "2026-12-01T16:25:50Z"
+  - status: REVIEW
+    at: "2026-12-01T17:09:48Z"

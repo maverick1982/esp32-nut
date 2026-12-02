@@ -16,7 +16,9 @@
  * callback before it reports DEV_GONE (usbh.c, ADR 0008), so the UPS re-enumerates in a
  * few seconds while network, web UI and NUT keep running.
  *
- * The owner asks onStuck() when LinkMonitor wants a restart for a stuck control transfer:
+ * Since US-157 the owner first cancels the stuck transfer on EP0 (StuckCancelPolicy); the
+ * port cycle is its fallback. The owner asks onStuck() when LinkMonitor wants a restart for
+ * a stuck control transfer and the EP0 cancel is not available or did not help:
  * - CYCLE_PORT: power-cycle the port and wait until the control pipe is proven again
  *   (onProven), at most BACK_TIMEOUT_MS (backTimedOut);
  * - RESTART, the safety net, when the cycle did not help: stuck again while still

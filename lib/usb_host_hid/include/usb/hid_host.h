@@ -338,7 +338,8 @@ uint16_t hid_host_device_get_ep_in_mps(hid_host_device_handle_t hid_dev_handle);
  *        owned by the USB Host stack.
  *
  * Nothing but its late callback clears it: EP0 cannot be halted or flushed by a client
- * and the HCD has no transfer timeout (ADR 0008). An interface stop/start does not help.
+ * through the public API and the HCD has no transfer timeout (ADR 0008). An interface
+ * stop/start does not help; the EP0 cancel of US-157 (Ep0Cancel) brings the callback.
  *
  * @param[in] hid_dev_handle HID device handle.
  *
@@ -366,6 +367,39 @@ int hid_host_device_get_in_error(hid_host_device_handle_t hid_dev_handle, int *b
  * @return the status, or 0 if none failed that way or hid_dev_handle is invalid
  */
 int hid_host_device_get_last_ctrl_status(hid_host_device_handle_t hid_dev_handle);
+
+/**
+ * @brief [esp32-nut, US-157] USB device handle and interrupt IN endpoint address of the
+ *        interface.
+ *
+ * Ep0Cancel uses them to find the EP0 default pipe of the device and to check the
+ * device_t layout of the USBH before canceling a stuck control transfer (ADR 0008).
+ *
+ * @param[in] hid_dev_handle HID device handle.
+ * @param[out] dev_hdl USB device handle of the parent device.
+ * @param[out] ep_in bEndpointAddress of the interrupt IN endpoint.
+ *
+ * @return
+ *      - ESP_OK on success
+ *      - ESP_ERR_INVALID_ARG if an argument is NULL or hid_dev_handle is invalid
+ *      - ESP_ERR_INVALID_STATE if the interface has no parent device or no interrupt IN
+ */
+esp_err_t hid_host_device_get_usb_ids(hid_host_device_handle_t hid_dev_handle,
+                                      usb_device_handle_t *dev_hdl, uint8_t *ep_in);
+
+#if defined(NUT_TEST_EP0_CANCEL) && NUT_TEST_EP0_CANCEL
+/**
+ * @brief [esp32-nut, US-157] Test build only: hook called by every control transfer right
+ *        after its submit, on the requesting task, with the device lock held.
+ */
+typedef void (*hid_host_test_ctrl_hook_t)(usb_device_handle_t dev_hdl);
+void hid_host_test_set_after_ctrl_submit(hid_host_test_ctrl_hook_t hook);
+/**
+ * @brief [esp32-nut, US-157] Test build only: usb_transfer_status_t of the last control
+ *        transfer that ran with the hook set, -1 if it timed out.
+ */
+int hid_host_test_last_ctrl_status(void);
+#endif
 
 /**
  * @brief [esp32-nut, review M5] Read a string descriptor of the device (GET_DESCRIPTOR on EP0).

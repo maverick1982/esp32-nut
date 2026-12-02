@@ -23,6 +23,7 @@
 #include "DiagSweep.h"
 #include "EnumWatchdog.h"
 #include "PortCyclePolicy.h"
+#include "StuckCancelPolicy.h"
 #include "PortPowerOnRetry.h"
 #include "QxDesyncPolicy.h"
 #include "DriverRegistry.h"
@@ -152,6 +153,8 @@ public:
 
     // USB port power cycles since the boot that recovered a stuck control transfer (US-122)
     uint32_t getPortCyclesSinceBoot() const { return _port_cycles.cyclesSinceBoot(); }
+    // Stuck control transfers canceled on EP0 since the boot (US-157)
+    uint32_t getEp0CancelsSinceBoot() const { return _stat_ep0_cancels; }
 
     const std::vector<HIDUsageDef>& getUsages() const override { return _hid_parser.getUsages(); }
     const HIDUsageDef* getUsageDef(uint32_t usage) const override { return _hid_parser.getUsageDef(usage); }
@@ -522,6 +525,16 @@ private:
 
     // Stuck control transfer recovered with a USB port power cycle (US-122): poll task only
     PortCyclePolicy _port_cycles;
+    // First step for a stuck control transfer: cancel it on EP0 (US-157): poll task only.
+    // The claim checks once whether the cancel is available on this device (Ep0Cancel).
+    StuckCancelPolicy _stuck_cancel;
+    uint32_t _stat_ep0_cancels = 0;       // EP0 cancels since the boot (not reset by logStats)
+    uint32_t _stat_ep0_cancels_win = 0;   // EP0 cancels of the traffic summary
+    bool _ep0_cancel_ok = false;
+    usb_device_handle_t _ep0_dev = nullptr;
+    uint8_t _ep0_ep_in = 0;
+    bool _ep0_unavailable_logged = false; // the WARN once per boot
+    void noteEp0CancelUnavailable(const char* why);
     // Power on of the root port after any cycle, retried until accepted (issue #78): poll task only
     PortPowerOnRetry _port_power;
     // Q* replies out of step with the commands (US-141): poll task only. The reset runs at
@@ -529,7 +542,10 @@ private:
     QxDesyncPolicy _qx_desync;
     bool _qx_reset_due = false;
 #if defined(NUT_TEST_STUCK_CYCLE) && NUT_TEST_STUCK_CYCLE
-    static const uint32_t TEST_STUCK_EVERY_MS = 90000;
+#ifndef NUT_TEST_STUCK_EVERY_MS
+#define NUT_TEST_STUCK_EVERY_MS 90000 // -DNUT_TEST_STUCK_EVERY_MS=... for a shorter bench run
+#endif
+    static const uint32_t TEST_STUCK_EVERY_MS = NUT_TEST_STUCK_EVERY_MS;
     uint32_t _test_stuck_at = 0;    // last time the pipe was not proven, or a cycle waited
     bool _test_stuck_active = false; // simulated stuck transfer, until the cycle starts
 #endif
@@ -550,6 +566,20 @@ private:
     static const uint32_t TEST_PORT_OFF_MS = 7000; // NUT_TEST_RECONNECT_BRIDGE=2
     uint32_t _test_bridge_at = 0;   // last time the data was not fresh, or a drop-off ran
     uint32_t _test_port_on_at = 0;  // =2: when the port goes on again, 0 = not off
+#endif
+#if defined(NUT_TEST_EP0_CANCEL) && NUT_TEST_EP0_CANCEL
+    // Test build (US-157): every TEST_EP0_CANCEL_EVERY_MS with the pipe proven, the next
+    // control transfer is canceled on EP0 right after its submit (hid_host test hook)
+#ifndef NUT_TEST_EP0_CANCEL_EVERY_MS
+#define NUT_TEST_EP0_CANCEL_EVERY_MS 90000 // -DNUT_TEST_EP0_CANCEL_EVERY_MS=... for a shorter bench run
+#endif
+    static const uint32_t TEST_EP0_CANCEL_EVERY_MS = NUT_TEST_EP0_CANCEL_EVERY_MS;
+    static USBHostUPS* s_test_ep0_owner;
+    static void testEp0CancelHook(usb_device_handle_t dev);
+    void serviceTestEp0Cancel(uint32_t now);
+    uint32_t _test_ep0_at = 0;            // last time the pipe was not proven, or a cancel ran
+    bool _test_ep0_armed = false;         // hook set, waiting for the next control transfer
+    std::atomic<int> _test_ep0_result{-1}; // Ep0CancelResult of the hook, -1 none yet
 #endif
 
     UPSData _ups_data;

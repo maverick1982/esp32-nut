@@ -65,6 +65,7 @@ static void buildReferenceDoc(const UsbDiagSnapshot& s, JsonDocument& doc, bool 
     link["input_watchdog"] = s.input_watchdog;
     link["port_cycles"] = s.port_cycles;
     link["port_off_refused"] = s.port_off_refused;
+    link["ep0_cancels"] = s.ep0_cancels; // US-157, after port_off_refused
     link["incomplete_input_reports"] = s.incomplete_input_reports;
     link["ep_in_mps"] = s.ep_in_mps;
 
@@ -274,8 +275,21 @@ void test_numeric_limits(void) {
     s.input_recoveries = UINT8_MAX;
     s.port_cycles = UINT32_MAX;
     s.port_off_refused = UINT32_MAX;
+    s.ep0_cancels = UINT32_MAX;
     s.incomplete_input_reports = UINT32_MAX;
     s.ep_in_mps = UINT16_MAX;
+    assertSameAsReference(s);
+}
+
+// US-157: the EP0 cancels since the boot, after the refused port power offs (US-159)
+void test_ep0_cancels_follow_port_off_refused(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    s.port_cycles = 3;
+    s.port_off_refused = 2;
+    s.ep0_cancels = 40;
+    std::string got = writeChunked(s, 64);
+    TEST_ASSERT_TRUE(got.find("\"port_cycles\": 3,\r\n    \"port_off_refused\": 2,\r\n    \"ep0_cancels\": 40,\r\n")
+                     != std::string::npos);
     assertSameAsReference(s);
 }
 
@@ -687,6 +701,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_odd_descriptor_and_line_breaks);
     RUN_TEST(test_reports_edge_cases);
     RUN_TEST(test_numeric_limits);
+    RUN_TEST(test_ep0_cancels_follow_port_off_refused);
     RUN_TEST(test_without_read_only_export_read_is_added);
     RUN_TEST(test_on_demand_report);
     RUN_TEST(test_empty_on_demand_report);
