@@ -1,6 +1,8 @@
 #include <unity.h>
 #include <string.h>
+#include <cstdio>
 #include <functional>
+#include <string>
 #include "QxRequestBox.h"
 
 // US-137 (review of US-136, point 1): the Q* request box of the host, extracted from
