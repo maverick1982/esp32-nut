@@ -5,6 +5,23 @@
 
 static const char* kNamespace = "nutovr";
 static const char* kKeyList = "list";
+static const char* kKeyIgnoreLb = "ignorelb";
+
+bool NvsNutOverrideStore::loadIgnoreLb() {
+    Preferences prefs;
+    if (!NvsNamespace::beginRead(prefs, kNamespace)) return false;
+    bool on = prefs.isKey(kKeyIgnoreLb) && prefs.getUChar(kKeyIgnoreLb, 0) != 0;
+    prefs.end();
+    return on;
+}
+
+bool NvsNutOverrideStore::saveIgnoreLb(bool on) {
+    Preferences prefs;
+    if (!prefs.begin(kNamespace, false)) return false;
+    bool ok = prefs.putUChar(kKeyIgnoreLb, on ? 1 : 0) == 1;
+    prefs.end();
+    return ok;
+}
 
 void NvsNutOverrideStore::load(std::vector<NutOverride>& out) {
     out.clear();

@@ -64,6 +64,7 @@ static void buildReferenceDoc(const UsbDiagSnapshot& s, JsonDocument& doc, bool 
     link["input_recoveries"] = s.input_recoveries;
     link["input_watchdog"] = s.input_watchdog;
     link["port_cycles"] = s.port_cycles;
+    link["port_off_refused"] = s.port_off_refused;
     link["incomplete_input_reports"] = s.incomplete_input_reports;
     link["ep_in_mps"] = s.ep_in_mps;
 
@@ -233,6 +234,18 @@ void test_input_watchdog_flag(void) {
     TEST_ASSERT_TRUE(writeChunked(s, 64).find("\"input_watchdog\": false") != std::string::npos);
 }
 
+// US-159: link.port_off_refused, the power offs refused by ESP-IDF, right after port_cycles
+void test_port_off_refused_after_port_cycles(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    s.port_cycles = 3;
+    s.port_off_refused = 2;
+    assertSameAsReference(s);
+    std::string got = writeChunked(s, 64);
+    TEST_ASSERT_TRUE(got.find("\"port_cycles\": 3,\r\n    \"port_off_refused\": 2,") != std::string::npos);
+    s.port_off_refused = 0;
+    TEST_ASSERT_TRUE(writeChunked(s, 64).find("\"port_off_refused\": 0") != std::string::npos);
+}
+
 void test_odd_descriptor_and_line_breaks(void) {
     UsbDiagSnapshot s = baseSnapshot();
     s.descriptor_hex = "0123456789abcdef0123456789abcdef0123456789abcde";  // 47 cifre: due righe e una cifra sola
@@ -260,6 +273,7 @@ void test_numeric_limits(void) {
     s.input_period_ms = UINT32_MAX;
     s.input_recoveries = UINT8_MAX;
     s.port_cycles = UINT32_MAX;
+    s.port_off_refused = UINT32_MAX;
     s.incomplete_input_reports = UINT32_MAX;
     s.ep_in_mps = UINT16_MAX;
     assertSameAsReference(s);
@@ -407,6 +421,29 @@ void test_qx_absent_keeps_hid_export(void) {
     s.qx.exchanges.push_back(qxExchange("Q1\r", "(229.0\r", 7, 10, 20, ""));
     assertSameAsReference(s);
     TEST_ASSERT_TRUE(writeChunked(s, 64).find("\"qx\"") == std::string::npos);
+}
+
+// US-158: con ignorelb spento l'export resta quello di prima
+void test_low_battery_absent_when_off(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    s.lb_method = "charge";
+    assertSameAsReference(s);
+    TEST_ASSERT_TRUE(writeChunked(s, 64).find("\"low_battery\"") == std::string::npos);
+}
+
+// US-158: con ignorelb acceso, l'oggetto low_battery dopo export_read con il metodo in uso
+void test_low_battery_when_on(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    s.ignorelb = true;
+    s.lb_method = "none";
+    std::string got = writeChunked(s, 7);
+    TEST_ASSERT_TRUE(got.find("\"failed\": 0\r\n  },\r\n  \"low_battery\": {\r\n    \"ignorelb\": true,\r\n"
+                              "    \"method\": \"none\"\r\n  },\r\n  \"scenarios\": [") != std::string::npos);
+    s.lb_method = "charge+runtime";
+    JsonDocument doc;
+    TEST_ASSERT_TRUE(deserializeJson(doc, writeChunked(s, 64)) == DeserializationError::Ok);
+    TEST_ASSERT_TRUE(doc["low_battery"]["ignorelb"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("charge+runtime", doc["low_battery"]["method"]);
 }
 
 // UPS Q* riconosciuto dalla tabella ma senza trasporto portato (US-132): solo il trasporto,
@@ -646,6 +683,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_escaped_strings_same_bytes);
     RUN_TEST(test_driver_none_and_flags);
     RUN_TEST(test_input_watchdog_flag);
+    RUN_TEST(test_port_off_refused_after_port_cycles);
     RUN_TEST(test_odd_descriptor_and_line_breaks);
     RUN_TEST(test_reports_edge_cases);
     RUN_TEST(test_numeric_limits);
@@ -655,6 +693,8 @@ int main(int argc, char** argv) {
     RUN_TEST(test_on_demand_reports_merged_by_key);
     RUN_TEST(test_interrupted_and_reading_states);
     RUN_TEST(test_qx_absent_keeps_hid_export);
+    RUN_TEST(test_low_battery_absent_when_off);
+    RUN_TEST(test_low_battery_when_on);
     RUN_TEST(test_qx_without_driver);
     RUN_TEST(test_qx_two_exchanges);
     RUN_TEST(test_qx_control_bytes_and_truncated);

@@ -106,7 +106,14 @@ public:
     // "max_description_length", "overrides": [{key, value, description, ups_value}]}.
     // ups_value è il valore reale dell'UPS per la chiave (per device.mfr/model/serial quello
     // di ups.*), null se l'UPS non la fornisce o non è connesso
-    static String nutOverridesJson(const std::vector<NutOverride>& list, IUpsSource* usb_ups);
+    // US-158: anche "ignorelb": {"on", "method": "charge"|"runtime"|"charge+runtime"|"none"|
+    // "unknown", "missing": [chiavi delle due coppie assenti]}; "unknown" (e missing vuoto)
+    // con l'UPS scollegato
+    static String nutOverridesJson(const std::vector<NutOverride>& list, IUpsSource* usb_ups,
+                                   bool ignorelb = false);
+    // POST /api/nut/ignorelb: {"on": bool}. 0 con on compilato, altrimenti 400
+    // {"error":"Invalid request"}
+    static int checkIgnoreLbBody(const String& body, bool& on, String& response);
     // POST /api/nut/overrides: {"overrides": [{key, value, description?}]} sostituisce la
     // lista. 0 con next compilato; body oltre MAX_OVERRIDES_BODY_LENGTH, JSON non valido,
     // overrides non array o voce senza key/value stringa (description, se c'è, stringa) →
@@ -166,6 +173,11 @@ public:
     // "Disconnected". US-132: a recognised but unsupported UPS gives status
     // "Not supported yet" and unsupported = IUpsSource::unsupportedDevice()
     static void upsStatusJson(JsonObject ups, IUpsSource* src);
+    // "time" of GET /api/system-status, for the clock row of the sidebar: synced (the board has
+    // a valid time) and zone (IANA name of the Time settings); with synced also local ("HH:MM" in
+    // that zone) and abbr ("CET"). Without a valid time local and abbr are left out
+    static void clockStatusJson(JsonObject clock, bool synced, const String& zone, const String& local,
+                                const String& abbr);
     // "network.links" of GET /api/config (US-112): the links of the board profile, "wifi"
     // then "ethernet"
     static void networkLinksJson(JsonArray links, const BoardConfig& board);

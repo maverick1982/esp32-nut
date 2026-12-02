@@ -121,6 +121,12 @@ public:
     // estimate (US-146, #128), any task: W and VA, 0 for none. Applied by the poll task at
     // the next poll and to every new UPSData (USB reconnection, port power cycle)
     void setCustomPowerNominals(float real_w, float apparent_va);
+    // ignorelb of the NUT Server tab and the custom values it compares (US-158, #159), any
+    // task: applied at once to the data (ups.status changes at the next read) and to every
+    // new UPSData (USB reconnection, port power cycle)
+    void setLowBatteryRule(const LowBatteryRule& rule);
+    // The pairs ignorelb can compare on the current data, with the missing keys (US-158)
+    LowBatteryMethod lowBatteryMethod(String& missing) const override;
     // True while a Q* driver is bound (Board Settings shows its section); detected is the
     // claimed protocol ("Megatec 0.10"), empty before a claim
     bool qxDriverInfo(String& detected) const;
@@ -356,6 +362,12 @@ private:
     // One power on attempt of the root port cycle; then the slow retries of the poll loop
     void tryRootPortPowerOn(uint32_t now);
     void servicePortPowerOn(uint32_t now);
+    // A device enumerated on an ENABLED port: no more power on attempts. After a power off
+    // refused for a pending connection the hub enumerates the UPS without a cycle, and
+    // hub_root_start() would refuse every attempt (US-159, PortPowerOffGuard.h). Only with
+    // the HCD port ENABLED: an event queued before the cycle must not cancel a power on that
+    // waits for the port to leave RECOVERY, or the port would stay off
+    void cancelPortPowerOn();
     // LinkMonitor asked for a restart with a control transfer stuck in the stack (US-122)
     void recoverStuckTransfer(uint32_t now);
     // After a port cycle: true when the poll must not go on (US-122)
@@ -402,6 +414,12 @@ private:
     uint32_t _power_nominals_gen = 0;
     uint32_t _power_nominals_applied = 0;
     void applyPowerNominals();
+    // ignorelb (US-158), under _mutex: the rule given to every new UPSData, and the method of
+    // the last WARN/INFO line (-1: none yet), so a line is written only when it changes
+    LowBatteryRule _lb_rule;
+    int8_t _lb_logged = -1;
+    // Poll task: the WARN/INFO line when the pairs ignorelb can compare change
+    void logLowBatteryMethod();
     // Interface being closed by the loopTask: its synchronous DISCONNECTED is not queued
     volatile hid_host_device_handle_t _self_close_handle;
     volatile uint32_t _dropped_events;

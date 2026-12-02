@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <cmath>
+#include "UPSData.h"
 
 /**
  * Custom variables of the NUT Server page (US-115), with the semantics of override.<var>
@@ -15,7 +16,8 @@
  * UPS, or adds the variable when the UPS does not report it, and the variable becomes
  * immutable (no RW flag). They apply to the NUT server only: the dashboard and the board
  * logic keep the real values, except ups.realpower.nominal and ups.power.nominal, which also
- * feed the ups.realpower estimate (powerNominals(), US-146). Upstream checks nothing on the
+ * feed the ups.realpower estimate (powerNominals(), US-146), and the battery.charge(.low) /
+ * battery.runtime(.low) keys ignorelb compares (lowBatteryRule(), US-158). Upstream checks nothing on the
  * name; here the key must look like a NUT variable and the keys the server builds itself are
  * refused.
  */
@@ -75,10 +77,12 @@ inline bool isPrintableText(const char* s, size_t max_len) {
 }
 
 // Variables the server builds itself: the status (and its internal ups.status.* keys),
-// device.type and the driver.parameter.* published for the overrides
+// device.type, the driver.parameter.* published for the overrides and the driver.flag.*
+// (driver.flag.ignorelb, US-158)
 inline bool isProtectedKey(const char* key) {
     return equalsIgnoreCase(key, "ups.status") || startsWithIgnoreCase(key, "ups.status.") ||
-           equalsIgnoreCase(key, "device.type") || startsWithIgnoreCase(key, "driver.parameter.");
+           equalsIgnoreCase(key, "device.type") || startsWithIgnoreCase(key, "driver.parameter.") ||
+           startsWithIgnoreCase(key, "driver.flag.");
 }
 
 // At least two dot-separated parts of letters, digits, '_' and '-'. Upper case is allowed:
@@ -201,6 +205,23 @@ inline void powerNominals(const std::vector<NutOverride>& list, float& real_w, f
     if (o && parsePositiveNumber(o->value, v)) real_w = v;
     o = find(list, "ups.power.nominal");
     if (o && parsePositiveNumber(o->value, v)) apparent_va = v;
+}
+
+// ignorelb and the custom values of the keys it compares (US-158, #159), copied as they are:
+// UPSData compares them as strtol() integers, as dstate.c. The other exception, with
+// powerNominals(), to "the board logic keeps the real values"
+inline LowBatteryRule lowBatteryRule(const std::vector<NutOverride>& list, bool ignorelb) {
+    LowBatteryRule r;
+    r.ignorelb = ignorelb;
+    const NutOverride* o = find(list, "battery.charge");
+    if (o) r.charge = o->value;
+    o = find(list, "battery.charge.low");
+    if (o) r.charge_low = o->value;
+    o = find(list, "battery.runtime");
+    if (o) r.runtime = o->value;
+    o = find(list, "battery.runtime.low");
+    if (o) r.runtime_low = o->value;
+    return r;
 }
 
 // Saved form: [{"k": key, "v": value, "d": description}] in the order of the list

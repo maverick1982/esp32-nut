@@ -24,6 +24,8 @@ public:
     UPSDataLock getUPSData() const override { hostCalls++; return UPSDataLock(data, this); }
     bool isConnected() const override { hostCalls++; return connected; }
     String getUPSStatusString() const override { return connected ? "OL" : "UNKNOWN"; }
+    // As USBHostUPS (US-158): the pairs of ignorelb on the data and the rule of the mock
+    LowBatteryMethod lowBatteryMethod(String& missing) const override { return UPSData::lowBatteryMethod(data, &missing); }
     bool setBeeper(bool enable) override { return true; }
     bool supportsBeeperToggle() const override { return true; }
     // As GenericDriver (US-079): the commands of the genericHid2Nut() rows
@@ -1926,6 +1928,69 @@ void test_overrides_json_without_ups() {
     TEST_ASSERT_EQUAL(0, doc["overrides"].size());
 }
 
+// --- US-158: ignorelb in GET /api/nut/overrides and POST /api/nut/ignorelb ---
+
+static String lbMethodOf(bool on, JsonDocument& doc) {
+    deserializeJson(doc, WebApiJson::nutOverridesJson(std::vector<NutOverride>(), &mockHost, on));
+    return String(doc["ignorelb"]["method"].as<const char*>());
+}
+
+void test_overrides_json_ignorelb_methods() {
+    JsonDocument doc;
+    // Default (callers of before): off; no pair on the data
+    deserializeJson(doc, WebApiJson::nutOverridesJson(std::vector<NutOverride>(), &mockHost));
+    TEST_ASSERT_FALSE(doc["ignorelb"]["on"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("none", doc["ignorelb"]["method"]);
+    JsonArray missing = doc["ignorelb"]["missing"].as<JsonArray>();
+    TEST_ASSERT_EQUAL(4, missing.size());
+    TEST_ASSERT_EQUAL_STRING("battery.charge", missing[0]);
+    TEST_ASSERT_EQUAL_STRING("battery.runtime.low", missing[3]);
+
+    mockHost.data.set("battery.charge", "80");
+    LowBatteryRule r;
+    r.ignorelb = true;
+    r.charge_low = "40";
+    mockHost.data.setLowBatteryRule(r);
+    TEST_ASSERT_EQUAL_STRING("charge", lbMethodOf(true, doc).c_str());
+    TEST_ASSERT_TRUE(doc["ignorelb"]["on"].as<bool>());
+    TEST_ASSERT_EQUAL(2, doc["ignorelb"]["missing"].size());
+    TEST_ASSERT_EQUAL_STRING("battery.runtime", doc["ignorelb"]["missing"][0]);
+
+    mockHost.data.set("battery.runtime", "600");
+    mockHost.data.set("battery.runtime.low", "120");
+    TEST_ASSERT_EQUAL_STRING("charge+runtime", lbMethodOf(true, doc).c_str());
+    TEST_ASSERT_EQUAL(0, doc["ignorelb"]["missing"].size());
+
+    mockHost.data.remove("battery.charge");
+    TEST_ASSERT_EQUAL_STRING("runtime", lbMethodOf(true, doc).c_str());
+    TEST_ASSERT_EQUAL_STRING("battery.charge", doc["ignorelb"]["missing"][0]);
+}
+
+void test_overrides_json_ignorelb_unknown_without_ups() {
+    JsonDocument doc;
+    mockHost.connected = false;
+    TEST_ASSERT_EQUAL_STRING("unknown", lbMethodOf(true, doc).c_str());
+    TEST_ASSERT_EQUAL(0, doc["ignorelb"]["missing"].size());
+    deserializeJson(doc, WebApiJson::nutOverridesJson(std::vector<NutOverride>(), nullptr, true));
+    TEST_ASSERT_EQUAL_STRING("unknown", doc["ignorelb"]["method"]);
+    TEST_ASSERT_TRUE(doc["ignorelb"]["on"].as<bool>());
+}
+
+void test_ignorelb_body() {
+    bool on = false;
+    String response;
+    TEST_ASSERT_EQUAL(0, WebApiJson::checkIgnoreLbBody("{\"on\":true}", on, response));
+    TEST_ASSERT_TRUE(on);
+    TEST_ASSERT_EQUAL(0, WebApiJson::checkIgnoreLbBody("{\"on\":false}", on, response));
+    TEST_ASSERT_FALSE(on);
+    TEST_ASSERT_EQUAL(400, WebApiJson::checkIgnoreLbBody("{\"on\":\"yes\"}", on, response));
+    TEST_ASSERT_EQUAL_STRING("{\"error\":\"Invalid request\"}", response.c_str());
+    TEST_ASSERT_EQUAL(400, WebApiJson::checkIgnoreLbBody("{\"on\":1}", on, response));
+    TEST_ASSERT_EQUAL(400, WebApiJson::checkIgnoreLbBody("{}", on, response));
+    TEST_ASSERT_EQUAL(400, WebApiJson::checkIgnoreLbBody("not json", on, response));
+    TEST_ASSERT_EQUAL(400, WebApiJson::checkIgnoreLbBody("", on, response));
+}
+
 // --- US-146: _realpower_estimate in GET /api/ups-vars ---
 
 static void estimateFrom(float custom_w, float custom_va) {
@@ -2453,6 +2518,37 @@ void test_time_json_without_time(void) {
     TEST_ASSERT_EQUAL_STRING("waiting", doc["status"]["state"].as<const char*>());
 }
 
+// "time" of /api/system-status: the clock row of the sidebar
+
+void test_clock_status_json_with_time(void) {
+    JsonDocument doc;
+    WebApiJson::clockStatusJson(doc["time"].to<JsonObject>(), true, String("Asia/Jakarta"), String("14:05"), String("WIB"));
+    TEST_ASSERT_TRUE(doc["time"]["synced"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("Asia/Jakarta", doc["time"]["zone"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("14:05", doc["time"]["local"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("WIB", doc["time"]["abbr"].as<const char*>());
+}
+
+void test_clock_status_json_without_time(void) {
+    JsonDocument doc;
+    // Without a valid time there is no local time or abbreviation, not empty ones; the zone stays
+    // so the page can still tell a zone left on UTC
+    WebApiJson::clockStatusJson(doc["time"].to<JsonObject>(), false, String("UTC"), String(), String());
+    TEST_ASSERT_FALSE(doc["time"]["synced"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("UTC", doc["time"]["zone"].as<const char*>());
+    TEST_ASSERT_TRUE(doc["time"]["local"].isNull());
+    TEST_ASSERT_TRUE(doc["time"]["abbr"].isNull());
+}
+
+void test_clock_status_json_zone_utc_with_time(void) {
+    JsonDocument doc;
+    // The case the sidebar warns about: a valid time with the zone still on UTC
+    WebApiJson::clockStatusJson(doc["time"].to<JsonObject>(), true, String("UTC"), String("07:05"), String("UTC"));
+    TEST_ASSERT_TRUE(doc["time"]["synced"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("UTC", doc["time"]["zone"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("07:05", doc["time"]["local"].as<const char*>());
+}
+
 void test_time_json_zones(void) {
     TimeStatusView v = { TimeState::Waiting, false, String(), String(), String(), 0 };
     JsonDocument doc;
@@ -2732,6 +2828,9 @@ int main(int argc, char **argv) {
     UNITY_BEGIN();
     RUN_TEST(test_overrides_json_with_ups_values);
     RUN_TEST(test_overrides_json_without_ups);
+    RUN_TEST(test_overrides_json_ignorelb_methods);
+    RUN_TEST(test_overrides_json_ignorelb_unknown_without_ups);
+    RUN_TEST(test_ignorelb_body);
     RUN_TEST(test_ups_vars_estimate_custom_watts);
     RUN_TEST(test_ups_vars_estimate_custom_va);
     RUN_TEST(test_ups_vars_estimate_ups_watts);
@@ -2884,6 +2983,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_remote_log_defaults);
     RUN_TEST(test_time_json_with_time);
     RUN_TEST(test_time_json_without_time);
+    RUN_TEST(test_clock_status_json_with_time);
+    RUN_TEST(test_clock_status_json_without_time);
+    RUN_TEST(test_clock_status_json_zone_utc_with_time);
     RUN_TEST(test_time_json_zones);
     RUN_TEST(test_time_body_full_update);
     RUN_TEST(test_time_body_partial_keeps_the_rest);

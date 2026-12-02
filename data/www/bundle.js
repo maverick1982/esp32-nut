@@ -547,7 +547,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const CV_ICON_PEN = '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/>';
     const CV_KEY_RE = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$/;
     const CV_ASCII_RE = /^[\x20-\x7E]*$/;
-    const cvState = { list: [], max: 16, maxValue: 64, maxDesc: 64, editing: -1, busy: false, highlight: null };
+    const cvState = { list: [], max: 16, maxValue: 64, maxDesc: 64, editing: -1, busy: false, highlight: null,
+        // US-158: ignorelb and the pairs it can compare (method: charge, runtime, charge+runtime, none, unknown)
+        ignorelb: { on: false, method: 'unknown', missing: [] }, lbBusy: false };
 
     function cvProtected(key) {
         const k = key.toLowerCase();
@@ -724,11 +726,83 @@ document.addEventListener('DOMContentLoaded', () => {
                 row.classList.add(entry && entry.ups_value === null ? 'pulse-add' : 'pulse');
             }
         }
+        cvRenderIgnoreLb();
         cvRefreshForm();
+    }
+
+    // US-158: the ignorelb switch and the warning when the UPS LB is kept
+    function cvRenderIgnoreLb() {
+        const box = document.getElementById('cv-ignorelb');
+        if (!box) return;
+        const lb = cvState.ignorelb;
+        box.checked = lb.on;
+        box.disabled = cvState.lbBusy;
+        const state = document.getElementById('cv-ignorelb-state');
+        state.textContent = lb.on ? 'On' : 'Off';
+        state.classList.toggle('on', lb.on);
+        const warn = document.getElementById('cv-ignorelb-warn');
+        let text = '';
+        if (lb.on && lb.method === 'none') {
+            // A threshold helps only where the UPS reports the value it is compared with
+            const has = k => !lb.missing.includes(k);
+            const fixable = (has('battery.charge') && !has('battery.charge.low')) ||
+                            (has('battery.runtime') && !has('battery.runtime.low'));
+            text = `The UPS does not report ${lb.missing.join(', ')}: the UPS low battery is kept.` +
+                (fixable ? ' Add the threshold as a custom variable below.' : '');
+        } else if (lb.on && lb.method === 'unknown') {
+            text = 'Connect the UPS to check which values are available.';
+        }
+        document.getElementById('cv-ignorelb-warn-text').textContent = text;
+        warn.hidden = text === '';
+    }
+
+    function cvApplyIgnoreLb(json) {
+        const lb = json && json.ignorelb;
+        if (!lb || typeof lb !== 'object') return;
+        cvState.ignorelb = {
+            on: lb.on === true,
+            method: typeof lb.method === 'string' ? lb.method : 'unknown',
+            missing: Array.isArray(lb.missing) ? lb.missing.filter(k => typeof k === 'string') : []
+        };
+    }
+
+    async function cvSaveIgnoreLb(on) {
+        const before = cvState.ignorelb.on;
+        cvState.lbBusy = true;
+        cvRenderIgnoreLb();
+        let error = null;
+        try {
+            const res = await apiFetch('/api/nut/ignorelb', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ on })
+            });
+            let json = null;
+            try { json = await res.json(); } catch (e) { json = null; }
+            if (!res.ok) {
+                error = (json && typeof json.error === 'string') ? json.error : 'Failed to save ignorelb';
+            } else if (!cvApply(json)) {
+                error = 'Failed to save ignorelb';
+            }
+        } catch (err) {
+            error = 'Failed to save ignorelb';
+        }
+        cvState.lbBusy = false;
+        if (error) {
+            cvState.ignorelb.on = before;
+            cvRender();
+            cvShowError(error, null);
+            return;
+        }
+        cvHideError();
+        cvRender();
+        cvShowOk(on ? 'ignorelb on: low battery now comes from the thresholds.'
+                    : 'ignorelb off: the UPS low battery is used again.');
     }
 
     function cvApply(json) {
         if (!json || !Array.isArray(json.overrides)) return false;
+        cvApplyIgnoreLb(json);
         if (Number.isFinite(json.max)) cvState.max = json.max;
         if (Number.isFinite(json.max_value_length)) cvState.maxValue = json.max_value_length;
         if (Number.isFinite(json.max_description_length)) cvState.maxDesc = json.max_description_length;
@@ -864,6 +938,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (e.key === 'Escape' && cvState.editing >= 0) cvCancelEdit();
         });
         document.getElementById('cv-cancel').addEventListener('click', cvCancelEdit);
+        // US-158: saved at once, as the switches of Board Settings
+        document.getElementById('cv-ignorelb').addEventListener('change', (e) => cvSaveIgnoreLb(e.target.checked));
         ['cv-key', 'cv-value', 'cv-desc'].forEach(id => document.getElementById(id).addEventListener('input', () => {
             if (!document.getElementById('cv-error').hidden) cvHideError();
             cvRefreshForm();
@@ -2059,9 +2135,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (elStatus) elStatus.innerText = data['ups.status'] || '--';
 
         if (elCharge) {
-            const charge = data['battery.charge'] || 0;
-            elCharge.innerText = charge;
-            if (barCharge) barCharge.style.width = `${charge}%`;
+            const charge = data['battery.charge'];
+            elCharge.innerText = charge ?? '--';
+            if (barCharge) barCharge.style.width = `${charge ?? 0}%`;
         }
 
         if (elLoad) {
@@ -3185,6 +3261,77 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // Clock row of the sidebar, from "time" of /api/system-status: green when the board has the
+    // network time and a zone other than UTC, amber when the time is missing or the zone is still
+    // UTC (what a full erase leaves, and why the times in the logs look wrong). No "time"
+    // (older firmware) shows "--". A click opens the Time settings
+    function renderTime(data) {
+        const lbl = document.getElementById('lbl-time');
+        const ind = document.getElementById('ind-time');
+        const item = document.getElementById('status-time');
+        if (!lbl || !ind || !item) return;
+        const t = data && data.time;
+        let text = 'Time: --';
+        let cls = 'off';
+        let title = '';
+        if (t && t.synced === true && typeof t.local === 'string') {
+            const zone = typeof t.zone === 'string' && t.zone !== '' ? t.zone : 'UTC';
+            text = 'Time: ' + t.local + (t.abbr ? ' ' + t.abbr : '');
+            if (zone === 'UTC') {
+                cls = 'warning';
+                title = 'The time zone is UTC. Click to choose yours in the Time settings.';
+            } else {
+                cls = 'success';
+                title = 'Board time in ' + zone + '. Click to open the Time settings.';
+            }
+        } else if (t) {
+            text = 'Time: not synced';
+            cls = 'warning';
+            title = 'The board has no network time (NTP off, no internet, or still starting). The times in the logs need it. Click to open the Time settings.';
+        }
+        lbl.textContent = text;
+        ind.className = 'status-indicator ' + cls;
+        if (title) item.title = title;
+        else item.removeAttribute('title');
+    }
+
+    const statusTime = document.getElementById('status-time');
+    if (statusTime) {
+        // Stops the scroll of the last click, if it is still running
+        let stopTimeScroll = null;
+        const openTimeSettings = () => {
+            if (stopTimeScroll) stopTimeScroll();
+            const tab = document.querySelector('.tab[data-target="board"]');
+            if (tab) tab.click();
+            // The Board page fills in as its data arrives and the layout moves: scroll to the Time
+            // section a few times, and stop as soon as the user does something (wheel, touch,
+            // mouse button, also on the scrollbar, or a key such as PageDown). The listeners start
+            // after the current event, so the click or the Enter that opened the settings does
+            // not stop it, and are removed with the last scroll
+            const userEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+            const timers = [];
+            const stop = () => {
+                timers.forEach(clearTimeout);
+                userEvents.forEach(ev => window.removeEventListener(ev, stop, true));
+                stopTimeScroll = null;
+            };
+            timers.push(setTimeout(() => {
+                userEvents.forEach(ev => window.addEventListener(ev, stop, { capture: true, passive: true }));
+            }, 0));
+            const delays = [150, 900, 2200];
+            delays.forEach((ms, i) => timers.push(setTimeout(() => {
+                const section = document.getElementById('time-section');
+                if (section) section.scrollIntoView({ block: 'start' });
+                if (i === delays.length - 1) stop();
+            }, ms)));
+            stopTimeScroll = stop;
+        };
+        statusTime.addEventListener('click', openTimeSettings);
+        statusTime.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTimeSettings(); }
+        });
+    }
+
     let statusInFlight = false;
     // "Ethernet" on boards without Wi-Fi, from /api/system-status (US-092)
     let networkLabel = 'Wi-Fi';
@@ -3220,6 +3367,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             renderDiagnostics(data);
             renderUptime(data);
+            renderTime(data);
             checkFirmwareRelease();
             renderNetworkStatus(data.network);
 
@@ -3262,6 +3410,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (lblUps) lblUps.textContent = 'UPS: Offline';
             if (indUps) indUps.className = 'status-indicator danger';
             renderUptime(null);
+            renderTime(null);
             renderNetworkOffline();
         } finally {
             statusInFlight = false;

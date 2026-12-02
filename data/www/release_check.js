@@ -12,6 +12,7 @@
     const GITHUB = 'https://github.com/';
     const KEY_PREFIX = 'esp32nut.release.';
     const MAX_PART = 0xFFFFFF;
+    const DEFAULT_ENV = 'esp32-s3-standard';
     const inflight = {};
 
     // Same grammar as FirmwareVersion.h: "vX.Y.Z" or "vX.Y.Z-rcN". null when not a release version
@@ -82,7 +83,7 @@
         const assets = (Array.isArray(json.assets) ? json.assets : [])
             .filter((a) => a && typeof a.name === 'string' && typeof a.browser_download_url === 'string' &&
                 a.browser_download_url.indexOf(GITHUB) === 0)
-            .map((a) => ({ name: a.name, url: a.browser_download_url }));
+            .map((a) => ({ name: a.name, url: a.browser_download_url, size: typeof a.size === 'number' ? a.size : 0 }));
         return {
             ok: true,
             tag: json.tag_name,
@@ -164,6 +165,17 @@
         return assets.find((a) => a && a.name === name) || null;
     }
 
+    // firmware.bin of this board in the versioned folder of the web installer site (GitHub
+    // Pages), the same file as the release file. null for a pre-release, which is not published there
+    function pagesUrl(repo, tag, template) {
+        const v = parse(tag);
+        // The environment is the part of the file name between the tag and "-ota.bin"; the ESP32-S3 name has none
+        const m = /^esp32-nut-\{tag\}(?:-([A-Za-z0-9-]+))?-ota\.bin$/.exec(typeof template === 'string' ? template : '');
+        if (!validRepo(repo) || !v || v.prerelease || !m) return null;
+        const parts = repo.split('/');
+        return 'https://' + parts[0].toLowerCase() + '.github.io/' + parts[1] + '/' + tag + '/' + (m[1] || DEFAULT_ENV) + '/firmware.bin';
+    }
+
     const pad2 = (n) => String(n).padStart(2, '0');
 
     // Local time of this browser: "HH:MM"
@@ -196,5 +208,5 @@
         }
     }
 
-    window.ReleaseCheck = { parse, compare, isNewer, latest, cached, assetFor, errorText, dateTime };
+    window.ReleaseCheck = { parse, compare, isNewer, latest, cached, assetFor, pagesUrl, errorText, dateTime };
 })();

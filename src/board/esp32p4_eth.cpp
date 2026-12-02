@@ -1,12 +1,13 @@
 #include "board/board.h"
 
 // ESP32-P4 with RMII Ethernet on the Espressif reference design: Waveshare ESP32-P4-ETH
-// (also the PoE version) and its clones. IP101 PHY at address 1, MDC 31, MDIO 52, PHY
-// reset 51, 50 MHz RMII clock in on GPIO 50. The RMII data pins are the fixed ones of
-// the P4 EMAC. No Wi-Fi, no status LED.
+// (also the PoE version), Waveshare ESP32-P4-NANO (#119) and other boards wired the same
+// way. IP101 PHY at address 1, MDC 31, MDIO 52, PHY reset 51, 50 MHz RMII clock in on
+// GPIO 50. The RMII data pins are the fixed ones of the P4 EMAC. No Wi-Fi, no status LED.
 // USB: the UPS goes on the USB 2.0 OTG High-Speed port (4-pin header J3 on the
-// Waveshare board). The Full-Speed controller is not offered: the ESP-IDF 5.5 USB Host
-// Library supports only the High-Speed one on the P4.
+// Waveshare ESP32-P4-ETH, USB-A socket on the ESP32-P4-NANO). The Full-Speed controller
+// is not offered: the ESP-IDF 5.5 USB Host Library supports only the High-Speed one on
+// the P4.
 static const BoardConfig ESP32P4_ETH = {
     "esp32p4_eth",
     "ESP32-P4 Ethernet (Waveshare ESP32-P4-ETH)",

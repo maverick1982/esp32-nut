@@ -110,6 +110,13 @@
                     <div class="status-indicator warning" id="ind-ups"></div>
                     <span id="lbl-ups">UPS: --</span>
                 </div>
+                <!-- Board clock: green with the network time and a zone other than UTC, amber otherwise
+                     (a zone left on UTC after a reset is the usual cause of a wrong time in the logs);
+                     click opens the Time settings -->
+                <div class="status-item status-link" id="status-time" role="button" tabindex="0">
+                    <div class="status-indicator off" id="ind-time"></div>
+                    <span id="lbl-time">Time: --</span>
+                </div>
                 <!-- US-142: time since boot; the title carries the last reset and restart -->
                 <div class="status-item" id="status-uptime">
                     <div class="status-indicator off"></div>
@@ -590,9 +597,39 @@
                     <p class="auth-lead cv-lead">NUT clients (upsc, Home Assistant, PeaNUT) see these values in place
                         of the ones reported by the UPS, or as extra variables when the UPS does not report them, like
                         <code>override.*</code> in <code>ups.conf</code>. The UPS Telemetry page shows them next to the
-                        real UPS values; the board logic keeps using the real ones. Exception:
+                        real UPS values; the board logic keeps using the real ones. Exceptions:
                         <code>ups.realpower.nominal</code> (W) and <code>ups.power.nominal</code> (VA) also give the
-                        board an estimate of <code>ups.realpower</code> from the load, when the UPS does not measure it.</p>
+                        board an estimate of <code>ups.realpower</code> from the load, when the UPS does not measure it;
+                        with ignorelb on, <code>battery.charge.low</code> and <code>battery.runtime.low</code> also set
+                        the low battery of the board.</p>
+
+                    <!-- US-158: ignorelb of ups.conf. Saved at once with POST /api/nut/ignorelb -->
+                    <div class="board-row cv-ignorelb" id="cv-ignorelb-row">
+                        <div class="board-label">
+                            <span class="board-name">Ignore the UPS low battery (ignorelb)</span>
+                            <span class="board-hint">Low battery (LB) is set when <code>battery.charge</code> falls
+                                below <code>battery.charge.low</code>, or <code>battery.runtime</code> below
+                                <code>battery.runtime.low</code>, as with <code>ignorelb</code> in
+                                <code>ups.conf</code>. Set the thresholds as custom variables below. It applies to NUT
+                                clients, the dashboard and the automatic shutdown.</span>
+                        </div>
+                        <div class="board-control led-toggle">
+                            <label class="switch">
+                                <input type="checkbox" id="cv-ignorelb" aria-label="Ignore the UPS low battery (ignorelb)">
+                                <span class="slider"></span>
+                            </label>
+                            <span class="led-state" id="cv-ignorelb-state">Off</span>
+                        </div>
+                    </div>
+
+                    <!-- US-158: ignorelb on without a pair to compare, or UPS not connected -->
+                    <div class="auth-alert warning" id="cv-ignorelb-warn" role="note" hidden>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="10" />
+                            <path d="M12 8v4M12 16h.01" />
+                        </svg>
+                        <span id="cv-ignorelb-warn-text"></span>
+                    </div>
 
                     <!-- GET /api/nut/overrides failed -->
                     <div class="auth-alert" id="cv-load-error" role="alert" hidden>
@@ -903,7 +940,8 @@
                                         (OB LB), the board sends shutdown.default once, also with no NUT client
                                         connected. The threshold is battery.charge.low / battery.runtime.low of the
                                         UPS, in the <button type="button" class="inline-link" data-goto="settings">UPS
-                                        Settings tab</button>. Whether the UPS turns back on when power returns
+                                        Settings tab</button>, or the custom variables when ignorelb is on in the
+                                        NUT Server tab. Whether the UPS turns back on when power returns
                                         depends on the model.</span>
                                 </div>
                                 <div class="board-control led-toggle">

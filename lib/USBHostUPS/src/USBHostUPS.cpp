@@ -7,6 +7,7 @@
 #include "FirstData.h"
 #include "QxDriver.h"
 #include "QxUsbTransports.h"
+#include "PortPowerOffGuard.h"
 #include <stdarg.h>
 #include <math.h>
 #include "esp_task_wdt.h"
@@ -456,6 +457,7 @@ void USBHostUPS::service() {
                         (now - _diag_last_at) < _driver->requestSpacingMs();
     if (!diag_spacing) _driver->poll(_ups_data, now); // on this transport (DriverDispatch::attach)
     logOnlineDischarge(now);
+    logLowBatteryMethod();
     // After the poll, so the poll goes first when both are due
     serviceDiagRead();
 
@@ -530,11 +532,13 @@ void USBHostUPS::handleEvent(const HidEvent& ev) {
     switch (ev.type) {
     case HidEvent::CONNECTED:
         _enum_seen = true;
+        cancelPortPowerOn();
         log("INFO", "HID Device Connected event");
         claimInterface(ev.handle);
         break;
     case HidEvent::OPEN_FAILED:
         _enum_seen = true; // enumerated: the HID driver saw it
+        cancelPortPowerOn();
         log("ERROR", "hid_host_device_open failed");
         break;
     case HidEvent::INPUT_REPORT:
@@ -795,6 +799,8 @@ void USBHostUPS::releaseBoundState() {
     _in_restart_pending = false;
     _ups_data = UPSData();
     _ups_data.setCustomPowerNominals(_custom_real_w, _custom_apparent_va); // US-146
+    _ups_data.setLowBatteryRule(_lb_rule); // US-158
+    _lb_logged = -1;
     _device_product = "";
     if (_driver) { delete _driver; _driver = nullptr; }
     _hid_parser = HIDParser();
@@ -1011,6 +1017,42 @@ void USBHostUPS::applyPowerNominals() {
         (double)real_w, (double)apparent_va);
 }
 
+void USBHostUPS::setLowBatteryRule(const LowBatteryRule& rule) {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    // Turned on: the line of the pairs is written again at the next poll. A save of the
+    // custom variables writes it only when the pairs change
+    if (rule.ignorelb && !_lb_rule.ignorelb) _lb_logged = -1;
+    _lb_rule = rule;
+    _ups_data.setLowBatteryRule(rule);
+}
+
+LowBatteryMethod USBHostUPS::lowBatteryMethod(String& missing) const {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    return UPSData::lowBatteryMethod(_ups_data, &missing);
+}
+
+// The lines of main.c after the first upsdrv_updateinfo() (US-158), written when the pairs
+// change instead of once: here the data and the custom variables change while running
+void USBHostUPS::logLowBatteryMethod() {
+    if (!_first_data_ready || isDataStale()) return;
+    LowBatteryMethod method;
+    String missing;
+    {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
+        if (!_lb_rule.ignorelb) return;
+        method = UPSData::lowBatteryMethod(_ups_data, &missing);
+        if (_lb_logged == (int8_t)method) return;
+        _lb_logged = (int8_t)method;
+    }
+    if (method == LowBatteryMethod::NONE) {
+        // Short: log() formats into 160 bytes and missing can hold the four keys
+        log("WARN", "[USB] ignorelb: no charge or runtime pair (missing %s), UPS LB kept", missing.c_str());
+        return;
+    }
+    if (method != LowBatteryMethod::RUNTIME) log("INFO", "[USB] ignorelb: using 'battery.charge' to set battery low state");
+    if (method != LowBatteryMethod::CHARGE) log("INFO", "[USB] ignorelb: using 'battery.runtime' to set battery low state");
+}
+
 bool USBHostUPS::qxDriverInfo(String& detected) const {
     std::lock_guard<std::recursive_mutex> lock(_mutex);
     const QxDriver* q = _driver ? _driver->qx() : nullptr;
@@ -1206,8 +1248,22 @@ int USBHostUPS::configuredDeviceCount() const {
 // Poll task, _op_mutex held: the pause blocks no request of ours. The power on is refused
 // until the HCD port is out of RECOVERY (the device freed): retried every 50 ms for 3 s here,
 // then every second from service() (PortPowerOnRetry, issue #78).
+// A power off refused by ESP-IDF (pending port event, or a port already off) no longer reaches
+// the assert of hub_root_stop(): HcdPowerOffWrap.cpp accepts it and counts it, and the cycle
+// goes on as after an accepted one (US-159, issue #120, PortPowerOffGuard.h).
 void USBHostUPS::cycleRootPort() {
+    const uint32_t refused = portOffRefusedCount();
     esp_err_t err = usb_host_lib_set_root_port_power(false);
+    if (portOffRefusedCount() != refused) {
+        const PortPowerOffGuard::Refusal r = portOffLastRefusal();
+#if defined(NUT_TEST_PORT_OFF_REFUSED) && NUT_TEST_PORT_OFF_REFUSED
+        if (portOffRefusalSimulated()) {
+            log("WARN", "[TEST] Simulated port power off refusal (NUT_TEST_PORT_OFF_REFUSED)");
+        }
+#endif
+        log("WARN", "[USB] USB port power off refused (%s): %s",
+            PortPowerOffGuard::refusalName(r), PortPowerOffGuard::refusalExplanation(r));
+    }
     if (err != ESP_OK) {
         log("WARN", "[USB] USB port power off failed: %s", esp_err_to_name(err));
         return;
@@ -1219,6 +1275,13 @@ void USBHostUPS::cycleRootPort() {
         if (wait) vTaskDelay(pdMS_TO_TICKS(wait));
         now = millis();
         tryRootPortPowerOn(now);
+    }
+}
+
+void USBHostUPS::cancelPortPowerOn() {
+    if (_port_power.pending() && rootPortEnabled()) {
+        _port_power.cancel();
+        log("INFO", "[USB] USB port already on with the UPS enumerated: power on attempts stopped");
     }
 }
 
@@ -1985,10 +2048,13 @@ void USBHostUPS::snapshotUSBDiagnostics(UsbDiagSnapshot& s) {
     s.input_recoveries = _in_wd.recoveries();
     s.input_watchdog = DriverDispatch::inputWatchdogActive(_driver, (_quirks & QUIRK_NO_INTERRUPT_PIPE) != 0);
     s.port_cycles = _port_cycles.cyclesSinceBoot();
+    s.port_off_refused = portOffRefusedCount();
     s.incomplete_input_reports = _in_reasm.dropped();
     s.ep_in_mps = _ep_in_mps;
 
     s.export_read = diagReadStatus();
+    s.ignorelb = _lb_rule.ignorelb; // US-158
+    s.lb_method = lowBatteryMethodName(UPSData::lowBatteryMethod(_ups_data));
 
     s.reports.clear();
     s.reports.reserve(_cached_reports.size() + _diag.results().size());

@@ -107,6 +107,16 @@ String WebApiJson::generateUpsVars(IUpsSource* usb_ups, const std::vector<NutOve
     return String(out_std.c_str());
 }
 
+void WebApiJson::clockStatusJson(JsonObject clock, bool synced, const String& zone, const String& local,
+                                 const String& abbr) {
+    clock["synced"] = synced;
+    clock["zone"] = zone.c_str();
+    if (synced) {
+        clock["local"] = local.c_str();
+        clock["abbr"] = abbr.c_str();
+    }
+}
+
 void WebApiJson::upsStatusJson(JsonObject ups, IUpsSource* src) {
     if (src && src->isConnected()) {
         {
@@ -784,13 +794,32 @@ void WebApiJson::hostnameJson(JsonObject out, const String& in_use, const String
     out["default"] = def;
 }
 
-String WebApiJson::nutOverridesJson(const std::vector<NutOverride>& list, IUpsSource* usb_ups) {
+String WebApiJson::nutOverridesJson(const std::vector<NutOverride>& list, IUpsSource* usb_ups, bool ignorelb) {
     JsonDocument doc;
     doc["max"] = (unsigned)NutOverrides::MAX_COUNT;
     doc["max_value_length"] = (unsigned)NutOverrides::MAX_VALUE_LENGTH;
     doc["max_description_length"] = (unsigned)NutOverrides::MAX_DESCRIPTION_LENGTH;
-    JsonArray arr = doc["overrides"].to<JsonArray>();
     bool connected = usb_ups && usb_ups->isConnected();
+    // US-158: the flag and the pairs it can compare on the current data
+    JsonObject lb = doc["ignorelb"].to<JsonObject>();
+    lb["on"] = ignorelb;
+    JsonArray missing_arr = lb["missing"].to<JsonArray>();
+    if (connected) {
+        String missing;
+        lb["method"] = lowBatteryMethodName(usb_ups->lowBatteryMethod(missing));
+        // "a, b, c" of UPSData::lowBatteryMethod() as an array
+        const char* p = missing.c_str();
+        while (*p) {
+            const char* comma = strstr(p, ", ");
+            size_t n = comma ? (size_t)(comma - p) : strlen(p);
+            missing_arr.add(std::string(p, n).c_str());
+            p += n;
+            if (comma) p += 2;
+        }
+    } else {
+        lb["method"] = "unknown";
+    }
+    JsonArray arr = doc["overrides"].to<JsonArray>();
     for (const auto& o : list) {
         JsonObject obj = arr.add<JsonObject>();
         obj["key"] = o.key;
@@ -809,6 +838,15 @@ String WebApiJson::nutOverridesJson(const std::vector<NutOverride>& list, IUpsSo
     std::string out;
     serializeJson(doc, out);
     return String(out.c_str());
+}
+
+int WebApiJson::checkIgnoreLbBody(const String& body, bool& on, String& response) {
+    JsonDocument req;
+    if (body.length() > 256 || deserializeJson(req, body.c_str())) return sendError(response, 400, "Invalid request");
+    JsonVariantConst v = req["on"];
+    if (!v.is<bool>()) return sendError(response, 400, "Invalid request");
+    on = v.as<bool>();
+    return 0;
 }
 
 int WebApiJson::checkNutOverridesBody(const String& body, std::vector<NutOverride>& next, String& response) {
