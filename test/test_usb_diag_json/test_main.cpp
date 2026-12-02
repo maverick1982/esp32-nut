@@ -64,6 +64,7 @@ static void buildReferenceDoc(const UsbDiagSnapshot& s, JsonDocument& doc, bool 
     link["input_recoveries"] = s.input_recoveries;
     link["input_watchdog"] = s.input_watchdog;
     link["port_cycles"] = s.port_cycles;
+    link["port_off_refused"] = s.port_off_refused;
     link["incomplete_input_reports"] = s.incomplete_input_reports;
     link["ep_in_mps"] = s.ep_in_mps;
 
@@ -233,6 +234,18 @@ void test_input_watchdog_flag(void) {
     TEST_ASSERT_TRUE(writeChunked(s, 64).find("\"input_watchdog\": false") != std::string::npos);
 }
 
+// US-159: link.port_off_refused, the power offs refused by ESP-IDF, right after port_cycles
+void test_port_off_refused_after_port_cycles(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    s.port_cycles = 3;
+    s.port_off_refused = 2;
+    assertSameAsReference(s);
+    std::string got = writeChunked(s, 64);
+    TEST_ASSERT_TRUE(got.find("\"port_cycles\": 3,\r\n    \"port_off_refused\": 2,") != std::string::npos);
+    s.port_off_refused = 0;
+    TEST_ASSERT_TRUE(writeChunked(s, 64).find("\"port_off_refused\": 0") != std::string::npos);
+}
+
 void test_odd_descriptor_and_line_breaks(void) {
     UsbDiagSnapshot s = baseSnapshot();
     s.descriptor_hex = "0123456789abcdef0123456789abcdef0123456789abcde";  // 47 cifre: due righe e una cifra sola
@@ -260,6 +273,7 @@ void test_numeric_limits(void) {
     s.input_period_ms = UINT32_MAX;
     s.input_recoveries = UINT8_MAX;
     s.port_cycles = UINT32_MAX;
+    s.port_off_refused = UINT32_MAX;
     s.incomplete_input_reports = UINT32_MAX;
     s.ep_in_mps = UINT16_MAX;
     assertSameAsReference(s);
@@ -669,6 +683,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_escaped_strings_same_bytes);
     RUN_TEST(test_driver_none_and_flags);
     RUN_TEST(test_input_watchdog_flag);
+    RUN_TEST(test_port_off_refused_after_port_cycles);
     RUN_TEST(test_odd_descriptor_and_line_breaks);
     RUN_TEST(test_reports_edge_cases);
     RUN_TEST(test_numeric_limits);

@@ -104,8 +104,42 @@ void test_millis_wrap(void) {
     TEST_ASSERT_FALSE(r.inFastWindow(start + R::OFF_MS + R::FAST_WINDOW_MS));
 }
 
+// US-159: a device enumerated after a power off refused for a pending connection
+void test_cancel_drops_the_pending_power_on(void) {
+    R r;
+    r.start(0);
+    r.cancel();
+    TEST_ASSERT_FALSE(r.pending());
+    TEST_ASSERT_FALSE(r.due(R::OFF_MS));
+    TEST_ASSERT_FALSE(r.due(R::OFF_MS + R::FAST_WINDOW_MS + R::SLOW_RETRY_MS * 10));
+    TEST_ASSERT_FALSE(r.inFastWindow(R::OFF_MS));
+    TEST_ASSERT_TRUE(O::DONE == r.onResult(false, R::OFF_MS));
+}
+
+void test_cancel_when_idle_does_nothing(void) {
+    R r;
+    r.cancel();
+    TEST_ASSERT_FALSE(r.pending());
+    TEST_ASSERT_FALSE(r.due(1000));
+}
+
+void test_start_after_cancel_works_again(void) {
+    R r;
+    r.start(0);
+    r.cancel();
+    r.start(5000);
+    TEST_ASSERT_TRUE(r.pending());
+    TEST_ASSERT_FALSE(r.due(5000 + R::OFF_MS - 1));
+    TEST_ASSERT_TRUE(r.due(5000 + R::OFF_MS));
+    TEST_ASSERT_TRUE(O::DONE == r.onResult(true, 5000 + R::OFF_MS));
+    TEST_ASSERT_EQUAL_UINT16(1, r.attempts());
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
+    RUN_TEST(test_cancel_drops_the_pending_power_on);
+    RUN_TEST(test_cancel_when_idle_does_nothing);
+    RUN_TEST(test_start_after_cancel_works_again);
     RUN_TEST(test_idle_until_started);
     RUN_TEST(test_first_attempt_after_off_pause);
     RUN_TEST(test_accepted_at_once);

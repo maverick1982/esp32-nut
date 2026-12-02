@@ -1,0 +1,363 @@
+schema: archetipo/plan/v2
+spec_code: US-159
+body: |-
+  ---
+  type: plan
+  title: "US-159: Ciclo della porta USB senza panic quando lo spegnimento viene rifiutato (#120) — Piano di implementazione"
+  description: "Piano di implementazione per US-159"
+  tags: [plan, implementation, US-159]
+  ---
+  # US-159: Ciclo della porta USB senza panic quando lo spegnimento viene rifiutato (#120) — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-02
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-001 — Gestione USB Host
+  **Priorità:** HIGH | **Punti:** 3
+
+  Vedi la spec US-159, con i criteri 2 e 3 modificati il 2026-12-02. Quando lo spegnimento della porta root viene rifiutato, la scheda non deve andare in panic e non deve riprovare a spegnerla. Lascia una riga WARN con lo stato della porta e conta il rifiuto in un nuovo campo `port_off_refused` delle USB Diagnostics. Quando lo spegnimento riesce, il ciclo resta quello di oggi.
+
+  **Branch:** `fix/issue-120-port-off-assert` da `main` (ec5ec7f). Nei commit "Refs #120".
+
+  ---
+
+  ## Soluzione tecnica
+
+  L'assert si trova in `hub_root_stop()` (IDF 5.5.5, `components/usb/hub.c:666`), compilata nella `libusb.a` precompilata di pioarduino 55.03.312-1, quindi non possiamo modificarla. Ma `hub.c.obj` chiama `hcd_port_command` come simbolo esterno: `nm` dà `U hcd_port_command` nelle librerie esp32s3, esp32p4 ed esp32p4_es. Con `-Wl,--wrap=hcd_port_command` ogni chiamata dell'hub passa da un nostro `__wrap_hcd_port_command`. È lo stesso meccanismo già usato per `esp_core_dump_write` (`src/core/crash_diag.cpp`) e `dhcp_set_ntp_servers` (`src/network/dhcp_ntp_capture.cpp`).
+
+  - **Il wrapper tocca solo `HCD_PORT_CMD_POWER_OFF`.** Tutti gli altri comandi (RESET, DISABLE, POWER_ON, SUSPEND, RESUME) passano invariati a `__real_hcd_port_command`. In IDF 5.5.5 l'unico punto che chiede `POWER_OFF` è `hub_root_stop()` (verificato con grep su `components/usb/*.c`).
+  - **Se `__real` restituisce un errore per POWER_OFF, il wrapper restituisce `ESP_OK`.** Così l'`assert(ret == ESP_OK)` non può scattare. Il rifiuto viene classificato leggendo `hcd_port_get_state()` (simbolo globale di `hcd_dwc.c.obj`):
+    - `NOT_POWERED` → **ALREADY_OFF**: la porta è già spenta, e l'hub l'ha già segnata `NOT_POWERED`. Stato coerente: la riaccensione funziona.
+    - `RECOVERY` → **RECOVERY**: l'ISR ha registrato una disconnessione, un errore o un sovraccarico (`_intr_hdlr_hprt`, hcd_dwc.c:771-830) che la task della lib non ha ancora gestito. Quando lo gestisce, l'hub trova `root_port_state == NOT_POWERED` (impostato da `hub_root_stop()` prima della chiamata). Allora segnala il device come sparito e, dopo `root_port_recycle()`, chiama `hcd_port_recover()`, che riporta la porta a `NOT_POWERED`. Non la riaccende, perché `root_state == NOT_POWERED` (hub.c:460-475). È lo stesso percorso di oggi dopo uno spegnimento riuscito, e `PortPowerOnRetry` aspetta già che finisca.
+    - qualsiasi altro stato → **PENDING_EVENT**: con `event_pending` attivo e una porta non in `RECOVERY`, l'evento è un collegamento (l'ISR non cambia lo stato per `CONN`). L'hub lo gestisce: reset, nuovo device, `ENABLED`. L'UPS si enumera senza ciclo, e il `PortPowerOnRetry` rimasto in attesa va annullato all'enumerazione (vedi sotto).
+  - **Perché non riprovare.** Con la porta in `RECOVERY`, un nuovo `POWER_OFF` la porterebbe a `NOT_POWERED`. Poi, quando l'USBH libera il device, `root_port_recycle()` (hub.c:480-497) trova uno stato diverso da `ENABLED` o `RECOVERY` e chiama `abort()`. Spostare lo spegnimento nella task della lib restringerebbe la finestra senza chiuderla, perché l'ISR può arrivare tra `usb_host_lib_handle_events()` e il comando. Accettare il rifiuto è l'unica via che non lascia una finestra.
+  - **Logica pura in `lib/USBHostUPS/src/PortPowerOffGuard.h`** (header-only, come `PortPowerOnRetry.h`): costanti di `hcd_port_cmd_t` e `hcd_port_state_t` copiate da IDF 5.5.5 `components/usb/private_include/hcd.h` (header privato, assente dalle include di Arduino), `classify()` e `refusalName()`. Il wrapper vive in `lib/USBHostUPS/src/HcdPowerOffWrap.cpp`, compilato solo con `ESP_PLATFORM`. Conta i rifiuti in un `std::atomic<uint32_t>` e salva l'ultima classe in un `std::atomic<uint8_t>`. Non scrive log: gira dentro `hub_root_stop()` e deve restare minimo.
+  - **`USBHostUPS::cycleRootPort()`** legge il contatore prima e dopo `usb_host_lib_set_root_port_power(false)`. Se è cambiato scrive `WARN [USB] USB port power off refused (<classe>): <spiegazione>` e prosegue con la riaccensione di oggi. Il rifiuto conta come ciclo: `PortCyclePolicy`, `EnumWatchdog` e `_stat_port_cycles` non cambiano.
+  - **`PortPowerOnRetry::cancel()`**: all'enumerazione di un device (dove si imposta `_enum_seen = true`) la riaccensione in sospeso si annulla. Nel caso PENDING_EVENT l'hub è `ENABLED` e `hub_root_start()` rifiuterebbe per sempre, con un WARN "power on refused" fuorviante ogni volta. Un device enumerato dimostra che la porta è accesa. Il caso normale non cambia, perché lì la riaccensione è già riuscita prima dell'enumerazione.
+  - **Diagnostica:** `UsbDiagSnapshot::port_off_refused` (rifiuti dall'avvio) e la chiave `port_off_refused` in `UsbDiagJson.cpp`, subito dopo `port_cycles`. La pagina della web UI non mostra il campo: è nell'export, come `port_cycles`.
+  - **Build di test** `-DNUT_TEST_PORT_OFF_REFUSED=1`, da usare insieme a `-DNUT_TEST_STUCK_CYCLE=1`: dopo uno spegnimento accettato, il wrapper registra comunque un rifiuto ALREADY_OFF (lo stato è davvero `NOT_POWERED`). Serve a provare sulla scheda tutta la catena wrapper → contatore → WARN → export. La gara vera (evento ISR tra due istruzioni) non si può riprodurre a comando. I rami RECOVERY e PENDING_EVENT sono coperti dai test nativi e dall'analisi dei sorgenti.
+  - **Link:** il flag va in `build_flags` di `[esp32s3_common]` e della sezione P4 (accanto a `--wrap=esp_core_dump_write`), quindi vale per tutti e quattro gli ambienti della CI. Va verificato con `objdump` che `hub_root_stop` chiami `__wrap_hcd_port_command`.
+  - **ADR 0015:** breve, documenta la deviazione dalla semantica di IDF (rifiuto di POWER_OFF accettato) e la condizione di revisione: a ogni aggiornamento di pioarduino o IDF bisogna ricontrollare hub.c, hcd.h e il link del wrap.
+  - **Dopo il merge:** ribasare `feature/us-157-ep0-cancel`, che aggiunge `ep0_cancels` accanto a `port_cycles` (conflitto di contesto atteso), e la pila `fix/issue-36-enum-delay` → `feature/us-140-reconnect-bridge` → `fix/issue-163-hotplug-v2`.
+
+  ---
+
+  ## Strategia di test
+
+  Test nativi sulla logica pura, verifica del link sull'ELF, prova sulla scheda della catena di log e diagnostica, e regressione dei cicli reali sull'Eaton.
+
+  - `test_port_power_off_guard` (nuovo): `classify()` per tutti gli otto stati HCD con rifiuto, più l'esito accettato. `refusalName()` dà un nome stabile per ogni classe. Le costanti coincidono con i valori di `hcd.h` (POWER_OFF = 1, NOT_POWERED = 0, RECOVERY = 7).
+  - `test_port_power_retry` (esteso): `cancel()` azzera `pending()`, dopo `cancel()` `due()` è falso, e `cancel()` senza un ciclo in corso non ha effetti.
+  - `test_usb_diag_json` (esteso): `port_off_refused` compare dopo `port_cycles`, anche con `UINT32_MAX`.
+  - Suite nativa completa verde e build dei quattro ambienti (`esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`).
+  - Link: `objdump -d` di `firmware.elf` mostra in `<hub_root_stop>` una chiamata a `__wrap_hcd_port_command`, su S3 e su P4.
+  - Prova sull'Eaton 3S, solo con il consenso esplicito dell'utente: build `NUT_TEST_STUCK_CYCLE` + `NUT_TEST_PORT_OFF_REFUSED`, con almeno tre cicli. Per ogni ciclo il System Log mostra la riga WARN, l'UPS torna, l'export riporta `port_off_refused` uguale al numero dei cicli, e nessun `PANIC` né `Last crash`. Poi la build normale con `NUT_TEST_STUCK_CYCLE`: niente riga WARN, cicli come in US-122.
+  - Nessun test e2e: nessuna superficie utente nuova, niente demo video.
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-12-02_
+tasks:
+  - id: TASK-01
+    title: PortPowerOffGuard.h (classificazione del rifiuto) e PortPowerOnRetry::cancel()
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** logica pura, compilabile nei test nativi, per classificare un rifiuto di `HCD_PORT_CMD_POWER_OFF`, e annullamento della riaccensione in sospeso.
+
+      **Leggere:**
+      - `lib/USBHostUPS/src/PortPowerOnRetry.h` (stile, commenti, header-only);
+      - `~/.platformio/packages/framework-espidf/components/usb/private_include/hcd.h`, righe 32-41 (`hcd_port_state_t`) e 93-101 (`hcd_port_cmd_t`);
+      - `~/.platformio/packages/framework-espidf/components/usb/hcd_dwc.c`, righe 1225-1239 (`_port_cmd_power_off`), 1451-1490 (`hcd_port_command`), 771-830 (`_intr_hdlr_hprt`);
+      - `~/.platformio/packages/framework-espidf/components/usb/hub.c`, righe 414-497 e 651-668.
+
+      **Passi:**
+      1. Creare `lib/USBHostUPS/src/PortPowerOffGuard.h` con include guard e `<stdint.h>`, e un commento di testa che riassume la causa (#120, assert hub.c:666) e il motivo per cui non si riprova (abort in `root_port_recycle()`, hub.c:493).
+      2. `namespace PortPowerOffGuard`:
+         - `static const int CMD_POWER_OFF = 1;` e `enum HcdState : uint8_t { NOT_POWERED = 0, DISCONNECTED = 1, DISABLED = 2, RESETTING = 3, SUSPENDED = 4, RESUMING = 5, ENABLED = 6, RECOVERY = 7 };`, con un commento "copia di IDF 5.5.5 private_include/hcd.h: ricontrollare a ogni aggiornamento di pioarduino";
+         - `enum class Refusal : uint8_t { NONE, ALREADY_OFF, RECOVERY, PENDING_EVENT };`
+         - `inline Refusal classify(bool accepted, int hcdState)`: `NONE` se `accepted`, `ALREADY_OFF` se `NOT_POWERED`, `RECOVERY` se `RECOVERY`, altrimenti `PENDING_EVENT`;
+         - `inline const char* refusalName(Refusal)`: "none", "NOT_POWERED", "RECOVERY", "pending event";
+         - `inline const char* refusalExplanation(Refusal)`: "the port was already off", "the USB stack completes the disconnection", "a port event is pending, the USB stack handles it first" (stringa vuota per NONE).
+      3. In `PortPowerOnRetry.h` aggiungere `void cancel() { _pending = false; }`, con un commento: un device enumerato dimostra che la porta è accesa (US-159, caso PENDING_EVENT).
+
+      **Non modificare:** il comportamento esistente di `PortPowerOnRetry` (start, onResult, finestre).
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/PortPowerOffGuard.h — nuovo, logica pura
+      - lib/USBHostUPS/src/PortPowerOnRetry.h — metodo cancel()
+
+      ## Verifica
+      Compila con i test di TASK-02.
+
+      ## Criteri di Completamento
+      - [ ] Le costanti coincidono con `hcd.h` di IDF 5.5.5
+      - [ ] `classify()` non restituisce mai una classe che chieda un nuovo spegnimento (non esiste un'azione RETRY)
+      - [ ] `cancel()` lascia invariati gli altri metodi
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-01
+  - id: TASK-02
+    title: 'Test nativi: test_port_power_off_guard e cancel() in test_port_power_retry'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire con test nativi la classificazione e l'annullamento.
+
+      **Leggere:** `test/test_port_power_retry/test_main.cpp` (struttura Unity, include).
+
+      **Passi:**
+      1. Creare `test/test_port_power_off_guard/test_main.cpp`:
+         - accettato → `NONE` per ogni stato;
+         - rifiuto con `NOT_POWERED` → `ALREADY_OFF`, con `RECOVERY` → `RECOVERY`;
+         - rifiuto con DISCONNECTED, DISABLED, RESETTING, SUSPENDED, RESUMING, ENABLED → `PENDING_EVENT`;
+         - stato fuori dall'enum (es. 42) → `PENDING_EVENT`;
+         - valori delle costanti: `CMD_POWER_OFF == 1`, `NOT_POWERED == 0`, `RECOVERY == 7`;
+         - `refusalName` e `refusalExplanation` non nulli per ogni classe.
+      2. In `test/test_port_power_retry/test_main.cpp` aggiungere i test: `cancel()` dopo `start()` → `pending()` falso e `due()` falso anche oltre `OFF_MS`; `cancel()` senza ciclo → nessun effetto; un `start()` dopo `cancel()` funziona come prima.
+
+      ## File Coinvolti
+      - test/test_port_power_off_guard/test_main.cpp — nuovo
+      - test/test_port_power_retry/test_main.cpp — test di cancel()
+
+      ## Verifica
+      `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native -f test_port_power_off_guard -f test_port_power_retry`
+
+      ## Criteri di Completamento
+      - [ ] I due gruppi di test sono verdi
+      - [ ] Tutti gli otto stati HCD sono coperti
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-02
+  - id: TASK-03
+    title: Wrapper __wrap_hcd_port_command e flag di link per tutti gli ambienti
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** intercettare i comandi HCD dell'hub e accettare il rifiuto di POWER_OFF, così che `hub_root_stop()` non arrivi mai all'assert.
+
+      **Leggere:**
+      - `src/core/crash_diag.cpp`, righe 40-55 (stile di un wrap esistente);
+      - `platformio.ini`, righe 27-32 e 75-79 (`build_flags` con `--wrap`);
+      - `lib/USBHostUPS/src/PortPowerOffGuard.h` (TASK-01).
+
+      **Passi:**
+      1. Creare `lib/USBHostUPS/src/HcdPowerOffWrap.cpp`, tutto dentro `#if defined(ESP_PLATFORM)`:
+         - `extern "C"`: `typedef void* hcd_port_handle_t;`, `esp_err_t __real_hcd_port_command(hcd_port_handle_t, int);`, `int hcd_port_get_state(hcd_port_handle_t);` (enum C = int nell'ABI, commento con il riferimento a hcd.h);
+         - due `static std::atomic<uint32_t> s_refused{0}` e `std::atomic<uint8_t> s_last{0}`;
+         - `extern "C" esp_err_t __wrap_hcd_port_command(hcd_port_handle_t port, int cmd)`: se `cmd != PortPowerOffGuard::CMD_POWER_OFF` restituisce `__real_hcd_port_command(port, cmd)`. Altrimenti chiama `__real`; se il risultato è `ESP_OK` restituisce `ESP_OK`. Se no classifica con `classify(false, hcd_port_get_state(port))`, incrementa `s_refused`, salva la classe in `s_last` e restituisce `ESP_OK`;
+         - con `NUT_TEST_PORT_OFF_REFUSED` attivo, dopo un `ESP_OK` registra comunque `classify(false, hcd_port_get_state(port))` (atteso ALREADY_OFF) e imposta un `std::atomic<bool> s_simulated`;
+         - niente log, niente attese, niente lock dentro il wrapper (commento: gira dentro `hub_root_stop()`, fuori dalle sezioni critiche dell'hub);
+         - funzioni pubbliche `uint32_t portOffRefusedCount()`, `PortPowerOffGuard::Refusal portOffLastRefusal()`, `bool portOffRefusalSimulated()`, dichiarate in fondo a `PortPowerOffGuard.h` sotto `#if defined(ESP_PLATFORM)`.
+      2. In `platformio.ini` aggiungere `-Wl,--wrap=hcd_port_command`, con un commento "US-159, #120: POWER_OFF rifiutato senza assert in hub_root_stop", in `[esp32s3_common]` e nella sezione `build_flags` delle P4 (riga 75 circa). Controllare che `arduino-nano-esp32`, `esp32-p4-eth` ed `esp32-p4-eth-v1` ereditino il flag; se un ambiente ridefinisce `build_flags`, aggiungerlo anche lì.
+
+      **Non modificare:** altri comandi HCD, i `--wrap` esistenti.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/HcdPowerOffWrap.cpp — nuovo
+      - lib/USBHostUPS/src/PortPowerOffGuard.h — dichiarazioni degli accessor (solo ESP)
+      - platformio.ini — flag di link
+
+      ## Verifica
+      `~/.platformio/penv/Scripts/pio.exe run -e esp32-s3-standard`, poi `xtensa-esp32s3-elf-objdump -d .pio/build/esp32-s3-standard/firmware.elf | awk '/<hub_root_stop>:/,/^$/' | grep __wrap_hcd_port_command` deve trovare la chiamata.
+
+      ## Criteri di Completamento
+      - [ ] Build S3 ok e `hub_root_stop` chiama `__wrap_hcd_port_command`
+      - [ ] Il wrapper restituisce `ESP_OK` per ogni esito di POWER_OFF e passa invariati gli altri comandi
+      - [ ] La suite nativa compila ancora (il file non entra nei test nativi)
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-03
+  - id: TASK-04
+    title: 'USBHostUPS: WARN sul rifiuto, cancel() all''enumerazione, port_off_refused nelle diagnostiche'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** rendere visibile il rifiuto e chiudere il caso PENDING_EVENT, senza cambiare il ciclo riuscito.
+
+      **Leggere:**
+      - `lib/USBHostUPS/src/USBHostUPS.cpp`: `cycleRootPort()` (righe 1241-1262), `tryRootPortPowerOn()` (1264-1283), i punti con `_enum_seen = true` (righe 533 e 538), `snapshotUSBDiagnostics()` (riga 2026 circa);
+      - `lib/USBHostUPS/src/UsbDiagSnapshot.h`, riga 126;
+      - `lib/WebApi/src/UsbDiagJson.cpp`, riga 296.
+
+      **Passi:**
+      1. Includere `PortPowerOffGuard.h` in `USBHostUPS.cpp`.
+      2. In `cycleRootPort()`: salvare `uint32_t refused = portOffRefusedCount();` prima di `usb_host_lib_set_root_port_power(false)`. Dopo la chiamata, se il contatore è cambiato:
+         - `log("WARN", "[USB] USB port power off refused (%s): %s", refusalName(last), refusalExplanation(last))`;
+         - con `NUT_TEST_PORT_OFF_REFUSED`, prima del WARN, se `portOffRefusalSimulated()` scrivere `WARN [TEST] Simulated port power off refusal (NUT_TEST_PORT_OFF_REFUSED)`.
+
+         Il resto della funzione (ramo `err != ESP_OK`, `_port_power.start`, finestra veloce) resta com'è. Aggiornare il commento sopra la funzione con il riferimento a US-159.
+      3. Nei due punti in cui si imposta `_enum_seen = true` per un device USB (righe 533 e 538, non il ramo seriale della riga 320) aggiungere `if (_port_power.pending()) _port_power.cancel();`, con un commento: caso PENDING_EVENT, l'hub ha enumerato senza ciclo e `hub_root_start()` rifiuterebbe per sempre.
+      4. `UsbDiagSnapshot.h`: `uint32_t port_off_refused = 0; // power offs refused by ESP-IDF since the boot (US-159)` dopo `port_cycles`.
+      5. `snapshotUSBDiagnostics()`: `s.port_off_refused = portOffRefusedCount();` (solo ESP, come il resto del file).
+      6. `UsbDiagJson.cpp`: `key(w, 2, "port_off_refused", false); num(w, s.port_off_refused);` subito dopo `port_cycles`.
+
+      **Non modificare:** `PortCyclePolicy`, `EnumWatchdog`, `_stat_port_cycles`, i messaggi esistenti del ciclo.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/USBHostUPS.cpp — WARN, cancel(), snapshot
+      - lib/USBHostUPS/src/UsbDiagSnapshot.h — campo port_off_refused
+      - lib/WebApi/src/UsbDiagJson.cpp — chiave JSON
+
+      ## Verifica
+      Build `esp32-s3-standard` ok; i test di TASK-05.
+
+      ## Criteri di Completamento
+      - [ ] Con lo spegnimento accettato non compare nessuna riga nuova
+      - [ ] Il rifiuto lascia un WARN con classe e spiegazione e il ciclo prosegue con la riaccensione
+      - [ ] L'enumerazione annulla una riaccensione in sospeso
+      - [ ] `port_off_refused` è nello snapshot e nel JSON dopo `port_cycles`
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-04
+  - id: TASK-05
+    title: 'Test nativi: port_off_refused in test_usb_diag_json'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare la nuova chiave dell'export.
+
+      **Leggere:** `test/test_usb_diag_json/test_main.cpp`, righe 60-70 e 255-270.
+
+      **Passi:**
+      1. Aggiungere `port_off_refused` all'oggetto atteso del test di struttura (accanto a `link["port_cycles"]`).
+      2. Nel test dei valori massimi impostare `s.port_off_refused = UINT32_MAX` e verificare il valore serializzato.
+      3. Verificare l'ordine: `port_off_refused` subito dopo `port_cycles`, se il test controlla l'ordine delle chiavi.
+
+      ## File Coinvolti
+      - test/test_usb_diag_json/test_main.cpp — nuova chiave
+
+      ## Verifica
+      `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native -f test_usb_diag_json`
+
+      ## Criteri di Completamento
+      - [ ] Test verde con la nuova chiave
+      - [ ] Il valore massimo viene serializzato senza troncamenti
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-05
+  - id: TASK-06
+    title: 'ADR 0015: rifiuto di POWER_OFF accettato tramite wrap di hcd_port_command'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** documentare la deviazione dalla semantica di ESP-IDF e quando va ricontrollata.
+
+      **Leggere:** `docs/adr/template.md`, `docs/adr/index.md`, `docs/adr/0008-non-blocking-hid-callbacks-and-control-pipe-recovery.md` (contesto del ciclo della porta).
+
+      **Passi:**
+      1. Creare `docs/adr/0015-hcd-power-off-refusal.md` dal template:
+         - **contesto:** il crash della #120, con il backtrace;
+         - **cause:** `event_pending` o porta già spenta;
+         - **alternative scartate:** spostare lo spegnimento nella task della lib (finestra residua), riprovare lo spegnimento (abort in `root_port_recycle()`), smontare e reinstallare l'host USB (troppo invasivo);
+         - **decisione:** wrap e classificazione;
+         - **conseguenze:** contatore, WARN, `cancel()`;
+         - **revisione:** a ogni aggiornamento di pioarduino o IDF ricontrollare hub.c (`hub_root_stop`, `root_port_recycle`, `root_port_req`), hcd.h (valori degli enum) e il link (`objdump`).
+      2. Aggiungere la riga in `docs/adr/index.md`.
+
+      ## File Coinvolti
+      - docs/adr/0015-hcd-power-off-refusal.md — nuovo
+      - docs/adr/index.md — indice
+
+      ## Verifica
+      Lettura: ogni affermazione cita file e riga di IDF 5.5.5.
+
+      ## Criteri di Completamento
+      - [ ] L'ADR spiega perché non si riprova
+      - [ ] L'indice punta al nuovo ADR
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-06
+  - id: TASK-07
+    title: 'Verifica: suite nativa, quattro build e chiamata al wrapper nell''ELF'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-04
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** prova che nulla si è rotto e che il wrap è attivo su tutte le schede.
+
+      **Passi:**
+      1. Suite nativa completa: `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native` (si può dividere in quattro gruppi in parallelo, vedi le note di progetto).
+      2. Build: `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`.
+      3. Per ogni ELF, `objdump -d` (xtensa-esp32s3-elf per S3 e Nano, riscv32-esp-elf per P4) e `awk '/<hub_root_stop>:/,/^$/'`: la chiamata deve andare a `__wrap_hcd_port_command`, non a `hcd_port_command`.
+      4. Annotare dimensione del firmware e differenza rispetto a main.
+      5. Scrivere i risultati in `docs/test-results/US-159/verification.md`.
+
+      ## File Coinvolti
+      - docs/test-results/US-159/verification.md — nuovo
+
+      ## Verifica
+      I comandi sopra.
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa verde, con il numero di test riportato
+      - [ ] Quattro build ok
+      - [ ] Wrap verificato nei quattro ELF
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-07
+  - id: TASK-08
+    title: 'Prova sull''Eaton 3S: catena del rifiuto simulato e regressione dei cicli reali'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** dimostrare sulla scheda la catena wrapper → WARN → export senza panic, e che i cicli reali funzionano come prima.
+
+      **Prerequisito:** sì esplicito dell'utente prima di toccare la scheda e l'UPS. Credenziali dal file indicato nelle note di progetto, senza stamparle.
+
+      **Passi:**
+      1. Build di test `esp32-s3-standard` con `-DNUT_TEST_STUCK_CYCLE=1 -DNUT_TEST_PORT_OFF_REFUSED=1`, installata via OTA.
+      2. Aspettare almeno tre cicli. Per ognuno controllare nel System Log: `[TEST] Simulated stuck control transfer`, `[TEST] Simulated port power off refusal`, `USB port power off refused (NOT_POWERED): the port was already off`, e l'UPS che torna.
+      3. Export USB Diagnostics: `port_off_refused` uguale al numero di rifiuti simulati, `port_cycles` coerente; nessun `PANIC` né `Last crash`.
+      4. Build con solo `-DNUT_TEST_STUCK_CYCLE=1`: almeno due cicli senza riga di rifiuto, con `port_off_refused` = 0.
+      5. Riportare la scheda sulla build normale del branch.
+      6. Risultati in `docs/test-results/US-159/field-eaton3s.md`, con gli estratti del log.
+
+      ## File Coinvolti
+      - docs/test-results/US-159/field-eaton3s.md — nuovo
+
+      ## Verifica
+      Log ed export allegati al file dei risultati.
+
+      ## Criteri di Completamento
+      - [ ] Almeno tre rifiuti simulati senza panic, UPS sempre tornato
+      - [ ] Cicli reali senza rifiuti con port_off_refused a 0
+      - [ ] Scheda lasciata sulla build normale
+
+      ## Blocchi
+      Serve il consenso dell'utente alla prova sul campo.
+    ref: TASK-08

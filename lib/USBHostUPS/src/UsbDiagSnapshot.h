@@ -124,6 +124,7 @@ struct UsbDiagSnapshot {
     // value comes only from the INPUT reports (US-123). False with QUIRK_NO_INTERRUPT_PIPE.
     bool input_watchdog = false;
     uint32_t port_cycles = 0;       // USB port power cycles since the boot (US-122)
+    uint32_t port_off_refused = 0;  // power offs refused by ESP-IDF since the boot (US-159)
     uint32_t incomplete_input_reports = 0;
     uint16_t ep_in_mps = 0;
     // "export_read" object (US-119): Idle is written as "not_requested"

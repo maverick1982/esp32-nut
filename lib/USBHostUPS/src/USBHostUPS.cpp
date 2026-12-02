@@ -7,6 +7,7 @@
 #include "FirstData.h"
 #include "QxDriver.h"
 #include "QxUsbTransports.h"
+#include "PortPowerOffGuard.h"
 #include <stdarg.h>
 #include <math.h>
 #include "esp_task_wdt.h"
@@ -531,11 +532,13 @@ void USBHostUPS::handleEvent(const HidEvent& ev) {
     switch (ev.type) {
     case HidEvent::CONNECTED:
         _enum_seen = true;
+        cancelPortPowerOn();
         log("INFO", "HID Device Connected event");
         claimInterface(ev.handle);
         break;
     case HidEvent::OPEN_FAILED:
         _enum_seen = true; // enumerated: the HID driver saw it
+        cancelPortPowerOn();
         log("ERROR", "hid_host_device_open failed");
         break;
     case HidEvent::INPUT_REPORT:
@@ -1245,8 +1248,22 @@ int USBHostUPS::configuredDeviceCount() const {
 // Poll task, _op_mutex held: the pause blocks no request of ours. The power on is refused
 // until the HCD port is out of RECOVERY (the device freed): retried every 50 ms for 3 s here,
 // then every second from service() (PortPowerOnRetry, issue #78).
+// A power off refused by ESP-IDF (pending port event, or a port already off) no longer reaches
+// the assert of hub_root_stop(): HcdPowerOffWrap.cpp accepts it and counts it, and the cycle
+// goes on as after an accepted one (US-159, issue #120, PortPowerOffGuard.h).
 void USBHostUPS::cycleRootPort() {
+    const uint32_t refused = portOffRefusedCount();
     esp_err_t err = usb_host_lib_set_root_port_power(false);
+    if (portOffRefusedCount() != refused) {
+        const PortPowerOffGuard::Refusal r = portOffLastRefusal();
+#if defined(NUT_TEST_PORT_OFF_REFUSED) && NUT_TEST_PORT_OFF_REFUSED
+        if (portOffRefusalSimulated()) {
+            log("WARN", "[TEST] Simulated port power off refusal (NUT_TEST_PORT_OFF_REFUSED)");
+        }
+#endif
+        log("WARN", "[USB] USB port power off refused (%s): %s",
+            PortPowerOffGuard::refusalName(r), PortPowerOffGuard::refusalExplanation(r));
+    }
     if (err != ESP_OK) {
         log("WARN", "[USB] USB port power off failed: %s", esp_err_to_name(err));
         return;
@@ -1258,6 +1275,13 @@ void USBHostUPS::cycleRootPort() {
         if (wait) vTaskDelay(pdMS_TO_TICKS(wait));
         now = millis();
         tryRootPortPowerOn(now);
+    }
+}
+
+void USBHostUPS::cancelPortPowerOn() {
+    if (_port_power.pending() && rootPortEnabled()) {
+        _port_power.cancel();
+        log("INFO", "[USB] USB port already on with the UPS enumerated: power on attempts stopped");
     }
 }
 
@@ -2024,6 +2048,7 @@ void USBHostUPS::snapshotUSBDiagnostics(UsbDiagSnapshot& s) {
     s.input_recoveries = _in_wd.recoveries();
     s.input_watchdog = DriverDispatch::inputWatchdogActive(_driver, (_quirks & QUIRK_NO_INTERRUPT_PIPE) != 0);
     s.port_cycles = _port_cycles.cyclesSinceBoot();
+    s.port_off_refused = portOffRefusedCount();
     s.incomplete_input_reports = _in_reasm.dropped();
     s.ep_in_mps = _ep_in_mps;
 
