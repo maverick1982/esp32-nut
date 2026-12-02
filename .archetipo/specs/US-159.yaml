@@ -1,0 +1,47 @@
+schema: archetipo/spec/v2
+code: US-159
+title: Ciclo della porta USB senza panic quando lo spegnimento viene rifiutato (#120)
+epic:
+  code: EP-001
+  title: Gestione USB Host
+priority: HIGH
+points: 3
+status: REVIEW
+body: |
+  #### US-159: Ciclo della porta USB senza panic quando lo spegnimento viene rifiutato (#120)
+
+  **Epic:** EP-001 | **Priorità:** HIGH | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente di un UPS che ogni tanto cade dal bus USB (per esempio lo Smart-UPS 1500 di tevaadarelsol nella #120),
+  voglio che il ciclo della porta USB non possa mai mandare la scheda in panic,
+  così che il recupero dell'UPS non provochi un riavvio e un buco nei dati del server NUT.
+
+  **Dimostrazione**
+  - **Test nativo:** per ogni esito dello spegnimento (accettato, porta già spenta, porta in `RECOVERY`, collegamento in sospeso) la logica pura restituisce `ESP_OK` a `hub_root_stop()` e classifica il rifiuto, senza mai chiedere un nuovo spegnimento.
+  - **Sulla scheda:** l'ELF mostra che `hub_root_stop()` chiama il wrapper. Una build di test che fa passare il ciclo dal ramo del rifiuto mostra nel System Log la riga WARN e `port_off_refused` nelle USB Diagnostics, senza `PANIC` né `Last crash` al riavvio. Con l'Eaton, i cicli reali della porta (build di test del recupero dei transfer bloccati) fanno tornare l'UPS come prima.
+
+  **Criteri di Accettazione**
+  - [ ] In nessuna delle due strade che spengono la porta root (watchdog dell'enumerazione e recupero dei transfer bloccati) il firmware può arrivare all'`assert(ret == ESP_OK)` di `hub_root_stop()` in ESP-IDF. Il piano stabilisce come garantirlo e lo motiva sui sorgenti di IDF 5.5.5.
+  - [ ] Se lo spegnimento viene rifiutato, la scheda non va in panic e non riprova a spegnere la porta: un nuovo spegnimento con la porta in `RECOVERY` porterebbe all'`abort()` di `root_port_recycle()` (hub.c:493). Lascia nel System Log una riga WARN con lo stato della porta, per esempio "USB port power off refused (RECOVERY): the USB stack completes the disconnection".
+  - [ ] Un rifiuto conta come ciclo, perché la porta si spegne comunque attraverso il recupero dello stack, oppure l'UPS si ricollega da solo: i contatori di `EnumWatchdog`, `PortCyclePolicy` e `port_cycles` non cambiano comportamento. Le USB Diagnostics e il loro export hanno un nuovo contatore `port_off_refused`, il numero di rifiuti dall'avvio.
+  - [ ] Quando lo spegnimento riesce, il ciclo resta identico a oggi: riaccensione con i tentativi di `PortPowerOnRetry` e stessi messaggi.
+  - [ ] Test nativi per i nuovi casi della logica pura. Suite nativa verde e build ok su tutte le schede della CI.
+
+  **Assunzioni**
+  - **Prova dalla #120** (v1.18.0, commento 7337811842): `PANIC` nel task `ups_poll`. Il backtrace, decodificato con l'ELF di v1.18.0 ricompilato, è `__assert_func` ← `hub_root_stop` (hub.c:666) ← `usb_host_lib_set_root_port_power(false)` ← `cycleRootPort()` ← `serviceEnumWatchdog()` ← `poll_task`.
+  - **Causa** (sorgenti di IDF 5.5.5): `hcd_port_command(POWER_OFF)` restituisce `ESP_ERR_INVALID_STATE` in due casi. Il primo: c'è un evento di porta segnalato dall'ISR (`flags.event_pending`) che la task di `usb_host_lib_handle_events()` non ha ancora gestito, per esempio l'UPS che cade o ricompare proprio in quel momento. Il secondo: la porta HCD è già `NOT_POWERED`. `hub_root_stop()` ha già messo lo stato dell'hub a `NOT_POWERED` e poi esegue l'assert sul risultato.
+  - **Scelta del piano (approvata il 2026-12-02):** spostare lo spegnimento nella task della lib restringe la finestra ma non la chiude, perché l'ISR può arrivare tra le due chiamate. Un nuovo tentativo di spegnimento è pericoloso (vedi criterio 2). Il piano usa quindi un wrapper `-Wl,--wrap=hcd_port_command` che accetta il rifiuto. Questo modifica i criteri 2 e 3 della prima stesura (nuovo tentativo, rifiuto non contato come ciclo).
+  - **Branch:** `fix/issue-120-port-off-assert` da main. Poi si ribasano US-157 e la pila #36/#140/#163, che aggiungono altre chiamate a `cycleRootPort()`.
+  - **Fuori scope:** la causa delle cadute degli Smart-UPS (US-122, US-157), il manuale e le note di rilascio.
+  - Issue aperte fino alla release ("Refs #120").
+history:
+  - status: TODO
+    at: "2026-12-02T18:38:11Z"
+  - status: PLANNED
+    at: "2026-12-02T18:46:37Z"
+  - status: IN PROGRESS
+    at: "2026-12-02T18:52:49Z"
+  - status: REVIEW
+    at: "2026-12-02T19:53:46Z"

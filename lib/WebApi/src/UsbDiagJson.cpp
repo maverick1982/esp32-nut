@@ -294,6 +294,7 @@ void UsbDiagJson::write(const UsbDiagSnapshot& s, ChunkWriter& w) {
     key(w, 2, "input_recoveries", false);        num(w, s.input_recoveries);
     key(w, 2, "input_watchdog", false);          raw(w, s.input_watchdog ? "true" : "false");
     key(w, 2, "port_cycles", false);             num(w, s.port_cycles);
+    key(w, 2, "port_off_refused", false);        num(w, s.port_off_refused);
     key(w, 2, "incomplete_input_reports", false); num(w, s.incomplete_input_reports);
     key(w, 2, "ep_in_mps", false);               num(w, s.ep_in_mps);
     newline(w, 1);

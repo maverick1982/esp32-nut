@@ -362,6 +362,12 @@ private:
     // One power on attempt of the root port cycle; then the slow retries of the poll loop
     void tryRootPortPowerOn(uint32_t now);
     void servicePortPowerOn(uint32_t now);
+    // A device enumerated on an ENABLED port: no more power on attempts. After a power off
+    // refused for a pending connection the hub enumerates the UPS without a cycle, and
+    // hub_root_start() would refuse every attempt (US-159, PortPowerOffGuard.h). Only with
+    // the HCD port ENABLED: an event queued before the cycle must not cancel a power on that
+    // waits for the port to leave RECOVERY, or the port would stay off
+    void cancelPortPowerOn();
     // LinkMonitor asked for a restart with a control transfer stuck in the stack (US-122)
     void recoverStuckTransfer(uint32_t now);
     // After a port cycle: true when the poll must not go on (US-122)

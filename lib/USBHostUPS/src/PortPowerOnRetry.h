@@ -75,6 +75,11 @@ public:
         return Outcome::RETRY;
     }
 
+    // A device enumerated: the port is on. After a power off refused for a pending connection
+    // the hub enumerates the UPS without a cycle, and hub_root_start() would refuse the power
+    // on for good (US-159, PortPowerOffGuard)
+    void cancel() { _pending = false; }
+
     uint16_t attempts() const { return _attempts; }
     uint32_t offSince() const { return _offAt; }
 
