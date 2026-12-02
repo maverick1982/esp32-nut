@@ -201,6 +201,39 @@ void test_reset_ends_the_bridge(void) {
     TEST_ASSERT_TRUE(b.onClaim(100, POWERCOM) == B::Claim::NOT_BRIDGING);
 }
 
+// Issue #163, hotplug-v3 on the Vertiv Edge: the board's own port cycle starts the bridge
+// (powerCyclePort()), the same UPS is claimed again after ~1.2 s and its first full poll ends
+// 2128 ms after the cycle. NUT was stale for ~2 s there; now the values stay served.
+void test_port_cycle_of_the_board_is_bridged(void) {
+    B b;
+    TEST_ASSERT_TRUE(b.onDisconnected(0, true, POWERCOM)); // the cycle starts
+    TEST_ASSERT_TRUE(b.serving(500));                      // the port is off
+    b.onEnumerated(1000);
+    TEST_ASSERT_TRUE(b.onClaim(1220, POWERCOM) == B::Claim::KEEP_VALUES);
+    TEST_ASSERT_TRUE(b.serving(2127));
+    TEST_ASSERT_TRUE(b.tick(2127) == B::Expiry::NONE);
+    uint32_t ms = 0;
+    TEST_ASSERT_TRUE(b.onFirstData(2128, ms));
+    TEST_ASSERT_EQUAL_UINT32(2128, ms);
+    TEST_ASSERT_FALSE(b.active());
+}
+
+// The cycle comes while the bridge of the replug still waits for the first full poll (errors
+// before it): the bridge goes on within the limit of the first drop-off
+void test_port_cycle_during_the_replug_bridge_keeps_its_limit(void) {
+    B b;
+    TEST_ASSERT_TRUE(b.onDisconnected(0, true, POWERCOM)); // cable pulled
+    b.onEnumerated(4000);
+    TEST_ASSERT_TRUE(b.onClaim(4600, POWERCOM) == B::Claim::KEEP_VALUES);
+    TEST_ASSERT_TRUE(b.onDisconnected(5000, false, POWERCOM)); // our cycle, data not fresh yet
+    TEST_ASSERT_TRUE(b.state() == B::State::WAITING_ENUM);
+    b.onEnumerated(6000);
+    TEST_ASSERT_TRUE(b.onClaim(6200, POWERCOM) == B::Claim::KEEP_VALUES);
+    uint32_t ms = 0;
+    TEST_ASSERT_TRUE(b.onFirstData(7100, ms));
+    TEST_ASSERT_EQUAL_UINT32(7100, ms);
+}
+
 void test_bridge_across_millis_wrap(void) {
     B b;
     const uint32_t t0 = 0xFFFFF000u;
@@ -237,6 +270,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_stale_data_or_unknown_ups_does_not_start);
     RUN_TEST(test_enumeration_without_bridge_does_nothing);
     RUN_TEST(test_reset_ends_the_bridge);
+    RUN_TEST(test_port_cycle_of_the_board_is_bridged);
+    RUN_TEST(test_port_cycle_during_the_replug_bridge_keeps_its_limit);
     RUN_TEST(test_bridge_across_millis_wrap);
     return UNITY_END();
 }

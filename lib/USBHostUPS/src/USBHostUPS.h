@@ -533,11 +533,18 @@ private:
     uint32_t _test_stuck_at = 0;    // last time the pipe was not proven, or a cycle waited
     bool _test_stuck_active = false; // simulated stuck transfer, until the cycle starts
 #endif
+#if defined(NUT_TEST_INPUT_CYCLE) && NUT_TEST_INPUT_CYCLE
+    static const uint32_t TEST_INPUT_CYCLE_EVERY_MS = 60000;
+    uint32_t _test_input_cycle_at = 0; // last time the pipe was not proven, or a cycle waited
+#endif
 
     // Last values served while the same UPS drops off the bus and comes back (US-140, issue
     // #36). Written in the poll task under _mutex; isDataStale() reads them under _mutex.
     ReconnectBridge _bridge;
     UpsIdentity _bound_id; // the UPS served, from the descriptors read at enumeration
+    // Issue #163: the bridge was started by our own port cycle (powerCyclePort()), and its
+    // disconnection event must not start it again. Poll task only
+    bool _bridge_on_cycle = false;
 #if defined(NUT_TEST_RECONNECT_BRIDGE) && NUT_TEST_RECONNECT_BRIDGE
     static const uint32_t TEST_BRIDGE_EVERY_MS = 120000;
     static const uint32_t TEST_PORT_OFF_MS = 7000; // NUT_TEST_RECONNECT_BRIDGE=2
