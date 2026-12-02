@@ -145,6 +145,7 @@ NUTServer::NUTServer() :
     , _now(defaultClock)
     , _log_cb(nullptr)
     , _overrides(nullptr)
+    , _ignorelb(nullptr)
 {
     for (int i = 0; i < NUT_MAX_CLIENTS; i++) {
         _clientActive[i] = false;
@@ -200,6 +201,12 @@ bool NUTServer::resolveVar(const UPSData& data, const String& varNameLower, Stri
     }
     if (varNameLower == "device.type") {
         out = "ups";
+        return true;
+    }
+    // US-158: the flag main.c sets for ignorelb in ups.conf (dstate_setinfo)
+    if (varNameLower == "driver.flag.ignorelb") {
+        if (!ignoreLbOn()) return false;
+        out = "enabled";
         return true;
     }
     if (varNameLower.startsWith(OVERRIDE_PARAM_PREFIX)) {
@@ -691,6 +698,7 @@ void NUTServer::processCommand(Print& client, int slot, const String& cmdLine) {
                         client.printf("VAR %s %s%s \"%s\"\n", upsName.c_str(), OVERRIDE_PARAM_PREFIX, o.key.c_str(), encodeValue(o.value.c_str()).c_str());
                     }
                 }
+                if (ignoreLbOn()) client.printf("VAR %s driver.flag.ignorelb \"enabled\"\n", upsName.c_str()); // US-158
             }
             client.printf("END LIST VAR %s\n", upsName.c_str());
             return;

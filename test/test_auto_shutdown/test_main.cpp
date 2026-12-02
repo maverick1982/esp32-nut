@@ -1,6 +1,7 @@
 #include <unity.h>
 #include <vector>
 #include "core/auto_shutdown.h"
+#include "UPSData.h"
 
 // US-114: shutdown.default once per OB+LB event, re-armed only by OL
 
@@ -151,6 +152,37 @@ void test_availability(void) {
     TEST_ASSERT_TRUE(autoShutdownAvailability(false, false) == AutoShutdownAvailability::NO_UPS);
 }
 
+// US-158: with ignorelb the LB computed from the custom battery.charge.low reaches the
+// shutdown through the same ups.status string, with no LB from the UPS
+static UPSData ignoreLbData(bool on_battery) {
+    UPSData d;
+    d.set("ups.status.ac_present", on_battery ? "0" : "1");
+    d.set("ups.status.discharging", on_battery ? "1" : "0");
+    d.set("ups.status.battery_low", "0");
+    d.set("battery.charge", "30");
+    LowBatteryRule r;
+    r.ignorelb = true;
+    r.charge_low = "40";
+    d.setLowBatteryRule(r);
+    return d;
+}
+
+void test_ignorelb_computed_lb_fires(void) {
+    AutoShutdown a = enabledShutdown();
+    TEST_ASSERT_FALSE(a.update(true, false, "OL", true));
+    String status = UPSData::computeUPSStatusString(ignoreLbData(true));
+    TEST_ASSERT_EQUAL_STRING("OB DISCHRG LB", status.c_str());
+    TEST_ASSERT_TRUE(a.update(true, false, status.c_str(), true));
+}
+
+void test_ignorelb_computed_lb_on_line_no_shutdown(void) {
+    AutoShutdown a = enabledShutdown();
+    String status = UPSData::computeUPSStatusString(ignoreLbData(false));
+    TEST_ASSERT_EQUAL_STRING("OL LB", status.c_str());
+    TEST_ASSERT_FALSE(a.update(true, false, status.c_str(), true));
+    TEST_ASSERT_TRUE(a.armed());
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
     RUN_TEST(test_off_by_default_and_armed);
@@ -168,5 +200,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_restore_arm_after_not_connected);
     RUN_TEST(test_offers_shutdown_default);
     RUN_TEST(test_availability);
+    RUN_TEST(test_ignorelb_computed_lb_fires);
+    RUN_TEST(test_ignorelb_computed_lb_on_line_no_shutdown);
     return UNITY_END();
 }

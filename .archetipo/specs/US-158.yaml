@@ -1,0 +1,73 @@
+schema: archetipo/spec/v2
+code: US-158
+title: 'Opzione ignorelb nella pagina NUT Server: LB dalla carica o dall''autonomia sotto la soglia, al posto di quello dell''UPS (#159)'
+epic:
+  code: EP-003
+  title: Server NUT
+priority: MEDIUM
+points: 5
+status: DONE
+body: |
+  #### US-158: Opzione ignorelb nella pagina NUT Server: LB dalla carica o dall'autonomia sotto la soglia, al posto di quello dell'UPS (#159)
+
+  **Epic:** EP-003 | **Priorità:** MEDIUM | **Punti:** 5 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente con un UPS che segnala la batteria scarica troppo tardi (come Peppercorn27 con il Powerwalker VI 600 SW di #159, batteria debole),
+  voglio attivare `ignorelb` nella pagina NUT Server e fissare la soglia con la variabile personalizzata `battery.charge.low` (o `battery.runtime.low`),
+  in modo che LB scatti alla mia soglia, per esempio al 40%, come in NUT con `ignorelb` e `override.battery.charge.low=40`, e i client si spengano in tempo.
+
+  **Dimostrazione**
+  Sull'Eaton 3S collegato alla rete, carico al 100%, con `ignorelb` attivo e la variabile personalizzata `battery.charge.low = 101`, `upsc ups@<ip>` dà subito `ups.status: OL LB` e `driver.flag.ignorelb: enabled`. Anche dashboard e telemetria mostrano LB. Lo spegnimento automatico non scatta perché l'UPS non è in OB. Togliendo la variabile torna la soglia dell'UPS e LB sparisce al poll successivo; spegnendo `ignorelb` sparisce anche `driver.flag.ignorelb`. Con il replay Q* Mustek (carica stimata, niente `battery.charge.low` né `battery.runtime`) e `ignorelb` attivo senza variabile, il bit LB dell'UPS resta in `ups.status`. La pagina NUT Server mostra l'avviso e il System Log ha una riga WARN.
+
+  **Criteri di Accettazione**
+  - [ ] La pagina NUT Server ha la casella `ignorelb`, spenta per default, con un testo che spiega l'effetto e rimanda a `battery.charge.low` / `battery.runtime.low` nelle "Custom variables". Il valore è salvato in NVS, vale subito senza riavvio e resta dopo un riavvio o un aggiornamento OTA. Il System Log scrive la modifica e chi l'ha fatta.
+  - [ ] Con `ignorelb` attivo, il LB dell'UPS non entra più in `ups.status`, qualunque sia l'origine: `battery_low`, `remaining_time_limit_expired`, `shutdown_imminent` o il bit LB dei Q*. È lo stesso comportamento di `status_set_callback()` (`dstate.c`).
+  - [ ] Con `ignorelb` attivo, LB viene aggiunto se `battery.charge` < `battery.charge.low`, altrimenti se `battery.runtime` < `battery.runtime.low`. Il confronto è tra interi come `strtol` in `status_commit()` (`dstate.c`): 39.6 contro 40 dà LB. Per ognuno dei quattro valori conta la variabile personalizzata se c'è, altrimenti il valore dell'UPS, come `override.<var>` in upstream.
+  - [ ] Il LB così calcolato vale ovunque, in un solo `ups.status`: client NUT, dashboard, telemetria, spegnimento automatico (US-114, su OB LB), MQTT e syslog dove riportano lo stato.
+  - [ ] Con `ignorelb` attivo il server NUT pubblica `driver.flag.ignorelb = enabled` in `LIST VAR` e `GET VAR`, come `main.c` upstream. Con `ignorelb` spento la variabile non c'è.
+  - [ ] Coppia mancante. Upstream qui il driver esce con errore fatale (`main.c:3264`). Se `ignorelb` è attivo ma non c'è né la coppia carica + soglia né la coppia autonomia + soglia, la scheda tiene il LB dell'UPS. La pagina NUT Server mostra un avviso che indica quali variabili mancano, e il System Log scrive una riga WARN a ogni passaggio verso questo stato, non a ogni poll. Quando torna disponibile una coppia, una riga INFO dice quale si usa (testo come upstream: "using 'battery.charge' to set battery low state").
+  - [ ] Regressione: con `ignorelb` spento `ups.status` non cambia, nemmeno se `battery.charge.low` è impostata come variabile personalizzata (oggi non anticipa LB). Gli altri token (OL, OB, DISCHRG, CHRG, RB, OFF, FSD, ALARM…) e il loro ordine restano quelli di oggi. Con UPS scollegato o dati stale il comportamento resta quello di oggi.
+  - [ ] L'export diagnostico riporta `ignorelb` e il metodo in uso: carica, autonomia o nessuno, cioè LB dell'UPS tenuto.
+  - [ ] Test nativi su `computeUPSStatusString` e sul server NUT: flag spento, LB dell'UPS scartato, LB dalla carica con soglia personalizzata e con soglia dell'UPS, LB dall'autonomia, confronto intero, coppia mancante con LB dell'UPS tenuto, `driver.flag.ignorelb`. Test di `test_auto_shutdown` con OB e LB calcolato. e2e della casella e dell'avviso in NUT Server. Le tre build passano.
+  - [ ] Build di test (zip OTA) consegnata a Peppercorn27 su #159, con le istruzioni: `ignorelb` da attivare, `battery.charge.low = 40` come variabile personalizzata, export da allegare. Nella issue si scrive "Refs #159".
+
+  **Assunzioni**
+  - Decisioni prese con l'utente il 2026-12-01:
+    - il LB calcolato vale ovunque, come in upstream, dove `ignorelb` è un flag del driver. È la terza eccezione alla regola "la logica della scheda usa i valori reali", dopo US-146 e US-153;
+    - senza coppia si tiene il LB dell'UPS invece dell'errore fatale;
+    - la casella va nella pagina NUT Server.
+  - Nel caso di #159 `battery.charge` è stimata dalla tensione (10,40-13,00 V, 40% ≈ 11,4 V): la soglia scatta sulla stima, come in NUT. Il Powerwalker non riporta `battery.runtime` (`runtimecal` non è portato).
+  - Come far arrivare flag e variabili personalizzate al calcolo dello stato si decide in pianificazione, sullo schema di `setCustomPowerNominals()`.
+  - Fuori ambito:
+    - le opzioni `override.battery.voltage.low/high` per correggere la stima della carica;
+    - `runtimecal`;
+    - spegnere i client senza LB.
+
+  **Prova sull'Eaton (2026-12-01)**
+  Scheda S3 di test con Eaton 3S in rete (carica 100 %, `battery.charge.low` 20 dell'UPS, niente `battery.runtime.low`), build `ignorelb-v1` installata via OTA. Spegnimento automatico acceso in Board Settings. Risultati in `docs/test-results/US-158/` (fuori da git).
+  | Passo | `ups.status` (NUT e dashboard) | `driver.flag.ignorelb` |
+  |---|---|---|
+  | prima | `OL` | `ERR VAR-NOT-SUPPORTED` |
+  | ignorelb acceso, soglia dell'UPS (20) | `OL` | `enabled` (GET VAR e LIST VAR) |
+  | più `battery.charge.low = 101` | `OL LB` | `enabled` |
+  | variabile tolta | `OL` | `enabled` |
+  | ignorelb spento | `OL` | `ERR VAR-NOT-SUPPORTED` |
+  - Con `OL LB` lo spegnimento automatico non è partito.
+  - GET `/api/nut/overrides`: `method: "charge"`, `missing: ["battery.runtime.low"]`. Export: `"low_battery": {"ignorelb": true, "method": "charge"}`.
+  - System Log: `[NUT] ignorelb turned on by 'admin'`, `[USB] ignorelb: using 'battery.charge' to set battery low state`, `[NUT] ignorelb turned off by 'admin'`.
+  - La prima prova ha mostrato la riga INFO ripetuta a ogni salvataggio delle variabili anche a metodo invariato. Corretto: la riga si riscrive solo quando il flag viene acceso o quando cambiano le coppie. Nella seconda prova c'è una sola riga.
+  - Riavvio dalla Web UI con ignorelb acceso: dopo il riavvio flag ancora acceso (GET e `driver.flag.ignorelb = enabled`), con le righe di avvio `[NUT] ignorelb is on` e `using 'battery.charge'` dopo i primi dati. Alla fine ignorelb è spento e la lista delle variabili è vuota, come all'inizio.
+  - Zip `esp32-nut-ignorelb-v1.zip` (S3), nella root del repo e non tracciato.
+history:
+  - status: TODO
+    at: "2026-12-01T20:24:52Z"
+  - status: PLANNED
+    at: "2026-12-01T20:32:40Z"
+  - status: IN PROGRESS
+    at: "2026-12-01T20:35:25Z"
+  - status: REVIEW
+    at: "2026-12-01T21:19:52Z"
+  - status: DONE
+    at: "2026-12-02T15:55:00Z"

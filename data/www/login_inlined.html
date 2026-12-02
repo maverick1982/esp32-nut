@@ -2959,6 +2959,9 @@ body.auth-page {
 .cv-count.full b { color: var(--warning); }
 
 .cv-lead { margin-top: -0.5rem; max-width: 72ch; }
+/* US-158: the ignorelb switch, the control column as wide as the switch */
+.board-row.cv-ignorelb { grid-template-columns: minmax(0, 1fr) auto; margin: 0.25rem 0 1rem; }
+#cv-ignorelb-warn { margin: -0.25rem 0 1rem; }
 .cv-panel code,
 .cv-fineprint code {
     color: var(--text-primary);

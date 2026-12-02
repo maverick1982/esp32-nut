@@ -18,6 +18,10 @@ public:
     void load(std::vector<NutOverride>& out);
     // Replaces the saved list; an empty list removes the key. false when not written
     bool save(const std::vector<NutOverride>& list);
+    // ignorelb of the NUT Server page (US-158), key "ignorelb" (u8) of the same namespace:
+    // false when never saved
+    bool loadIgnoreLb();
+    bool saveIgnoreLb(bool on);
 };
 
 #endif // CORE_NUT_OVERRIDE_STORE_H

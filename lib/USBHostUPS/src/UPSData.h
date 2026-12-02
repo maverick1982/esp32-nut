@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <cmath>
+#include <stdlib.h>
 #include <vector>
 
 struct UPSParameter {
@@ -14,6 +15,31 @@ struct UPSParameter {
 // Server tab or the nominal powers of the UPS, in W or in VA (x 0.6)
 enum class RealPowerSource : uint8_t { NONE, CUSTOM_W, UPS_W, CUSTOM_VA, UPS_VA };
 
+// ignorelb of the NUT Server tab (US-158, #159), the ignorelb flag of ups.conf: the LB of the
+// UPS is dropped and LB comes from battery.charge < battery.charge.low or battery.runtime <
+// battery.runtime.low (dstate.c status_set_callback() / status_commit()). The strings are
+// the custom variables of these keys, empty when there is none: as override.<var>, they win
+// over the UPS values.
+struct LowBatteryRule {
+    bool ignorelb = false;
+    String charge;
+    String charge_low;
+    String runtime;
+    String runtime_low;
+};
+
+// The pairs ignorelb can use (the check of main.c after upsdrv_updateinfo(), US-158)
+enum class LowBatteryMethod : uint8_t { NONE, CHARGE, RUNTIME, CHARGE_AND_RUNTIME };
+
+inline const char* lowBatteryMethodName(LowBatteryMethod m) {
+    switch (m) {
+        case LowBatteryMethod::CHARGE: return "charge";
+        case LowBatteryMethod::RUNTIME: return "runtime";
+        case LowBatteryMethod::CHARGE_AND_RUNTIME: return "charge+runtime";
+        default: return "none";
+    }
+}
+
 struct UPSData {
 private:
     std::vector<UPSParameter> _parameters;
@@ -23,7 +49,13 @@ private:
     float _customApparentNominal = 0.0f; // custom ups.power.nominal, VA (US-146)
     RealPowerSource _realPowerSource = RealPowerSource::NONE; // of the last estimate (US-146)
     float _realPowerSourceNominal = 0.0f;
+    LowBatteryRule _lbRule; // ignorelb and its custom variables (US-158)
     uint32_t _writes = 0;
+
+    // The value ignorelb compares: the custom variable when set, else the UPS key (US-158)
+    static const String* lbValue(const UPSData& d, const char* key, const String& custom) {
+        return custom.length() ? &custom : d.find(key);
+    }
 
     void setRealPowerSource(RealPowerSource source, float nominal) {
         _realPowerSource = source;
@@ -114,9 +146,59 @@ public:
         return v && (*v == "1" || *v == "true" || *v == "yes" || *v == "enabled");
     }
 
+    // ignorelb and the custom values of the four battery keys (US-158): they stay out of the
+    // keys, as the custom nominal powers, so the telemetry and the NUT clients see the
+    // custom variables through the overrides only
+    void setLowBatteryRule(const LowBatteryRule& rule) { _lbRule = rule; }
+    const LowBatteryRule& lowBatteryRule() const { return _lbRule; }
+
+    // Which pairs ignorelb can compare (US-158): battery.charge with battery.charge.low,
+    // battery.runtime with battery.runtime.low, each value from the custom variable or the
+    // UPS. Upstream checks it once after the first upsdrv_updateinfo() and exits with a fatal
+    // error without a pair (main.c); here the values change while running, so it is checked
+    // each time. missing gets the absent keys of the two pairs, separated by ", "
+    static LowBatteryMethod lowBatteryMethod(const UPSData& d, String* missing = nullptr) {
+        static const char* const keys[4] = { "battery.charge", "battery.charge.low",
+                                             "battery.runtime", "battery.runtime.low" };
+        const String* customs[4] = { &d._lbRule.charge, &d._lbRule.charge_low,
+                                     &d._lbRule.runtime, &d._lbRule.runtime_low };
+        bool present[4];
+        if (missing) *missing = "";
+        for (int i = 0; i < 4; i++) {
+            present[i] = lbValue(d, keys[i], *customs[i]) != nullptr;
+            if (!present[i] && missing) {
+                if (missing->length()) *missing += ", ";
+                *missing += keys[i];
+            }
+        }
+        bool charge = present[0] && present[1];
+        bool runtime = present[2] && present[3];
+        if (charge && runtime) return LowBatteryMethod::CHARGE_AND_RUNTIME;
+        if (charge) return LowBatteryMethod::CHARGE;
+        if (runtime) return LowBatteryMethod::RUNTIME;
+        return LowBatteryMethod::NONE;
+    }
+
+    // LB of ignorelb, as status_commit() (dstate.c): battery.charge below battery.charge.low,
+    // else battery.runtime below battery.runtime.low, compared as strtol(.., 10) integers
+    // (39.6 against 40 is LB)
+    static bool lowBatteryFromRule(const UPSData& d) {
+        const String* val = lbValue(d, "battery.charge", d._lbRule.charge);
+        const String* low = lbValue(d, "battery.charge.low", d._lbRule.charge_low);
+        if (val && low && strtol(val->c_str(), nullptr, 10) < strtol(low->c_str(), nullptr, 10)) return true;
+        val = lbValue(d, "battery.runtime", d._lbRule.runtime);
+        low = lbValue(d, "battery.runtime.low", d._lbRule.runtime_low);
+        return val && low && strtol(val->c_str(), nullptr, 10) < strtol(low->c_str(), nullptr, 10);
+    }
+
     static String computeUPSStatusString(const UPSData& d) {
         String status = "";
-        
+        // ignorelb with a pair to compare (US-158): the LB of the UPS is dropped, as
+        // status_set_callback() (dstate.c), and LB is appended after the other tokens, as
+        // status_commit(). Without a pair the LB of the UPS is kept: upstream exits with a
+        // fatal error there (main.c), the board keeps the clients safe instead
+        const bool lbRule = d._lbRule.ignorelb && lowBatteryMethod(d) != LowBatteryMethod::NONE;
+
         // Read from dictionary
         bool acPresent = d.getBool("ups.status.ac_present");
         bool discharging = d.getBool("ups.status.discharging");
@@ -171,7 +253,7 @@ public:
         // only the upsmon primary sets it, and upsmon shuts down on FSD even on
         // mains (issue #65).
         bool shutdownImminent = d.getBool("ups.status.shutdown_imminent");
-        if (d.getBool("ups.status.battery_low") || timeLimitExpired || shutdownImminent) status += "LB ";
+        if (!lbRule && (d.getBool("ups.status.battery_low") || timeLimitExpired || shutdownImminent)) status += "LB ";
 
         if (d.getBool("ups.status.overload")) status += "OVER ";
         // RB covers replacebatt and nobattery, as upstream (REPLACEBATT | NOBATTERY).
@@ -191,6 +273,9 @@ public:
         // ShutdownImminent stays LB, never FSD (issue #65). Upstream nutdrv_qx writes CAL
         // after OFF; here CAL stays first, in the usbhid-ups order (same tokens).
         if (flagSet(d, "ups.status.fsd")) status += "FSD ";
+        // ignorelb (US-158): LB after the other tokens, as the snprintfcat(" LB") of
+        // status_commit(); ALARM is still put first below
+        if (lbRule && lowBatteryFromRule(d)) status += "LB ";
         // CommunicationLost is an internal fault bit upstream (commfault ->
         // ups.alarm), not a status token: COMM_LOST is not NUT vocabulary (issue #65).
         // Every table reads it as commfault (US-079: genericHid2Nut() too).

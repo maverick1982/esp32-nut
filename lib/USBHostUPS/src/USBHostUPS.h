@@ -121,6 +121,12 @@ public:
     // estimate (US-146, #128), any task: W and VA, 0 for none. Applied by the poll task at
     // the next poll and to every new UPSData (USB reconnection, port power cycle)
     void setCustomPowerNominals(float real_w, float apparent_va);
+    // ignorelb of the NUT Server tab and the custom values it compares (US-158, #159), any
+    // task: applied at once to the data (ups.status changes at the next read) and to every
+    // new UPSData (USB reconnection, port power cycle)
+    void setLowBatteryRule(const LowBatteryRule& rule);
+    // The pairs ignorelb can compare on the current data, with the missing keys (US-158)
+    LowBatteryMethod lowBatteryMethod(String& missing) const override;
     // True while a Q* driver is bound (Board Settings shows its section); detected is the
     // claimed protocol ("Megatec 0.10"), empty before a claim
     bool qxDriverInfo(String& detected) const;
@@ -402,6 +408,12 @@ private:
     uint32_t _power_nominals_gen = 0;
     uint32_t _power_nominals_applied = 0;
     void applyPowerNominals();
+    // ignorelb (US-158), under _mutex: the rule given to every new UPSData, and the method of
+    // the last WARN/INFO line (-1: none yet), so a line is written only when it changes
+    LowBatteryRule _lb_rule;
+    int8_t _lb_logged = -1;
+    // Poll task: the WARN/INFO line when the pairs ignorelb can compare change
+    void logLowBatteryMethod();
     // Interface being closed by the loopTask: its synchronous DISCONNECTED is not queued
     volatile hid_host_device_handle_t _self_close_handle;
     volatile uint32_t _dropped_events;

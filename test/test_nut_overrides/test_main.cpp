@@ -59,6 +59,9 @@ void test_protected_keys_ignore_case(void) {
     TEST_ASSERT_TRUE(Check::PROTECTED_KEY == NutOverrides::checkKey("Device.Type"));
     TEST_ASSERT_TRUE(Check::PROTECTED_KEY == NutOverrides::checkKey("driver.parameter.override.x"));
     TEST_ASSERT_TRUE(Check::PROTECTED_KEY == NutOverrides::checkKey("driver.parameter.pollinterval"));
+    // US-158: driver.flag.ignorelb is built by the server
+    TEST_ASSERT_TRUE(Check::PROTECTED_KEY == NutOverrides::checkKey("driver.flag.ignorelb"));
+    TEST_ASSERT_TRUE(Check::PROTECTED_KEY == NutOverrides::checkKey("DRIVER.FLAG.x"));
     // Only the exact names and the prefixes: these are ordinary keys
     TEST_ASSERT_TRUE(Check::OK == NutOverrides::checkKey("ups.statusx"));
     TEST_ASSERT_TRUE(Check::OK == NutOverrides::checkKey("driver.name"));
@@ -234,6 +237,30 @@ void test_power_nominals_empty_list(void) {
     TEST_ASSERT_EQUAL_FLOAT(0.0f, va);
 }
 
+// US-158: the four keys of ignorelb, found ignoring case, copied as they are
+void test_low_battery_rule_ignore_case(void) {
+    std::vector<NutOverride> list = { ov("ups.model", "X"), ov("Battery.Charge.Low", "40"),
+                                      ov("battery.RUNTIME.low", "300"), ov("battery.charge", "39.6"),
+                                      ov("battery.runtime", "abc") };
+    LowBatteryRule r = NutOverrides::lowBatteryRule(list, true);
+    TEST_ASSERT_TRUE(r.ignorelb);
+    TEST_ASSERT_EQUAL_STRING("40", r.charge_low.c_str());
+    TEST_ASSERT_EQUAL_STRING("39.6", r.charge.c_str());
+    TEST_ASSERT_EQUAL_STRING("300", r.runtime_low.c_str());
+    TEST_ASSERT_EQUAL_STRING("abc", r.runtime.c_str());
+}
+
+// US-158: absent keys stay empty, the flag is copied
+void test_low_battery_rule_absent_keys(void) {
+    std::vector<NutOverride> list = { ov("ups.realpower.nominal", "980") };
+    LowBatteryRule r = NutOverrides::lowBatteryRule(list, false);
+    TEST_ASSERT_FALSE(r.ignorelb);
+    TEST_ASSERT_EQUAL(0, (int)r.charge.length());
+    TEST_ASSERT_EQUAL(0, (int)r.charge_low.length());
+    TEST_ASSERT_EQUAL(0, (int)r.runtime.length());
+    TEST_ASSERT_EQUAL(0, (int)r.runtime_low.length());
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
     RUN_TEST(test_valid_keys);
@@ -252,5 +279,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_power_nominals_only_va);
     RUN_TEST(test_power_nominals_invalid_value_is_zero);
     RUN_TEST(test_power_nominals_empty_list);
+    RUN_TEST(test_low_battery_rule_ignore_case);
+    RUN_TEST(test_low_battery_rule_absent_keys);
     return UNITY_END();
 }

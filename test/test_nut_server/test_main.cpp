@@ -2408,6 +2408,36 @@ void test_override_publishes_driver_parameter(void) {
     server.setOverrides(nullptr);
 }
 
+// US-158: driver.flag.ignorelb "enabled" while ignorelb is on, as main.c upstream
+void test_ignorelb_flag_published_when_on(void) {
+    bool flag = true;
+    server.setIgnoreLb(&flag);
+    mockHost.data.set("battery.charge", "100");
+    TEST_ASSERT_EQUAL_STRING("VAR testups driver.flag.ignorelb \"enabled\"\n",
+                             request(0, "GET VAR testups driver.flag.ignorelb").c_str());
+    std::string out = request(0, "LIST VAR testups");
+    TEST_ASSERT_EQUAL(1, (int)countOf(out, "VAR testups driver.flag.ignorelb \"enabled\"\n"));
+    TEST_ASSERT_TRUE(out.find("driver.flag.ignorelb") < out.find("END LIST VAR testups"));
+    // With overrides too, after the driver.parameter.override.* lines
+    useOverrides();
+    addOverride("battery.charge.low", "40");
+    out = request(0, "LIST VAR testups");
+    TEST_ASSERT_TRUE(out.find("driver.flag.ignorelb") > out.find("driver.parameter.override.battery.charge.low"));
+    server.setOverrides(nullptr);
+    server.setIgnoreLb(nullptr);
+}
+
+// US-158: off, the variable does not exist
+void test_ignorelb_flag_absent_when_off(void) {
+    bool flag = false;
+    server.setIgnoreLb(&flag);
+    mockHost.data.set("battery.charge", "100");
+    TEST_ASSERT_EQUAL_STRING("ERR VAR-NOT-SUPPORTED\n", request(0, "GET VAR testups driver.flag.ignorelb").c_str());
+    TEST_ASSERT_TRUE(request(0, "LIST VAR testups").find("driver.flag") == std::string::npos);
+    server.setIgnoreLb(nullptr);
+    TEST_ASSERT_EQUAL_STRING("ERR VAR-NOT-SUPPORTED\n", request(0, "GET VAR testups driver.flag.ignorelb").c_str());
+}
+
 void test_override_reaches_device_alias(void) {
     useOverrides();
     mockHost.data.set("ups.model", "Eaton 3S 700");
@@ -2520,6 +2550,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_override_adds_missing_variable);
     RUN_TEST(test_override_publishes_driver_parameter);
     RUN_TEST(test_override_reaches_device_alias);
+    RUN_TEST(test_ignorelb_flag_published_when_on);
+    RUN_TEST(test_ignorelb_flag_absent_when_off);
     RUN_TEST(test_overridden_rw_variable_is_read_only);
     RUN_TEST(test_override_description);
     RUN_TEST(test_overrides_not_served_when_stale);

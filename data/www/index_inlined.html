@@ -2963,6 +2963,9 @@ body.auth-page {
 .cv-count.full b { color: var(--warning); }
 
 .cv-lead { margin-top: -0.5rem; max-width: 72ch; }
+/* US-158: the ignorelb switch, the control column as wide as the switch */
+.board-row.cv-ignorelb { grid-template-columns: minmax(0, 1fr) auto; margin: 0.25rem 0 1rem; }
+#cv-ignorelb-warn { margin: -0.25rem 0 1rem; }
 .cv-panel code,
 .cv-fineprint code {
     color: var(--text-primary);
@@ -4325,9 +4328,39 @@ body.auth-page {
                     <p class="auth-lead cv-lead">NUT clients (upsc, Home Assistant, PeaNUT) see these values in place
                         of the ones reported by the UPS, or as extra variables when the UPS does not report them, like
                         <code>override.*</code> in <code>ups.conf</code>. The UPS Telemetry page shows them next to the
-                        real UPS values; the board logic keeps using the real ones. Exception:
+                        real UPS values; the board logic keeps using the real ones. Exceptions:
                         <code>ups.realpower.nominal</code> (W) and <code>ups.power.nominal</code> (VA) also give the
-                        board an estimate of <code>ups.realpower</code> from the load, when the UPS does not measure it.</p>
+                        board an estimate of <code>ups.realpower</code> from the load, when the UPS does not measure it;
+                        with ignorelb on, <code>battery.charge.low</code> and <code>battery.runtime.low</code> also set
+                        the low battery of the board.</p>
+
+                    <!-- US-158: ignorelb of ups.conf. Saved at once with POST /api/nut/ignorelb -->
+                    <div class="board-row cv-ignorelb" id="cv-ignorelb-row">
+                        <div class="board-label">
+                            <span class="board-name">Ignore the UPS low battery (ignorelb)</span>
+                            <span class="board-hint">Low battery (LB) is set when <code>battery.charge</code> falls
+                                below <code>battery.charge.low</code>, or <code>battery.runtime</code> below
+                                <code>battery.runtime.low</code>, as with <code>ignorelb</code> in
+                                <code>ups.conf</code>. Set the thresholds as custom variables below. It applies to NUT
+                                clients, the dashboard and the automatic shutdown.</span>
+                        </div>
+                        <div class="board-control led-toggle">
+                            <label class="switch">
+                                <input type="checkbox" id="cv-ignorelb" aria-label="Ignore the UPS low battery (ignorelb)">
+                                <span class="slider"></span>
+                            </label>
+                            <span class="led-state" id="cv-ignorelb-state">Off</span>
+                        </div>
+                    </div>
+
+                    <!-- US-158: ignorelb on without a pair to compare, or UPS not connected -->
+                    <div class="auth-alert warning" id="cv-ignorelb-warn" role="note" hidden>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="10" />
+                            <path d="M12 8v4M12 16h.01" />
+                        </svg>
+                        <span id="cv-ignorelb-warn-text"></span>
+                    </div>
 
                     <!-- GET /api/nut/overrides failed -->
                     <div class="auth-alert" id="cv-load-error" role="alert" hidden>
@@ -4638,7 +4671,8 @@ body.auth-page {
                                         (OB LB), the board sends shutdown.default once, also with no NUT client
                                         connected. The threshold is battery.charge.low / battery.runtime.low of the
                                         UPS, in the <button type="button" class="inline-link" data-goto="settings">UPS
-                                        Settings tab</button>. Whether the UPS turns back on when power returns
+                                        Settings tab</button>, or the custom variables when ignorelb is on in the
+                                        NUT Server tab. Whether the UPS turns back on when power returns
                                         depends on the model.</span>
                                 </div>
                                 <div class="board-control led-toggle">
@@ -6101,7 +6135,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const CV_ICON_PEN = '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/>';
     const CV_KEY_RE = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$/;
     const CV_ASCII_RE = /^[\x20-\x7E]*$/;
-    const cvState = { list: [], max: 16, maxValue: 64, maxDesc: 64, editing: -1, busy: false, highlight: null };
+    const cvState = { list: [], max: 16, maxValue: 64, maxDesc: 64, editing: -1, busy: false, highlight: null,
+        // US-158: ignorelb and the pairs it can compare (method: charge, runtime, charge+runtime, none, unknown)
+        ignorelb: { on: false, method: 'unknown', missing: [] }, lbBusy: false };
 
     function cvProtected(key) {
         const k = key.toLowerCase();
@@ -6278,11 +6314,83 @@ document.addEventListener('DOMContentLoaded', () => {
                 row.classList.add(entry && entry.ups_value === null ? 'pulse-add' : 'pulse');
             }
         }
+        cvRenderIgnoreLb();
         cvRefreshForm();
+    }
+
+    // US-158: the ignorelb switch and the warning when the UPS LB is kept
+    function cvRenderIgnoreLb() {
+        const box = document.getElementById('cv-ignorelb');
+        if (!box) return;
+        const lb = cvState.ignorelb;
+        box.checked = lb.on;
+        box.disabled = cvState.lbBusy;
+        const state = document.getElementById('cv-ignorelb-state');
+        state.textContent = lb.on ? 'On' : 'Off';
+        state.classList.toggle('on', lb.on);
+        const warn = document.getElementById('cv-ignorelb-warn');
+        let text = '';
+        if (lb.on && lb.method === 'none') {
+            // A threshold helps only where the UPS reports the value it is compared with
+            const has = k => !lb.missing.includes(k);
+            const fixable = (has('battery.charge') && !has('battery.charge.low')) ||
+                            (has('battery.runtime') && !has('battery.runtime.low'));
+            text = `The UPS does not report ${lb.missing.join(', ')}: the UPS low battery is kept.` +
+                (fixable ? ' Add the threshold as a custom variable below.' : '');
+        } else if (lb.on && lb.method === 'unknown') {
+            text = 'Connect the UPS to check which values are available.';
+        }
+        document.getElementById('cv-ignorelb-warn-text').textContent = text;
+        warn.hidden = text === '';
+    }
+
+    function cvApplyIgnoreLb(json) {
+        const lb = json && json.ignorelb;
+        if (!lb || typeof lb !== 'object') return;
+        cvState.ignorelb = {
+            on: lb.on === true,
+            method: typeof lb.method === 'string' ? lb.method : 'unknown',
+            missing: Array.isArray(lb.missing) ? lb.missing.filter(k => typeof k === 'string') : []
+        };
+    }
+
+    async function cvSaveIgnoreLb(on) {
+        const before = cvState.ignorelb.on;
+        cvState.lbBusy = true;
+        cvRenderIgnoreLb();
+        let error = null;
+        try {
+            const res = await apiFetch('/api/nut/ignorelb', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ on })
+            });
+            let json = null;
+            try { json = await res.json(); } catch (e) { json = null; }
+            if (!res.ok) {
+                error = (json && typeof json.error === 'string') ? json.error : 'Failed to save ignorelb';
+            } else if (!cvApply(json)) {
+                error = 'Failed to save ignorelb';
+            }
+        } catch (err) {
+            error = 'Failed to save ignorelb';
+        }
+        cvState.lbBusy = false;
+        if (error) {
+            cvState.ignorelb.on = before;
+            cvRender();
+            cvShowError(error, null);
+            return;
+        }
+        cvHideError();
+        cvRender();
+        cvShowOk(on ? 'ignorelb on: low battery now comes from the thresholds.'
+                    : 'ignorelb off: the UPS low battery is used again.');
     }
 
     function cvApply(json) {
         if (!json || !Array.isArray(json.overrides)) return false;
+        cvApplyIgnoreLb(json);
         if (Number.isFinite(json.max)) cvState.max = json.max;
         if (Number.isFinite(json.max_value_length)) cvState.maxValue = json.max_value_length;
         if (Number.isFinite(json.max_description_length)) cvState.maxDesc = json.max_description_length;
@@ -6418,6 +6526,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (e.key === 'Escape' && cvState.editing >= 0) cvCancelEdit();
         });
         document.getElementById('cv-cancel').addEventListener('click', cvCancelEdit);
+        // US-158: saved at once, as the switches of Board Settings
+        document.getElementById('cv-ignorelb').addEventListener('change', (e) => cvSaveIgnoreLb(e.target.checked));
         ['cv-key', 'cv-value', 'cv-desc'].forEach(id => document.getElementById(id).addEventListener('input', () => {
             if (!document.getElementById('cv-error').hidden) cvHideError();
             cvRefreshForm();
