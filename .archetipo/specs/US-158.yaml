@@ -6,7 +6,7 @@ epic:
   title: Server NUT
 priority: MEDIUM
 points: 5
-status: REVIEW
+status: DONE
 body: |
   #### US-158: Opzione ignorelb nella pagina NUT Server: LB dalla carica o dall'autonomia sotto la soglia, al posto di quello dell'UPS (#159)
 
@@ -69,3 +69,5 @@ history:
     at: "2026-12-01T20:35:25Z"
   - status: REVIEW
     at: "2026-12-01T21:19:52Z"
+  - status: DONE
+    at: "2026-12-02T15:55:00Z"
