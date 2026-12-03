@@ -251,10 +251,7 @@ int QxEngine::process(int row, const char* command) {
 
     memset(_answer, 0, sizeof(_answer));
     if (len < 0) {
-        // Some UPSes execute instant commands / setvars (e.g. Q\r) without sending a reply,
-        // causing the USB transport to time out. Treat this as an empty reply when no
-        // answer is required.
-        if ((it.qxflags & (QX_FLAG_CMD | QX_FLAG_SETVAR)) && it.answer_len == 0 && it.leading == 0) {
+        if ((_flags[row] & QX_FLAG_CMD) && _sub->noReplyOnCmd) {
             len = 0;
         } else {
             return -1;

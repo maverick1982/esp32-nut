@@ -111,6 +111,7 @@ struct QxSubdriver {
     void (*initinfo)(QxEngine& qx); // Subdriver specific upsdrv_initinfo
     const char* accepted;          // Reply of an accepted instcmd/setvar
     const char* rejected;          // Reply of a rejected query
+    bool noReplyOnCmd = false;     // Treat transport timeout/error as empty reply on QX_FLAG_CMD rows
 };
 
 // The ups.conf flags of the blazer protocols (testvar() upstream); novendor becomes a
