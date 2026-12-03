@@ -17,6 +17,7 @@
 #include "LinkMonitor.h"
 #include "InputReassembler.h"
 #include "DescriptorRetry.h"
+#include "InputErrorBackoff.h"
 #include "OnlineDischargeLog.h"
 #include "DriverVarStore.h"
 #include "DiagSweep.h"
@@ -32,6 +33,7 @@
 #include "QxProtocols.h"
 #include "InputSilenceGuard.h"
 #include "UsbSerialHost.h"
+#include "ReconnectBridge.h"
 #include <atomic>
 #include <map>
 #include <memory>
@@ -197,6 +199,9 @@ private:
         Type type;
         uint16_t length;
         uint32_t ts; // millis() when the HID task received it
+        // TRANSFER_ERROR: hid_host_device_get_in_error() read in the HID task right after the
+        // failure (issue #163), length = the bytes of that transfer
+        int32_t xfer_status;
         hid_host_device_handle_t handle;
         uint8_t data[64]; // Full-speed interrupt IN max packet size
     };
@@ -273,8 +278,10 @@ private:
         USBHostUPS& _h;
     };
     friend class QxRequestPort;
-    static const uint8_t MAX_IN_RECOVERIES = 3;
     static const uint8_t MAX_IN_START_ATTEMPTS = 40;
+    // Pause after each pass of the USB Host library events (issue #36, esp-idf#17918): the
+    // device gets ~15 ms between two enumeration requests (20 minus the transfer itself)
+    static const uint32_t ENUM_STAGE_GAP_MS = 20;
     // Longest wait for the first full poll after a claim: past it the data is served
     // anyway, and LinkMonitor judges the link (a UPS without status usages never ends it)
     static const uint32_t FIRST_DATA_MAX_MS = 30000;
@@ -329,13 +336,19 @@ private:
     // vid, pid, quirks and product go to the USB diagnostics export, so a report names the
     // device that is bound instead of the previous one
     void claimQxInterface(hid_host_device_handle_t handle, const DriverRegistry::Match& match,
-                          uint16_t vid, uint16_t pid, uint32_t quirks, const char* product);
+                          uint16_t vid, uint16_t pid, uint32_t quirks, const char* product,
+                          const UpsIdentity& id);
     // claimQxInterface() with a ported transport (US-136): the Q* driver on interface 0
     void attachQxDriver(hid_host_device_handle_t handle, const DriverRegistry::Match& match,
                         std::unique_ptr<QxUsbTransport> transport, uint16_t vid, uint16_t pid,
-                        uint32_t quirks, const char* product);
-    // Drops the state of the bound device, HID or Q* (body of handleDisconnected())
-    void releaseBoundState();
+                        uint32_t quirks, const char* product, const UpsIdentity& id);
+    // Drops the state of the bound device, HID or Q* (body of handleDisconnected()). With
+    // keep_values the UPS data stays, served while the same UPS comes back (US-140).
+    void releaseBoundState(bool keep_values = false);
+    // The outcome of a claim for the values kept across a drop-off (US-140). _mutex held.
+    void applyBridgeClaim(const UpsIdentity& id);
+    // End of a bridge that ran out (US-140), once per service() pass
+    void serviceReconnectBridge(uint32_t now);
     bool deferClaim(hid_host_device_handle_t handle, uint32_t now);
     void clearDeferredClaim(hid_host_device_handle_t handle);
     void processInputReport(const HidEvent& ev);
@@ -359,6 +372,9 @@ private:
     // a device from its connection on and keeps a cancelled enumeration until a detach
     int configuredDeviceCount() const;
     void cycleRootPort();
+    // The two halves of cycleRootPort(), apart for the US-140 test build
+    bool rootPortOff();
+    void rootPortOn();
     // One power on attempt of the root port cycle; then the slow retries of the poll loop
     void tryRootPortPowerOn(uint32_t now);
     void servicePortPowerOn(uint32_t now);
@@ -420,6 +436,14 @@ private:
     int8_t _lb_logged = -1;
     // Poll task: the WARN/INFO line when the pairs ignorelb can compare change
     void logLowBatteryMethod();
+    // Empty _ups_data that keeps the custom nominal powers (US-146) and the ignorelb rule
+    // (US-158), under _mutex
+    void clearUpsData() {
+        _ups_data = UPSData();
+        _ups_data.setCustomPowerNominals(_custom_real_w, _custom_apparent_va);
+        _ups_data.setLowBatteryRule(_lb_rule);
+        _lb_logged = -1;
+    }
     // Interface being closed by the loopTask: its synchronous DISCONNECTED is not queued
     volatile hid_host_device_handle_t _self_close_handle;
     volatile uint32_t _dropped_events;
@@ -476,7 +500,18 @@ private:
     bool _in_restart_pending;
     uint8_t _in_start_attempts;
     uint32_t _in_restart_at;
-    uint8_t _in_recoveries;
+    // Restarts of the interface after IN pipe errors, spaced out (issue #36)
+    InputErrorBackoff _in_errors;
+    // The IN pipe errors escalated to a USB port power cycle (issue #163): service() runs it
+    // after the events, outside the event loop
+    bool _in_cycle_due = false;
+    // Restart reason when the IN pipe errors come back after that cycle (issue #163)
+    static constexpr const char* IN_AFTER_CYCLE_REASON =
+        "INPUT transfer keeps failing after the USB port power cycle";
+    // Port power cycle asked by InputErrorBackoff (issue #163)
+    void cycleAfterInputErrors(uint32_t now);
+    // usb_transfer_status_t (or -(esp_err_t) of a failed re-submit) as text, for the log
+    static const char* xferStatusName(int status);
     bool _restart_requested;
     const char* _restart_reason;
 
@@ -497,6 +532,24 @@ private:
     static const uint32_t TEST_STUCK_EVERY_MS = 90000;
     uint32_t _test_stuck_at = 0;    // last time the pipe was not proven, or a cycle waited
     bool _test_stuck_active = false; // simulated stuck transfer, until the cycle starts
+#endif
+#if defined(NUT_TEST_INPUT_CYCLE) && NUT_TEST_INPUT_CYCLE
+    static const uint32_t TEST_INPUT_CYCLE_EVERY_MS = 60000;
+    uint32_t _test_input_cycle_at = 0; // last time the pipe was not proven, or a cycle waited
+#endif
+
+    // Last values served while the same UPS drops off the bus and comes back (US-140, issue
+    // #36). Written in the poll task under _mutex; isDataStale() reads them under _mutex.
+    ReconnectBridge _bridge;
+    UpsIdentity _bound_id; // the UPS served, from the descriptors read at enumeration
+    // Issue #163: the bridge was started by our own port cycle (powerCyclePort()), and its
+    // disconnection event must not start it again. Poll task only
+    bool _bridge_on_cycle = false;
+#if defined(NUT_TEST_RECONNECT_BRIDGE) && NUT_TEST_RECONNECT_BRIDGE
+    static const uint32_t TEST_BRIDGE_EVERY_MS = 120000;
+    static const uint32_t TEST_PORT_OFF_MS = 7000; // NUT_TEST_RECONNECT_BRIDGE=2
+    uint32_t _test_bridge_at = 0;   // last time the data was not fresh, or a drop-off ran
+    uint32_t _test_port_on_at = 0;  // =2: when the port goes on again, 0 = not off
 #endif
 
     UPSData _ups_data;

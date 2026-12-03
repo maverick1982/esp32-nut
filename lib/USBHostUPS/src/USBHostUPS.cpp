@@ -48,7 +48,7 @@ USBHostUPS::USBHostUPS() :
     _ep_in_mps(0), _uses_report_ids(false), _lang_id(0), _failed_strings{},
     _input_ts{}, _input_seen{},
     _stat_since(0), _stat_input(0), _stat_in_packets(0), _stat_get_ok(0), _stat_get_failed(0),
-    _in_restart_pending(false), _in_start_attempts(0), _in_restart_at(0), _in_recoveries(0),
+    _in_restart_pending(false), _in_start_attempts(0), _in_restart_at(0),
     _restart_requested(false), _restart_reason(""),
     _driver(nullptr), _log_cb(nullptr), _var_store(nullptr), _quirks(0)
 {
@@ -292,6 +292,9 @@ void USBHostUPS::handle_interface_event(hid_host_device_handle_t hid_device_hand
         postEvent(ev, true);
     } else if (event == HID_HOST_INTERFACE_EVENT_TRANSFER_ERROR) {
         ev.type = HidEvent::TRANSFER_ERROR;
+        int bytes = 0;
+        ev.xfer_status = hid_host_device_get_in_error(hid_device_handle, &bytes);
+        ev.length = (uint16_t)(bytes < 0 ? 0 : bytes);
         postEvent(ev, true);
     }
 }
@@ -317,8 +320,12 @@ void USBHostUPS::postEvent(const HidEvent& ev, bool reserved_slot) {
 void USBHostUPS::service() {
     processEvents();
     // The serial family drains its own queue (ADR 0014, section 3): the HID events above are
-    // unchanged. A new device record counts as an enumeration, as the HID CONNECTED event
-    if (_serial.service(millis())) _enum_seen = true;
+    // unchanged. A new device record counts as an enumeration, as the HID CONNECTED event,
+    // and stops the pending power on attempts like it (US-159)
+    if (_serial.service(millis())) {
+        _enum_seen = true;
+        cancelPortPowerOn();
+    }
 
     uint32_t now = millis();
     if (_desc_retry.due(now)) {
@@ -328,14 +335,55 @@ void USBHostUPS::service() {
 
     servicePortPowerOn(now);
     serviceEnumWatchdog(now);
+    // Before the early returns: until the claim service() stops at !_is_ready_to_poll
+    serviceReconnectBridge(now);
+
+    // The IN pipe errors escalated (issue #163): out of the event loop, before the
+    // early returns
+    if (_in_cycle_due) {
+        _in_cycle_due = false;
+        if (!_restart_requested && _is_ready_to_poll) cycleAfterInputErrors(now);
+    }
+
+#if defined(NUT_TEST_RECONNECT_BRIDGE) && NUT_TEST_RECONNECT_BRIDGE
+    // Test build (US-140): after TEST_BRIDGE_EVERY_MS of fresh data the UPS drops off the bus
+    // with its data still fresh, unlike the port cycle of US-122. =1 power-cycles the port
+    // (back in 1-2 s), =2 keeps it off for TEST_PORT_OFF_MS, past the 5 s window.
+    if (_test_port_on_at != 0 && (int32_t)(now - _test_port_on_at) >= 0) {
+        _test_port_on_at = 0;
+        rootPortOn();
+    }
+    if (_test_port_on_at != 0 || !_first_data_ready || _bridge.active() || isDataStale()) {
+        _test_bridge_at = now;
+    } else if (now - _test_bridge_at >= TEST_BRIDGE_EVERY_MS) {
+        _test_bridge_at = now;
+        log("WARN", "[TEST] Simulated UPS drop-off (NUT_TEST_RECONNECT_BRIDGE=%d)", (int)NUT_TEST_RECONNECT_BRIDGE);
+#if NUT_TEST_RECONNECT_BRIDGE == 2
+        // rootPortOn() waits PortPowerOnRetry::OFF_MS before its first attempt
+        if (rootPortOff()) _test_port_on_at = (now + TEST_PORT_OFF_MS - PortPowerOnRetry::OFF_MS) | 1u; // never 0
+#else
+        cycleRootPort();
+#endif
+    }
+#endif
 
     // The export read stops when the recovery takes over the link (US-119, ADR 0008)
-    if (_restart_requested || _in_restart_pending) interruptDiagRead();
+    if (_restart_requested || _in_restart_pending || _in_errors.pending()) interruptDiagRead();
 
     // A Q* request of another task is answered at once, without transfers, when the poll
     // cannot run (US-136)
     if (_restart_requested) {
         serviceQxRequest(false);
+        return;
+    }
+
+    // IN pipe error (issue #36): no request goes out until the interface restart
+    if (_in_errors.pending()) {
+        serviceQxRequest(false);
+        if (_in_errors.due(now)) {
+            _in_errors.onRecoveryStarted();
+            recoverInterface("INPUT transfer error", now, true);
+        }
         return;
     }
 
@@ -363,6 +411,20 @@ void USBHostUPS::service() {
         resetQxDevice(now);
         return;
     }
+
+#if defined(NUT_TEST_INPUT_CYCLE) && NUT_TEST_INPUT_CYCLE
+    // Test build (issue #163): TEST_INPUT_CYCLE_EVERY_MS after the pipe is proven, take the
+    // port cycle of an IN pipe that stays stuck, with the data still fresh as on the Vertiv
+    if (!isControlPipeProven() || _port_cycles.waiting()) {
+        _test_input_cycle_at = now;
+    } else if (now - _test_input_cycle_at >= TEST_INPUT_CYCLE_EVERY_MS) {
+        log("WARN", "[TEST] Simulated INPUT errors after the claim (NUT_TEST_INPUT_CYCLE)");
+        _test_input_cycle_at = now;
+        serviceQxRequest(false);
+        cycleAfterInputErrors(now);
+        return;
+    }
+#endif
 
 #if defined(NUT_TEST_STUCK_CYCLE) && NUT_TEST_STUCK_CYCLE
     // Test build (US-122): TEST_STUCK_EVERY_MS after the pipe is proven, act as if a control
@@ -475,6 +537,16 @@ void USBHostUPS::service() {
             _first_data_ready = true;
             log(timed_out ? "WARN" : "INFO", "[USB] First full poll %s after %u ms: data served",
                 timed_out ? "not done" : "done", (unsigned)(now - _claimed_at));
+            // US-140: the values kept across the drop-off are all current again
+            uint32_t bridged_ms = 0;
+            bool bridged;
+            {
+                std::lock_guard<std::recursive_mutex> lock(_mutex);
+                bridged = _bridge.onFirstData(now, bridged_ms);
+            }
+            if (bridged) {
+                log("INFO", "[USB] UPS back: last values served for %u ms, all refreshed now", (unsigned)bridged_ms);
+            }
         }
     }
 }
@@ -533,6 +605,10 @@ void USBHostUPS::handleEvent(const HidEvent& ev) {
     case HidEvent::CONNECTED:
         _enum_seen = true;
         cancelPortPowerOn();
+        {
+            std::lock_guard<std::recursive_mutex> lock(_mutex);
+            _bridge.onEnumerated(millis()); // US-140
+        }
         log("INFO", "HID Device Connected event");
         claimInterface(ev.handle);
         break;
@@ -552,12 +628,45 @@ void USBHostUPS::handleEvent(const HidEvent& ev) {
             // US-108: upstream never reads this pipe (usbhid-ups.c:1432), so its errors
             // are not a fault and must not climb to a restart
             logDebug("[USB] INPUT transfer error ignored: interrupt pipe disabled");
-        } else if (ev.handle == _hid_dev_handle && _is_ready_to_poll && !_in_restart_pending && !_restart_requested) {
-            if (++_in_recoveries > MAX_IN_RECOVERIES) {
-                requestRestart("INPUT transfer keeps failing");
-            } else {
-                recoverInterface("INPUT transfer error", millis(), true);
+        } else if (ev.handle == _hid_dev_handle && _is_ready_to_poll && !_in_restart_pending &&
+                   !_in_errors.pending() && !_restart_requested) {
+            // Issue #36: the restart waits, with a growing delay. A UPS dropping off the
+            // bus raises these errors before the disconnection, which then clears them.
+            uint32_t now = millis();
+            switch (_in_errors.onError(now)) {
+            case InputErrorBackoff::Action::RESTART:
+                log("WARN", "[USB] INPUT transfer error, status %s (%d), %u bytes: back after the "
+                            "USB port power cycle",
+                    xferStatusName(ev.xfer_status), (int)ev.xfer_status, (unsigned)ev.length);
+                requestRestart(IN_AFTER_CYCLE_REASON);
+                break;
+            case InputErrorBackoff::Action::CYCLE_PORT:
+                // Issue #163: a new enumeration without the board restart; service() runs it
+                if (_in_errors.earlyStreak()) {
+                    log("WARN", "[USB] INPUT transfer error, status %s (%d), %u bytes: still failing "
+                                "after %u interface restarts, %u ms after the claim",
+                        xferStatusName(ev.xfer_status), (int)ev.xfer_status, (unsigned)ev.length,
+                        (unsigned)_in_errors.recoveries(), (unsigned)_in_errors.streakAfterClaimMs());
+                } else {
+                    log("WARN", "[USB] INPUT transfer error, status %s (%d), %u bytes: still failing "
+                                "after %u interface restarts",
+                        xferStatusName(ev.xfer_status), (int)ev.xfer_status, (unsigned)ev.length,
+                        (unsigned)_in_errors.recoveries());
+                }
+                _in_cycle_due = true;
+                break;
+            default:
+                log("WARN", "[USB] INPUT transfer error, status %s (%d), %u bytes (%u in %u ms): "
+                            "interface restart in %u ms",
+                    xferStatusName(ev.xfer_status), (int)ev.xfer_status, (unsigned)ev.length,
+                    (unsigned)_in_errors.recoveries(), (unsigned)_in_errors.streakMs(now),
+                    (unsigned)_in_errors.delayMs());
+                break;
             }
+        } else if (ev.handle == _hid_dev_handle) {
+            // Issue #163: the status of the errors not counted, for the syslog too
+            log("INFO", "[USB] INPUT transfer error, status %s (%d), %u bytes: not counted, recovery under way",
+                xferStatusName(ev.xfer_status), (int)ev.xfer_status, (unsigned)ev.length);
         }
         break;
     }
@@ -572,6 +681,7 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
     uint32_t quirks = 0;
     char mfr[HID_STR_DESC_MAX_LENGTH + 1] = {0};
     char product[HID_STR_DESC_MAX_LENGTH + 1] = {0};
+    UpsIdentity id; // not valid without device information
     if (have_info) {
         // Quirks first: the strings the registry looks at need QUIRK_INVERT_STRINGS
         quirks = quirksFor(dev_info.VID, dev_info.PID);
@@ -599,9 +709,14 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
             }
         }
 
+        // Who the UPS is, so the values kept across a drop-off go only to the same one (US-140)
+        char serial[HID_STR_DESC_MAX_LENGTH + 1] = {0};
+        DeviceStrings::toAscii(dev_info.iSerialNumber, HID_STR_DESC_MAX_LENGTH, invert, serial, sizeof(serial));
+        id = UpsIdentity::make(dev_info.VID, dev_info.PID, serial, product);
+
         DriverRegistry::Match match = DriverRegistry::match(dev_info.VID, dev_info.PID, mfr, product);
         if (match.family == DriverRegistry::Family::QX) {
-            claimQxInterface(handle, match, dev_info.VID, dev_info.PID, quirks, product);
+            claimQxInterface(handle, match, dev_info.VID, dev_info.PID, quirks, product, id);
             return;
         }
     }
@@ -643,6 +758,8 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
     std::lock_guard<std::recursive_mutex> lock(_mutex);
 
     _hid_dev_handle = handle;
+    // Before the strings and the driver write into _ups_data (US-140)
+    applyBridgeClaim(id);
     _qx_transport = nullptr;
     _unsupported_device = "";
     _in_pipe_wanted = true;
@@ -692,7 +809,7 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
     memset(_failed_strings, 0, sizeof(_failed_strings));
     memset(_input_seen, 0, sizeof(_input_seen));
     _in_restart_pending = false;
-    _in_recoveries = 0;
+    _in_errors.onClaimed(millis()); // errors right after a plug-in escalate early (issue #163)
     // Stale until the first full poll: the values are partial (issue #60)
     _first_data_ready = false;
     _claimed_at = millis();
@@ -745,7 +862,7 @@ void USBHostUPS::processInputReport(const HidEvent& ev) {
     // InputWatchdog, which is never fed and never acts: no INPUT is not a failure here.
     if (_quirks & QUIRK_NO_INTERRUPT_PIPE) return;
 
-    _in_recoveries = 0;
+    _in_errors.onInput();
     _stat_in_packets++;
     _in_wd.onInput(ev.ts);
     _in_silence.onInput(ev.ts);
@@ -789,18 +906,53 @@ void USBHostUPS::handleDisconnected(hid_host_device_handle_t handle) {
     if (_hid_dev_handle != handle) return;
 
     log("INFO", "HID Device Disconnected");
-    releaseBoundState();
+    // Issue #163: not our port cycle (still waiting for the UPS until its first full poll),
+    // so the cable pulled or the UPS gone by itself. The next plug-in gets its own cycle.
+    if (!_port_cycles.waiting()) _in_errors.forgetCycle();
+    // US-140: with fresh data the values stay while the same UPS comes back, as upsd keeps
+    // its values while usbhid-ups reconnects
+    bool keep;
+    bool again;
+    bool cycle;
+    {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
+        // Issue #163: the bridge started by our port cycle (powerCyclePort()) already waits
+        // for the UPS, from when the cycle began
+        cycle = _bridge_on_cycle && _bridge.state() == ReconnectBridge::State::WAITING_ENUM;
+        _bridge_on_cycle = false;
+        if (cycle) {
+            keep = true;
+            again = false;
+        } else {
+            const bool fresh = _first_data_ready && !isDataStale();
+            again = _bridge.active();
+            keep = _bridge.onDisconnected(millis(), fresh, _bound_id);
+        }
+    }
+    if (cycle) {
+        // logged when the cycle started
+    } else if (keep && !again) {
+        log("INFO", "[USB] Last values served while the same UPS comes back (up to %u s)",
+            (unsigned)(ReconnectBridge::ENUM_WINDOW_MS / 1000));
+    } else if (keep) {
+        log("INFO", "[USB] UPS gone again: last values still served, within %u s of the first drop-off",
+            (unsigned)(ReconnectBridge::MAX_BRIDGE_MS / 1000));
+    }
+    releaseBoundState(keep);
 }
 
-void USBHostUPS::releaseBoundState() {
+void USBHostUPS::releaseBoundState(bool keep_values) {
     std::lock_guard<std::recursive_mutex> lock(_mutex);
     _hid_dev_handle = NULL;
     _is_ready_to_poll = false;
     _in_restart_pending = false;
-    _ups_data = UPSData();
-    _ups_data.setCustomPowerNominals(_custom_real_w, _custom_apparent_va); // US-146
-    _ups_data.setLowBatteryRule(_lb_rule); // US-158
-    _lb_logged = -1;
+    _in_errors.reset();
+    _in_cycle_due = false; // a UPS gone by itself needs no port cycle (issue #163)
+    _bound_id = UpsIdentity();
+    if (!keep_values) {
+        clearUpsData();
+        _bridge.reset();
+    }
     _device_product = "";
     if (_driver) { delete _driver; _driver = nullptr; }
     _hid_parser = HIDParser();
@@ -857,7 +1009,8 @@ bool USBHostUPS::readNutString(hid_host_device_handle_t handle, uint8_t index, c
 }
 
 void USBHostUPS::claimQxInterface(hid_host_device_handle_t handle, const DriverRegistry::Match& match,
-                                  uint16_t vid, uint16_t pid, uint32_t quirks, const char* product) {
+                                  uint16_t vid, uint16_t pid, uint32_t quirks, const char* product,
+                                  const UpsIdentity& id) {
     // nutdrv_qx claims usb_subdriver.hid_rep_index, LIBUSB_DEFAULT_INTERFACE = 0 unless the
     // usb_hid_rep_index option is given (nut_repo/drivers/libusb1.c:244-245, nut_libusb.h:41)
     hid_host_dev_params_t params;
@@ -879,7 +1032,7 @@ void USBHostUPS::claimQxInterface(hid_host_device_handle_t handle, const DriverR
     // UPS stays "not supported yet" (US-132)
     std::unique_ptr<QxUsbTransport> transport = QxUsbTransports::create(match.qx_transport, _qx_usb);
     if (transport) {
-        attachQxDriver(handle, match, std::move(transport), vid, pid, quirks, product);
+        attachQxDriver(handle, match, std::move(transport), vid, pid, quirks, product, id);
         return;
     }
 
@@ -900,6 +1053,12 @@ void USBHostUPS::claimQxInterface(hid_host_device_handle_t handle, const DriverR
         _quirks = quirks;
         _device_product = product;
         _cached_report_descriptor_hex = "";
+        // Nothing to serve for this UPS: values kept across a drop-off go (US-140)
+        if (_bridge.active()) {
+            _bridge.reset();
+            clearUpsData();
+        }
+        _bound_id = UpsIdentity();
     }
     if (_restart_requested) {
         // The UPS enumerated again: whatever needed the restart is gone (review A7)
@@ -913,11 +1072,12 @@ void USBHostUPS::claimQxInterface(hid_host_device_handle_t handle, const DriverR
 
 void USBHostUPS::attachQxDriver(hid_host_device_handle_t handle, const DriverRegistry::Match& match,
                                 std::unique_ptr<QxUsbTransport> transport, uint16_t vid, uint16_t pid,
-                                uint32_t quirks, const char* product) {
+                                uint32_t quirks, const char* product, const UpsIdentity& id) {
     const bool wants_in = transport->needsInterruptIn();
     {
         std::lock_guard<std::recursive_mutex> lock(_mutex);
         _hid_dev_handle = handle;
+        applyBridgeClaim(id); // US-140, before the driver writes into _ups_data
         _qx_transport = match.qx_transport;
         _unsupported_device = "";
         _vid = vid;
@@ -948,7 +1108,7 @@ void USBHostUPS::attachQxDriver(hid_host_device_handle_t handle, const DriverReg
     _in_reasm.reset();
     _ep_in_mps = hid_host_device_get_ep_in_mps(handle);
     _in_restart_pending = false;
-    _in_recoveries = 0;
+    _in_errors.onClaimed(millis());
     _first_data_ready = false;
     _claimed_at = millis();
     _get_ok_since_claim = 0;
@@ -1157,6 +1317,11 @@ void USBHostUPS::recoverInterface(const char* why, uint32_t now, bool clear_in_h
         noteControlResult(err, millis());
         if (err == ESP_OK) {
             log("INFO", "[USB] IN endpoint halt cleared");
+        } else if (err == ESP_FAIL) {
+            // Issue #163: which bus error, from the transfer status
+            const int st = hid_host_device_get_last_ctrl_status(_hid_dev_handle);
+            log("WARN", "[USB] CLEAR_FEATURE(ENDPOINT_HALT) failed: %s, transfer status %s (%d)",
+                esp_err_to_name(err), xferStatusName(st), st);
         } else {
             log("WARN", "[USB] CLEAR_FEATURE(ENDPOINT_HALT) failed: %s", esp_err_to_name(err));
         }
@@ -1195,6 +1360,52 @@ void USBHostUPS::requestRestart(const char* why) {
     log("ERROR", "[USB] Recovery exhausted (%s): system restart requested", why);
     _restart_reason = why;
     _restart_requested = true;
+    // US-140: no values of a bridge survive a requested restart. A UPS not claimed has
+    // nothing else in _ups_data; a claimed one keeps what its driver read.
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    if (_bridge.active()) {
+        _bridge.reset();
+        if (!_is_ready_to_poll) clearUpsData();
+    }
+}
+
+void USBHostUPS::applyBridgeClaim(const UpsIdentity& id) {
+    const uint32_t now = millis();
+    const uint32_t since = _bridge.elapsedMs(now);
+    _bridge_on_cycle = false; // a cycle with no disconnection event: nothing more to wait for
+    switch (_bridge.onClaim(now, id)) {
+    case ReconnectBridge::Claim::KEEP_VALUES:
+        log("INFO", "[USB] Same UPS back after %u ms: last values served until the first full poll",
+            (unsigned)since);
+        break;
+    case ReconnectBridge::Claim::DROP_VALUES:
+        clearUpsData();
+        log("INFO", "[USB] UPS back as another device or too late (%u ms): last values dropped",
+            (unsigned)since);
+        break;
+    default:
+        break;
+    }
+    _bound_id = id;
+}
+
+void USBHostUPS::serviceReconnectBridge(uint32_t now) {
+    ReconnectBridge::Expiry e;
+    uint32_t ms;
+    {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
+        if (!_bridge.active()) return;
+        ms = _bridge.elapsedMs(now);
+        e = _bridge.tick(now);
+        if (e == ReconnectBridge::Expiry::DROP_VALUES && !_is_ready_to_poll) clearUpsData();
+    }
+    if (e == ReconnectBridge::Expiry::DROP_VALUES) {
+        log("INFO", "[USB] UPS not back %u ms after the disconnection: last values dropped, data stale",
+            (unsigned)ms);
+    } else if (e == ReconnectBridge::Expiry::STALE_UNTIL_FIRST_DATA) {
+        log("INFO", "[USB] First full poll not done %u ms after the disconnection: data stale until it ends",
+            (unsigned)ms);
+    }
 }
 
 void USBHostUPS::serviceEnumWatchdog(uint32_t now) {
@@ -1252,6 +1463,12 @@ int USBHostUPS::configuredDeviceCount() const {
 // the assert of hub_root_stop(): HcdPowerOffWrap.cpp accepts it and counts it, and the cycle
 // goes on as after an accepted one (US-159, issue #120, PortPowerOffGuard.h).
 void USBHostUPS::cycleRootPort() {
+    if (!rootPortOff()) return;
+    rootPortOn();
+}
+
+// Every power off of the root port goes through here, so a refusal is logged (ADR 0015)
+bool USBHostUPS::rootPortOff() {
     const uint32_t refused = portOffRefusedCount();
     esp_err_t err = usb_host_lib_set_root_port_power(false);
     if (portOffRefusedCount() != refused) {
@@ -1266,8 +1483,14 @@ void USBHostUPS::cycleRootPort() {
     }
     if (err != ESP_OK) {
         log("WARN", "[USB] USB port power off failed: %s", esp_err_to_name(err));
-        return;
+        return false;
     }
+    return true;
+}
+
+// The first attempt PortPowerOnRetry::OFF_MS after the call (the pause of the cycle), then the
+// fast window here (blocking) and the slow retries from service()
+void USBHostUPS::rootPortOn() {
     uint32_t now = millis();
     _port_power.start(now);
     while (_port_power.inFastWindow(now)) {
@@ -1328,11 +1551,60 @@ void USBHostUPS::recoverStuckTransfer(uint32_t now) {
     powerCyclePort(now);
 }
 
+// Issue #163: the IN pipe of a Vertiv Edge plugged in while the board runs stays stuck, and
+// only a new enumeration brings it back. The cycle goes through PortCyclePolicy like a stuck
+// control transfer: the UPS must be back within BACK_TIMEOUT_MS, at most 12 cycles an hour.
+void USBHostUPS::cycleAfterInputErrors(uint32_t now) {
+    if (_port_cycles.waiting()) {
+        // A cycle of a stuck transfer did not bring the UPS fully back yet
+        requestRestart(IN_AFTER_CYCLE_REASON);
+        return;
+    }
+    if (_port_cycles.onStuck(now) == PortCyclePolicy::Decision::RESTART) {
+        requestRestart(_port_cycles.lastRestartReason());
+        return;
+    }
+    log("WARN", "[USB] INPUT transfer keeps failing: power-cycling the USB port (cycle %u since boot)",
+        (unsigned)_port_cycles.cyclesSinceBoot());
+    powerCyclePort(now);
+}
+
+const char* USBHostUPS::xferStatusName(int status) {
+    if (status < 0) return esp_err_to_name((esp_err_t)-status); // the re-submit failed
+    switch ((usb_transfer_status_t)status) {
+    case USB_TRANSFER_STATUS_COMPLETED: return "COMPLETED";
+    case USB_TRANSFER_STATUS_ERROR: return "ERROR";
+    case USB_TRANSFER_STATUS_TIMED_OUT: return "TIMED_OUT";
+    case USB_TRANSFER_STATUS_CANCELED: return "CANCELED";
+    case USB_TRANSFER_STATUS_STALL: return "STALL";
+    case USB_TRANSFER_STATUS_OVERFLOW: return "OVERFLOW";
+    case USB_TRANSFER_STATUS_SKIPPED: return "SKIPPED";
+    case USB_TRANSFER_STATUS_NO_DEVICE: return "NO_DEVICE";
+    default: return "?";
+    }
+}
+
 void USBHostUPS::powerCyclePort(uint32_t now) {
+    bool keep;
+    bool again;
     {
-        // Stale at once, and no more requests to a device that is going away
+        // No more requests to a device that is going away. Issue #163: with fresh data the
+        // values stay across our own cycle too (US-140), the same UPS is back in about 2 s.
+        // The bridge starts here, before _is_ready_to_poll turns the data stale, and the
+        // disconnection event of the cycle finds it waiting (handleDisconnected())
         std::lock_guard<std::recursive_mutex> lock(_mutex);
+        const bool fresh = _first_data_ready && !isDataStale();
+        again = _bridge.active();
+        keep = _bridge.onDisconnected(now, fresh, _bound_id);
+        _bridge_on_cycle = keep;
         _is_ready_to_poll = false;
+    }
+    if (keep && !again) {
+        log("INFO", "[USB] Last values served across the USB port power cycle (up to %u s)",
+            (unsigned)(ReconnectBridge::ENUM_WINDOW_MS / 1000));
+    } else if (keep) {
+        log("INFO", "[USB] USB port power cycle: last values still served, within %u s of the first drop-off",
+            (unsigned)(ReconnectBridge::MAX_BRIDGE_MS / 1000));
     }
     // No other RESTART before the disconnection event; claimInterface() resets it again
     _link.reset(now);
@@ -1386,14 +1658,23 @@ bool USBHostUPS::isPollingPaused() const {
 
 bool USBHostUPS::isDataStale() const {
     uint32_t now = millis();
-    // No device, or not claimed yet after boot (review A1). Like upsd while the driver is
-    // not up: before issue #60 the first 15 s after boot were exempt, and NUT served an
-    // empty status (Home Assistant: "unknown").
-    if (!_is_ready_to_poll) return true;
-    // Partial values until the first full poll (usbhid-ups upsdrv_initinfo())
-    if (!_first_data_ready) return true;
-    // Recovery exhausted: nothing refreshes the values while the restart waits (review A7)
+    // Recovery exhausted: nothing refreshes the values while the restart waits (review A7).
+    // First, so the values kept across a drop-off (US-140) never hide it.
     if (_restart_requested) return true;
+    // No device, or not claimed yet after boot (review A1), like upsd while the driver is
+    // not up: before issue #60 the first 15 s after boot were exempt, and NUT served an
+    // empty status (Home Assistant: "unknown"). Then partial values until the first full
+    // poll (usbhid-ups upsdrv_initinfo()). Except while the same UPS comes back after a
+    // drop-off with fresh data (US-140, ADR 0008): upsd keeps serving its values while
+    // usbhid-ups reconnects and walks the device again.
+    if (!_is_ready_to_poll || !_first_data_ready) {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
+        if (!_bridge.serving(now)) return true;
+        if (!_is_ready_to_poll) return false;
+        // Back, but its link already failing
+        return _link.isStale(now) || _in_wd.isStale(now) || _in_silence.isStale(now) ||
+               (_driver && _driver->dataStale());
+    }
     if (_link.isStale(now) || _in_wd.isStale(now) || _in_silence.isStale(now)) return true;
     // The driver's own judgement: the Q* driver after the failed polls of
     // upsdrv_updateinfo() (US-136). _driver is deleted under _mutex
@@ -2297,6 +2578,14 @@ void USBHostUPS::usb_host_lib_task(void *arg) {
         uint32_t event_flags;
         esp_err_t err = usb_host_lib_handle_events(pdMS_TO_TICKS(100), &event_flags);
         if (err == ESP_OK) {
+            // Issue #36: the Powercom SPD-750U answers the full configuration descriptor with
+            // no data when it comes right after the short one, and fails the enumeration again
+            // and again, for minutes. Same symptom as espressif/esp-idf#17918, fixed there by
+            // 10-15 ms between the enumeration stages. usb_host_lib_handle_events() returns
+            // while the control transfer of the next stage is in flight, so this pause gives
+            // the device that time before the request after it. Only after a pass that handled
+            // events: an idle wait returns ESP_ERR_TIMEOUT. An enumeration takes ~0.5 s more.
+            vTaskDelay(pdMS_TO_TICKS(ENUM_STAGE_GAP_MS));
             if (event_flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) {
                 // If there are no clients, we can do usb_host_uninstall() or just delay.
                 // But hid_host is a client, so it's fine.
