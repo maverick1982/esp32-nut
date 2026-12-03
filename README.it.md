@@ -4,18 +4,19 @@
 
 *🇬🇧 [Read in English](README.md)*
 
-> [!WARNING]
-> **Aggiorni da una versione v1.5.x o precedente? Installa la v1.6.x o successive con il [web installer](https://maverick1982.github.io/esp32-nut/), non con un aggiornamento OTA.**
->
-> La v1.6 aggiunge una nuova partizione della flash (`coredump`) che conserva i dettagli dei crash per la diagnostica. Un aggiornamento OTA non può modificare la tabella delle partizioni: la scheda funzionerebbe, ma senza quella partizione.
->
-> Quando l'installer chiede **"Do you want to erase the device before installing?"**, lascia **"Erase device" deselezionato** e premi **Next**: le impostazioni Wi-Fi e NUT vengono conservate. Selezionalo solo se vuoi un'installazione pulita (la scheda ripartirà in modalità configurazione con l'access point `NUT_ESP32_Config`).
->
-> Dopo questa installazione, una tantum, gli aggiornamenti successivi si possono di nuovo fare via OTA.
-
 Un firmware open-source per schede ESP32-S3 (Wi-Fi, oppure Ethernet con un modulo W5500) ed ESP32-P4 (Ethernet) che funge da **Server NUT (Network UPS Tools) bridge** standalone. Si connette a un gruppo di continuità (UPS) USB (Eaton, APC, CyberPower, Powercom e altri) tramite USB Host e ne espone i dati sulla rete locale utilizzando il protocollo standard NUT (porta 3493) e un'interfaccia web integrata.
 
 Questo progetto permette di integrare facilmente il tuo UPS (che magari dispone solo della porta USB) in sistemi come Home Assistant, TrueNAS, Synology o qualsiasi altro client NUT senza la necessità di tenere acceso un Raspberry Pi o un PC 24 ore su 24.
+
+**Indice**
+
+- [Funzionalità](#-funzionalità)
+- [UPS Supportati](#-ups-supportati)
+- [Screenshot](#-screenshot)
+- [Requisiti Hardware & Cablaggio](#-requisiti-hardware--cablaggio)
+- [Guida all'uso](#-guida-alluso): [Flashing](#1-caricare-il-firmware-flashing) · [Primo Avvio](#2-primo-avvio-e-configurazione) · [Login alla Web UI](#3--login-alla-web-ui) · [Utilizzo](#4-utilizzo-quotidiano) · [Altre Impostazioni](#5-altre-impostazioni)
+- [Supporta il Progetto](#-supporta-il-progetto)
+- [Licenza](#-licenza)
 
 ## 🌟 Funzionalità
 
@@ -254,6 +255,8 @@ Puoi installare il firmware direttamente dal tuo browser senza scaricare alcun p
 👉 <a href="https://maverick1982.github.io/esp32-nut/" target="_blank">**Installa via Browser**</a>
 
 L'installer ha un pulsante per le schede ESP32-S3 generiche, uno per Arduino Nano ESP32 e due per le schede ESP32-P4, uno per revisione del chip (vedi [ESP32-P4 (Ethernet)](#esp32-p4-ethernet)). Per il Nano, collega **B1 a GND** durante il reset prima di selezionare la porta seriale.
+
+Quando l'installer chiede **"Do you want to erase the device before installing?"**, lascia **"Erase device" deselezionato** e premi **Next** per conservare le impostazioni Wi-Fi e NUT. Selezionalo solo per un'installazione pulita: la scheda riparte come al primo avvio (vedi [Primo Avvio e Configurazione](#2-primo-avvio-e-configurazione)).
 
 Se l'installer trova la scheda ma si ferma con "Failed to initialize", la scheda non è entrata da sola in modalità download. Tieni premuto il pulsante **BOOT** mentre clicchi **Install** (o mentre colleghi il cavo USB) e rilascialo quando l'installer si collega. Se non basta, scrivi il pacchetto della release con esptool (vedi **Pacchetti delle release** qui sotto).
 
