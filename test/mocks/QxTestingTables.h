@@ -86,12 +86,11 @@ static const QxTesting MUSTEK_TESTING[] = {
 // voltronic_qs_hex_testing[] (TESTING build of the voltronic-qs-hex subdriver):
 // M\r returns protocol "P", then blazer-claim-light with QS, then the blazer-common command set.
 // Unlike the other protocols the QS answer is the raw binary form
-// (# <AB:2B> ' ' <C:1B> ' ' ... ' ' <O:1B> \r), which qsHexPreprocessAnswer() requires to be
-// at least 27 bytes long starting with '#': here 27 bytes (with answer_len = 27 so inner '\0'
-// is preserved), decoding to "#8c03 0d 8c03 0d 0e 0131 01027b 16 0b 00 00000001".
+// (# <AB:2B> ' ' <C:1B> ' ' ... ' ' <O:1B> \r), with 0x0D escaped as 0x28 0x00,
+// decoding to "#8c03 0d 8c03 0d 0e 0131 01027b 16 0b 00000001" (10 tokens, 46 chars).
 static const QxTesting VOLTRONIC_QS_HEX_TESTING[] = {
     { "M\r", "P\r", -1 },
-    { "QS\r", "\x23\x8C\x03\x20\x0D\x20\x8C\x03\x20\x0D\x20\x0E\x20\x01\x31\x20\x01\x02\x7B\x20\x16\x20\x0B\x20\x00\x01\x0D", 27 },
+    { "QS\r", "\x23\x8C\x03\x20\x28\x00\x20\x8C\x03\x20\x28\x00\x20\x0E\x20\x01\x31\x20\x01\x02\x7B\x20\x16\x20\x0B\x20\x01\x0D", 28 },
     { "Q\r", "", -1 },
     { "S03\r", "", -1 },
     { "C\r", "", -1 },
