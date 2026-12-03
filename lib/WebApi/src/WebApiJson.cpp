@@ -5,6 +5,22 @@
 #include "ReleaseInfo.h"
 #include <string.h>
 
+// -?(0|[1-9][0-9]*)(\.[0-9]+)?: the JSON number grammar without exponent. A leading zero
+// ("0665"), a bare sign or dot, "5." and ".5" are not JSON numbers (#180)
+bool WebApiJson::isJsonNumber(const String& v) {
+    const char* p = v.c_str();
+    if (*p == '-') p++;
+    if (*p == '0') p++;
+    else if (*p >= '1' && *p <= '9') { while (*p >= '0' && *p <= '9') p++; }
+    else return false;
+    if (*p == '.') {
+        p++;
+        if (!(*p >= '0' && *p <= '9')) return false;
+        while (*p >= '0' && *p <= '9') p++;
+    }
+    return *p == '\0';
+}
+
 String WebApiJson::generateUpsVars(IUpsSource* usb_ups, const std::vector<NutOverride>* overrides) {
     if (!usb_ups) {
         return "{\"error\": \"UPS non inizializzato\"}";
@@ -35,28 +51,10 @@ String WebApiJson::generateUpsVars(IUpsSource* usb_ups, const std::vector<NutOve
             continue; // Skip internal status flags
         }
         
-        bool isNumeric = true;
-        bool hasDot = false;
-        if (param.value.length() == 0) isNumeric = false;
-        for (int i = 0; i < param.value.length(); i++) {
-            if (i == 0 && param.value[i] == '-') continue;
-            if (param.value[i] == '.') {
-                if (hasDot) { isNumeric = false; break; }
-                hasDot = true;
-                continue;
-            }
-            if (!isdigit(param.value[i])) {
-                isNumeric = false;
-                break;
-            }
-        }
-        
-        if (isNumeric) {
-            if (hasDot) doc[param.key] = serialized(param.value); // Use serialized for floats to preserve formatting
-            else doc[param.key] = param.value.toInt();
-        } else {
-            doc[param.key] = param.value;
-        }
+        // A JSON number written as is, keeping its digits; anything else (firmware "02303.02",
+        // vendor id "0665") stays a string (#180)
+        if (isJsonNumber(param.value)) doc[param.key] = serialized(param.value);
+        else doc[param.key] = param.value;
     }
 
     // US-146: ups.realpower estimated by the board (not measured by the UPS nor computed by the
