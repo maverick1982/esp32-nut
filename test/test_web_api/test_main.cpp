@@ -180,6 +180,38 @@ void test_api_connected_host_with_data() {
     TEST_ASSERT_TRUE(doc["ups.beeper.switchable"].isNull());
 }
 
+// --- #180: only valid JSON numbers go unquoted ---
+
+void test_is_json_number() {
+    const char* yes[] = { "0", "5", "100", "-3", "0.5", "230.4", "-0.25", "12345678901234" };
+    const char* no[]  = { "", "-", ".", "02303.02", "0665", "05", "-05", "5.", ".5", "-.5",
+                          "1.2.3", "1e3", "+5", " 5", "5 ", "abc" };
+    for (const char* v : yes) TEST_ASSERT_TRUE_MESSAGE(WebApiJson::isJsonNumber(v), v);
+    for (const char* v : no)  TEST_ASSERT_FALSE_MESSAGE(WebApiJson::isJsonNumber(v), v);
+}
+
+// The PowerShield PSCM1100 of #180: the whole response failed to parse
+void test_ups_vars_leading_zero_values_stay_strings() {
+    mockHost.connected = true;
+    mockHost.data.set("ups.firmware", "02303.02");
+    mockHost.data.set("ups.vendorid", "0665");
+    mockHost.data.set("ups.productid", "5161");
+    mockHost.data.set("input.voltage", "238.3");
+    mockHost.data.set("ups.load", "5");
+    String out = WebApiJson::generateUpsVars(&mockHost);
+
+    JsonDocument doc;
+    TEST_ASSERT_FALSE(deserializeJson(doc, out));
+    TEST_ASSERT_TRUE(doc["ups.firmware"].is<const char*>());
+    TEST_ASSERT_EQUAL_STRING("02303.02", doc["ups.firmware"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("0665", doc["ups.vendorid"].as<const char*>());
+    // Valid numbers stay numbers, with their digits
+    TEST_ASSERT_TRUE(doc["ups.productid"].is<int>());
+    TEST_ASSERT_EQUAL(5161, doc["ups.productid"].as<int>());
+    TEST_ASSERT_NOT_NULL(strstr(out.c_str(), "\"input.voltage\":238.3"));
+    TEST_ASSERT_NOT_NULL(strstr(out.c_str(), "\"ups.load\":5"));
+}
+
 // --- US-132: Q* UPS recognised but not supported yet ---
 
 static const char* QX_TEXT = "Q* UPS (USB transport: hunnox)";
@@ -3086,6 +3118,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_api_null_host);
     RUN_TEST(test_api_disconnected_host);
     RUN_TEST(test_api_connected_host_with_data);
+    RUN_TEST(test_is_json_number);
+    RUN_TEST(test_ups_vars_leading_zero_values_stay_strings);
     RUN_TEST(test_api_disconnected_without_unsupported_text);
     RUN_TEST(test_api_disconnected_with_unsupported_text);
     RUN_TEST(test_api_connected_ignores_unsupported_text);

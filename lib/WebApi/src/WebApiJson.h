@@ -61,6 +61,9 @@ public:
     // unit: "W"|"VA", factor: 1|0.6}. Assente con potenza misurata o calcolata dal driver,
     // senza stima o con UPS scollegato
     static String generateUpsVars(IUpsSource* usb_ups, const std::vector<NutOverride>* overrides = nullptr);
+    // Vero se il valore è un numero JSON valido, scritto così com'è da generateUpsVars;
+    // altrimenti (zeri iniziali come "0665", "5.", ".5", "-") va come stringa (#180)
+    static bool isJsonNumber(const String& v);
     // Catalogo dei comandi supportati dall'UPS (US-059, US-062):
     // {"connected", "commands": [{name, description, destructive}]}
     // Nessun blocco in Access Point (US-068): la conferma dei distruttivi la chiede la pagina
