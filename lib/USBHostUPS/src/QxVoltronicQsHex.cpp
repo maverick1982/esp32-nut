@@ -102,52 +102,6 @@ static int qsHexProcessHex(QxEngine& qx, const QxItem& item, char* value, size_t
     return 0;
 }
 
-static int qsHexProcessStatusBits(QxEngine& qx, const QxItem& item, char* value, size_t valuelen) {
-    const char* val = qx.value();
-    if (!val || val[0] == '\0') return -1;
-
-    switch (item.from) {
-        case 38: /* Utility Fail (Immediate) */
-            if (val[0] == '1') {
-                qx.updateStatus("OB");
-            } else {
-                qx.updateStatus("OL");
-            }
-            break;
-        case 39: /* Battery Low */
-            if (val[0] == '1') qx.updateStatus("LB");
-            break;
-        case 40: /* Bypass/Boost or Buck Active */
-            if (val[0] == '1') {
-                const char* type = qx.getinfo("ups.type");
-                if (type && strstr(type, "offline")) {
-                    qx.updateStatus("BOOST");
-                } else {
-                    qx.updateStatus("BYPASS");
-                }
-            }
-            break;
-        case 41: /* UPS Failed */
-            if (val[0] == '1') qx.alarmSet("UPS failed!");
-            break;
-        case 42: /* UPS Type (1 = offline / line interactive, 0 = online) */
-            snprintf(value, valuelen, "%s", val[0] == '1' ? "offline / line interactive" : "online");
-            return 0;
-        case 43: /* Test in Progress */
-            if (val[0] == '1') qx.updateStatus("CAL");
-            break;
-        case 44: /* Shutdown Active */
-            if (val[0] == '1') qx.updateStatus("FSD");
-            break;
-        case 45: /* Beeper On */
-            snprintf(value, valuelen, "%s", val[0] == '1' ? "enabled" : "disabled");
-            return 0;
-        default:
-            return -1;
-    }
-    return 0;
-}
-
 static const QxItem VOLTRONIC_QS_HEX_QX2NUT[] = {
     // Decoded: #XXXX XX XXXX XX XX XXXX XXXXXX XX XX BBBBBBBB
     //          0123456789012345678901234567890123456789012345
@@ -158,14 +112,14 @@ static const QxItem VOLTRONIC_QS_HEX_QX2NUT[] = {
     { "battery.voltage",  0, nullptr, "QS\r", 27, '#', 32, 33, "%.2f", 0, nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
 
     /* Status bits (positions 38..45 in decoded string) */
-    { "ups.status",        0, nullptr, "QS\r", 27, '#', 38, 38, nullptr, QX_FLAG_QUICK_POLL, nullptr, qsHexPreprocessAnswer, qsHexProcessStatusBits },
-    { "ups.status",        0, nullptr, "QS\r", 27, '#', 39, 39, nullptr, QX_FLAG_QUICK_POLL, nullptr, qsHexPreprocessAnswer, qsHexProcessStatusBits },
-    { "ups.status",        0, nullptr, "QS\r", 27, '#', 40, 40, nullptr, QX_FLAG_QUICK_POLL, nullptr, qsHexPreprocessAnswer, qsHexProcessStatusBits },
-    { "ups.alarm",         0, nullptr, "QS\r", 27, '#', 41, 41, nullptr, 0,                  nullptr, qsHexPreprocessAnswer, qsHexProcessStatusBits },
-    { "ups.type",          0, nullptr, "QS\r", 27, '#', 42, 42, "%s",    QX_FLAG_STATIC,     nullptr, qsHexPreprocessAnswer, qsHexProcessStatusBits },
-    { "ups.status",        0, nullptr, "QS\r", 27, '#', 43, 43, nullptr, QX_FLAG_QUICK_POLL, nullptr, qsHexPreprocessAnswer, qsHexProcessStatusBits },
-    { "ups.status",        0, nullptr, "QS\r", 27, '#', 44, 44, nullptr, QX_FLAG_QUICK_POLL, nullptr, qsHexPreprocessAnswer, qsHexProcessStatusBits },
-    { "ups.beeper.status", 0, nullptr, "QS\r", 27, '#', 45, 45, "%s",    0,                  nullptr, qsHexPreprocessAnswer, qsHexProcessStatusBits },
+    { "ups.status",        0, nullptr, "QS\r", 27, '#', 38, 38, nullptr, QX_FLAG_QUICK_POLL, nullptr, qsHexPreprocessAnswer, blazerProcessStatusBits },
+    { "ups.status",        0, nullptr, "QS\r", 27, '#', 39, 39, nullptr, QX_FLAG_QUICK_POLL, nullptr, qsHexPreprocessAnswer, blazerProcessStatusBits },
+    { "ups.status",        0, nullptr, "QS\r", 27, '#', 40, 40, nullptr, QX_FLAG_QUICK_POLL, nullptr, qsHexPreprocessAnswer, blazerProcessStatusBits },
+    { "ups.alarm",         0, nullptr, "QS\r", 27, '#', 41, 41, nullptr, 0,                  nullptr, qsHexPreprocessAnswer, blazerProcessStatusBits },
+    { "ups.type",          0, nullptr, "QS\r", 27, '#', 42, 42, "%s",    QX_FLAG_STATIC,     nullptr, qsHexPreprocessAnswer, blazerProcessStatusBits },
+    { "ups.status",        0, nullptr, "QS\r", 27, '#', 43, 43, nullptr, QX_FLAG_QUICK_POLL, nullptr, qsHexPreprocessAnswer, blazerProcessStatusBits },
+    { "ups.status",        0, nullptr, "QS\r", 27, '#', 44, 44, nullptr, QX_FLAG_QUICK_POLL, nullptr, qsHexPreprocessAnswer, blazerProcessStatusBits },
+    { "ups.beeper.status", 0, nullptr, "QS\r", 27, '#', 45, 45, "%s",    0,                  nullptr, qsHexPreprocessAnswer, blazerProcessStatusBits },
 
     /* Instant commands */
     { "beeper.toggle",    0, nullptr, "Q\r",        0, 0, 0, 0, nullptr, QX_FLAG_CMD, nullptr, nullptr, nullptr },
