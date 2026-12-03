@@ -6,29 +6,31 @@ tags: [user-manual]
 
 # Introduction
 
-Welcome to the ESP32-NUT User Manual. It explains how to choose the hardware, install the firmware, configure the board and connect your NUT clients to it. It describes firmware v1.14.0.
+Welcome to the ESP32-NUT User Manual. It explains how to choose the hardware, install the firmware, configure the board and connect your NUT clients to it. It describes firmware v1.19.0 and the changes already merged for the next release.
 
 ## What is ESP32-NUT?
 
 ESP32-NUT is an open-source firmware that turns a USB UPS into a network UPS. The board acts as a USB host for the UPS, reads its data and publishes it on your local network with the standard Network UPS Tools (NUT) protocol, on port 3493. Home Assistant, Synology, TrueNAS, PeaNUT, `upsmon` and any other NUT client can use it as if it were a NUT server running on a PC, without a Raspberry Pi or a computer left on next to the UPS.
 
-It runs on two families of boards:
+It runs on these boards:
 
-- **ESP32-S3**, connected over **Wi-Fi**;
-- **ESP32-P4** with an **Ethernet** port (PoE on the boards that have it).
+- **ESP32-S3** development boards, connected over **Wi-Fi**, or over **Ethernet** with a W5500 module (PoE on the boards that have it);
+- the **Arduino Nano ESP32** (an ESP32-S3), over Wi-Fi or a W5500 module;
+- **ESP32-P4** boards with an **Ethernet** port (PoE on the boards that have it).
 
 ## Key Features
 
-- 🔌 **USB host for the UPS:** reads the standard USB HID Power Device data, with brand-specific drivers for Eaton/MGE, APC, CyberPower, Powercom and more, and a generic driver for the others.
-- 🔗 **Built-in NUT server:** standard NUT protocol on port 3493, up to 8 clients at the same time, with the same variable names as NUT's `usbhid-ups` driver.
+- 🔌 **USB host for the UPS:** reads the standard USB HID Power Device data, with brand-specific drivers for Eaton/MGE, APC, CyberPower, Powercom, Belkin/Liebert/Vertiv and more, and a generic driver for the others.
+- 🔁 **Megatec/Q1 UPS units:** some UPS units that NUT drives with `nutdrv_qx` instead of `usbhid-ups` work too, with the same protocols as NUT.
+- 🔗 **Built-in NUT server:** standard NUT protocol on port 3493, up to 8 clients at the same time, with the same variable names as NUT's drivers.
 - ⚡ **UPS commands and settings:** battery tests, beeper, load and shutdown commands, and the writable UPS parameters, from the web interface or with `upscmd` and `upsrw`.
-- 🏷️ **Custom NUT variables:** replace a wrong value or add a missing one for NUT clients, like `override.*` in NUT's `ups.conf`.
+- 🏷️ **Custom NUT variables:** replace a wrong value or add a missing one for NUT clients, like `override.*` in NUT's `ups.conf`, and `ignorelb` for UPS units with an unreliable low battery signal.
 - 🔋 **Automatic shutdown:** the board can shut the UPS down by itself on low battery, also with no NUT client connected.
 - 🖥️ **Web interface with login:** live data, commands, settings, network, logs and firmware updates, protected by a username and password.
-- 🌐 **Network:** Wi-Fi with a setup access point (ESP32-S3) or Ethernet (ESP32-P4), with a hostname you choose.
-- 📜 **Logs and diagnostics:** System Log in the browser, remote syslog, network time, and a USB diagnostics export for bug reports.
-- 🔄 **OTA updates:** install new versions from the browser.
-- 💡 **Status LED** on the ESP32-S3 boards.
+- 🌐 **Network:** Wi-Fi with a setup access point, Ethernet on the ESP32-P4, or a W5500 module on the ESP32-S3 that switches between cable and Wi-Fi by itself, with a hostname you choose.
+- 📜 **Logs and diagnostics:** System Log in the browser, remote syslog, network time (also from your router), uptime and board time in the sidebar, and a USB diagnostics export for bug reports.
+- 🔄 **Firmware updates:** the web interface tells you when a new release is out and installs it with one click, or you upload the file yourself.
+- 💡 **Status LED** on the ESP32-S3 boards that have one.
 
 ## Target Audience
 
