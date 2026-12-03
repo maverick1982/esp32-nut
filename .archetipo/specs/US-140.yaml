@@ -6,7 +6,7 @@ epic:
   title: Gestione USB Host
 priority: MEDIUM
 points: 3
-status: REVIEW
+status: DONE
 body: |-
   #### US-140: Ultimi valori serviti durante un distacco breve dello stesso UPS, come usbhid-ups (#36)
 
@@ -47,3 +47,5 @@ history:
     at: "2026-11-16T15:56:58Z"
   - status: REVIEW
     at: "2026-11-16T16:48:28Z"
+  - status: DONE
+    at: "2026-12-03T15:59:43Z"
