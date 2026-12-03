@@ -76,6 +76,10 @@ static int qsHexProcessHex(QxEngine& qx, const QxItem& item, char* value, size_t
         unsigned long ab = strtoul(ans + 1, nullptr, 16);
         unsigned long c  = strtoul(ans + 6, nullptr, 16);
         val = (double)ab * (double)c / 51.0 / 256.0;
+    } else if (strcmp(item.info_type, "input.voltage.nominal") == 0 ||
+               strcmp(item.info_type, "output.voltage.nominal") == 0 ||
+               strcmp(item.info_type, "battery.voltage.nominal") == 0) {
+        val = (double)strtoul(qx.value(), nullptr, 16);
     } else if (strcmp(item.info_type, "output.voltage") == 0) {
         // DE * F / 51 / 256
         unsigned long de = strtoul(ans + 9, nullptr, 16);
@@ -108,6 +112,13 @@ static int voltronicQsHexProtocol(QxEngine& qx, const QxItem& item, char* value,
     if (!val || ((val[0] != 'P' && val[0] != 'T') || (val[1] != '\0' && val[1] != '\r'))) {
         return -1;
     }
+    if (val[0] == 'T') {
+        for (size_t i = 0; i < qx.rowCount(); ++i) {
+            if (qx.flags((int)i) & QX_FLAG_SKIP) {
+                qx.clearFlags((int)i, QX_FLAG_SKIP);
+            }
+        }
+    }
     snprintf(value, valuelen, "%c", val[0]);
     return 0;
 }
@@ -130,11 +141,14 @@ static const QxItem VOLTRONIC_QS_HEX_QX2NUT[] = {
 
     // Decoded: #XXXX XX XXXX XX XX XXXX XXXXXX XX XX BBBBBBBB
     //          0123456789012345678901234567890123456789012345
-    { "input.voltage",    0, nullptr, "QS\r", 27, '#', 1,  4,  "%.1f", 0, nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
-    { "output.voltage",   0, nullptr, "QS\r", 27, '#', 9,  12, "%.1f", 0, nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
-    { "ups.load",         0, nullptr, "QS\r", 27, '#', 17, 18, "%.0f", 0, nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
-    { "output.frequency", 0, nullptr, "QS\r", 27, '#', 20, 23, "%.1f", 0, nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
-    { "battery.voltage",  0, nullptr, "QS\r", 27, '#', 32, 33, "%.2f", 0, nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
+    { "input.voltage",           0, nullptr, "QS\r", 27, '#', 1,  4,  "%.1f", 0,                           nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
+    { "input.voltage.nominal",   0, nullptr, "QS\r", 27, '#', 6,  7,  "%.0f", QX_FLAG_STATIC | QX_FLAG_SKIP, nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
+    { "output.voltage",          0, nullptr, "QS\r", 27, '#', 9,  12, "%.1f", 0,                           nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
+    { "output.voltage.nominal",  0, nullptr, "QS\r", 27, '#', 14, 15, "%.0f", QX_FLAG_STATIC | QX_FLAG_SKIP, nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
+    { "ups.load",                0, nullptr, "QS\r", 27, '#', 17, 18, "%.0f", 0,                           nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
+    { "output.frequency",        0, nullptr, "QS\r", 27, '#', 20, 23, "%.1f", 0,                           nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
+    { "battery.voltage",         0, nullptr, "QS\r", 27, '#', 32, 33, "%.2f", 0,                           nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
+    { "battery.voltage.nominal", 0, nullptr, "QS\r", 27, '#', 35, 36, "%.0f", QX_FLAG_STATIC | QX_FLAG_SKIP, nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
 
     /* Status bits (positions 38..45 in decoded string) */
     { "ups.status",        0, nullptr, "QS\r", 27, '#', 38, 38, nullptr, QX_FLAG_QUICK_POLL, nullptr, qsHexPreprocessAnswer, blazerProcessStatusBits },
@@ -147,12 +161,13 @@ static const QxItem VOLTRONIC_QS_HEX_QX2NUT[] = {
     { "ups.beeper.status", 0, nullptr, "QS\r", 27, '#', 45, 45, "%s",    0,                  nullptr, qsHexPreprocessAnswer, blazerProcessStatusBits },
 
     /* Instant commands */
-    { "beeper.toggle",    0, nullptr, "Q\r",        0, 0, 0, 0, nullptr, QX_FLAG_CMD, nullptr, nullptr, nullptr },
-    { "load.off",         0, nullptr, "S00R0000\r", 0, 0, 0, 0, nullptr, QX_FLAG_CMD, nullptr, nullptr, nullptr },
-    { "load.on",          0, nullptr, "C\r",        0, 0, 0, 0, nullptr, QX_FLAG_CMD, nullptr, nullptr, nullptr },
-    { "shutdown.return",  0, nullptr, "S%s\r",      0, 0, 0, 0, nullptr, QX_FLAG_CMD, nullptr, nullptr, blazerProcessCommand },
-    { "shutdown.stayoff", 0, nullptr, "S%sR0000\r", 0, 0, 0, 0, nullptr, QX_FLAG_CMD, nullptr, nullptr, blazerProcessCommand },
-    { "shutdown.stop",    0, nullptr, "C\r",        0, 0, 0, 0, nullptr, QX_FLAG_CMD, nullptr, nullptr, nullptr },
+    { "beeper.toggle",            0, nullptr, "Q\r",        0, 0, 0, 0, nullptr, QX_FLAG_CMD,                 nullptr, nullptr, nullptr },
+    { "load.off",                 0, nullptr, "S00R0000\r", 0, 0, 0, 0, nullptr, QX_FLAG_CMD,                 nullptr, nullptr, nullptr },
+    { "load.on",                  0, nullptr, "C\r",        0, 0, 0, 0, nullptr, QX_FLAG_CMD,                 nullptr, nullptr, nullptr },
+    { "shutdown.return",          0, nullptr, "S%s\r",      0, 0, 0, 0, nullptr, QX_FLAG_CMD,                 nullptr, nullptr, blazerProcessCommand },
+    { "shutdown.stayoff",         0, nullptr, "S%sR0000\r", 0, 0, 0, 0, nullptr, QX_FLAG_CMD,                 nullptr, nullptr, blazerProcessCommand },
+    { "shutdown.stop",            0, nullptr, "C\r",        0, 0, 0, 0, nullptr, QX_FLAG_CMD,                 nullptr, nullptr, nullptr },
+    { "test.battery.start.quick", 0, nullptr, "T\r",        0, 0, 0, 0, nullptr, QX_FLAG_CMD | QX_FLAG_SKIP,  nullptr, nullptr, nullptr },
 
     /* End of structure. */
     { nullptr, 0, nullptr, nullptr, 0, 0, 0, 0, nullptr, 0, nullptr, nullptr, nullptr }
