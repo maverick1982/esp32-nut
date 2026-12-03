@@ -12,6 +12,7 @@
 #include "QxProtocols.h"
 #include "QxBlazerCommon.h"
 #include "QxEngine.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -85,50 +86,67 @@ static int qsHexPreprocessAnswer(QxEngine& qx, const QxItem& item, int len) {
     return pos;
 }
 
-static int qsHexProcessHex(QxEngine& qx, const QxItem& item, char* value, size_t valuelen) {
-    const char* ans = qx.answer();
-    double val = 0.0;
+static bool parseHexToken(const char* s, unsigned long& out, char expectedEnd = '\0') {
+    if (!s || !*s) return false;
+    errno = 0;
+    char* end = nullptr;
+    unsigned long v = strtoul(s, &end, 16);
+    if (errno != 0 || end == s || *end != expectedEnd) return false;
+    out = v;
+    return true;
+}
 
+static int voltronicQsHexInputOutputVoltage(QxEngine& qx, const QxItem& item, char* value, size_t valuelen) {
+    unsigned long raw = 0;
+    if (!parseHexToken(qx.value(), raw)) return -1;
+
+    double val = (double)raw;
     if (strcmp(item.info_type, "input.voltage") == 0) {
-        // AB * C / 51 / 256
-        unsigned long ab = strtoul(ans + 1, nullptr, 16);
-        unsigned long c  = strtoul(ans + 6, nullptr, 16);
-        val = (double)ab * (double)c / 51.0 / 256.0;
-    } else if (strcmp(item.info_type, "input.voltage.nominal") == 0) {
-        // C
-        unsigned long c = strtoul(ans + 6, nullptr, 16);
-        val = (double)c;
+        unsigned long c = 0;
+        if (!parseHexToken(qx.answer() + 6, c, ' ')) return -1;
+        val = val * (double)c / 51.0 / 256.0;
     } else if (strcmp(item.info_type, "output.voltage") == 0) {
-        // DE * F / 51 / 256
-        unsigned long de = strtoul(ans + 9, nullptr, 16);
-        unsigned long f  = strtoul(ans + 14, nullptr, 16);
-        val = (double)de * (double)f / 51.0 / 256.0;
-    } else if (strcmp(item.info_type, "output.voltage.nominal") == 0) {
-        // F
-        unsigned long f = strtoul(ans + 14, nullptr, 16);
-        val = (double)f;
-    } else if (strcmp(item.info_type, "ups.load") == 0) {
-        // G
-        unsigned long g = strtoul(qx.value(), nullptr, 16);
-        val = (double)g;
-    } else if (strcmp(item.info_type, "output.frequency") == 0) {
-        // JKL / HI
-        unsigned long hi  = strtoul(ans + 20, nullptr, 16);
-        unsigned long jkl = strtoul(ans + 25, nullptr, 16);
-        val = (hi > 0) ? ((double)jkl / (double)hi) : 0.0;
-        if (val > 99.9) val = 99.9;
-    } else if (strcmp(item.info_type, "battery.voltage") == 0) {
-        // M * N / 510
-        unsigned long m = strtoul(ans + 32, nullptr, 16);
-        unsigned long n = strtoul(ans + 35, nullptr, 16);
-        val = (double)m * (double)n / 510.0;
-    } else if (strcmp(item.info_type, "battery.voltage.nominal") == 0) {
-        // N
-        unsigned long n = strtoul(ans + 35, nullptr, 16);
-        val = (double)n;
+        unsigned long f = 0;
+        if (!parseHexToken(qx.answer() + 14, f, ' ')) return -1;
+        val = val * (double)f / 51.0 / 256.0;
     }
 
     snprintf(value, valuelen, item.dfl ? item.dfl : "%.1f", val);
+    return 0;
+}
+
+static int voltronicQsHexLoad(QxEngine& qx, const QxItem& item, char* value, size_t valuelen) {
+    unsigned long g = 0;
+    if (!parseHexToken(qx.value(), g)) return -1;
+    snprintf(value, valuelen, item.dfl ? item.dfl : "%.0f", (double)g);
+    return 0;
+}
+
+static int voltronicQsHexFrequency(QxEngine& qx, const QxItem& item, char* value, size_t valuelen) {
+    unsigned long hi = 0;
+    unsigned long jkl = 0;
+    if (!parseHexToken(qx.value(), hi)) return -1;
+    if (!parseHexToken(qx.answer() + 25, jkl, ' ')) return -1;
+    if (hi == 0) return -1;
+
+    double val = (double)jkl / (double)hi;
+    if (val > 99.9) val = 99.9;
+    snprintf(value, valuelen, item.dfl ? item.dfl : "%.1f", val);
+    return 0;
+}
+
+static int voltronicQsHexBatteryVoltage(QxEngine& qx, const QxItem& item, char* value, size_t valuelen) {
+    unsigned long raw = 0;
+    if (!parseHexToken(qx.value(), raw)) return -1;
+
+    double val = (double)raw;
+    if (strcmp(item.info_type, "battery.voltage") == 0) {
+        unsigned long n = 0;
+        if (!parseHexToken(qx.answer() + 35, n, ' ')) return -1;
+        val = val * (double)n / 510.0;
+    }
+
+    snprintf(value, valuelen, item.dfl ? item.dfl : "%.2f", val);
     return 0;
 }
 
@@ -168,14 +186,14 @@ static const QxItem VOLTRONIC_QS_HEX_QX2NUT[] = {
 
     // Decoded: #XXXX XX XXXX XX XX XXXX XXXXXX XX XX BBBBBBBB
     //          0123456789012345678901234567890123456789012345
-    { "input.voltage",           0, nullptr, "QS\r", 27, '#', 1,  4,  "%.1f", 0,                               nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
-    { "input.voltage.nominal",   0, nullptr, "QS\r", 27, '#', 6,  7,  "%.0f", QX_FLAG_STATIC | QX_FLAG_SKIP,   nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
-    { "output.voltage",          0, nullptr, "QS\r", 27, '#', 9,  12, "%.1f", 0,                               nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
-    { "output.voltage.nominal",  0, nullptr, "QS\r", 27, '#', 14, 15, "%.0f", QX_FLAG_STATIC | QX_FLAG_SKIP,   nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
-    { "ups.load",                0, nullptr, "QS\r", 27, '#', 17, 18, "%.0f", 0,                               nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
-    { "output.frequency",        0, nullptr, "QS\r", 27, '#', 20, 23, "%.1f", 0,                               nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
-    { "battery.voltage",         0, nullptr, "QS\r", 27, '#', 32, 33, "%.2f", 0,                               nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
-    { "battery.voltage.nominal", 0, nullptr, "QS\r", 27, '#', 35, 36, "%.0f", QX_FLAG_STATIC | QX_FLAG_SKIP,   nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
+    { "input.voltage",           0, nullptr, "QS\r", 27, '#', 1,  4,  "%.1f", 0,                               nullptr, qsHexPreprocessAnswer, voltronicQsHexInputOutputVoltage },
+    { "input.voltage.nominal",   0, nullptr, "QS\r", 27, '#', 6,  7,  "%.0f", QX_FLAG_STATIC | QX_FLAG_SKIP,   nullptr, qsHexPreprocessAnswer, voltronicQsHexInputOutputVoltage },
+    { "output.voltage",          0, nullptr, "QS\r", 27, '#', 9,  12, "%.1f", 0,                               nullptr, qsHexPreprocessAnswer, voltronicQsHexInputOutputVoltage },
+    { "output.voltage.nominal",  0, nullptr, "QS\r", 27, '#', 14, 15, "%.0f", QX_FLAG_STATIC | QX_FLAG_SKIP,   nullptr, qsHexPreprocessAnswer, voltronicQsHexInputOutputVoltage },
+    { "ups.load",                0, nullptr, "QS\r", 27, '#', 17, 18, "%.0f", 0,                               nullptr, qsHexPreprocessAnswer, voltronicQsHexLoad },
+    { "output.frequency",        0, nullptr, "QS\r", 27, '#', 20, 23, "%.1f", 0,                               nullptr, qsHexPreprocessAnswer, voltronicQsHexFrequency },
+    { "battery.voltage",         0, nullptr, "QS\r", 27, '#', 32, 33, "%.2f", 0,                               nullptr, qsHexPreprocessAnswer, voltronicQsHexBatteryVoltage },
+    { "battery.voltage.nominal", 0, nullptr, "QS\r", 27, '#', 35, 36, "%.0f", QX_FLAG_STATIC | QX_FLAG_SKIP,   nullptr, qsHexPreprocessAnswer, voltronicQsHexBatteryVoltage },
 
     /* Status bits (positions 38..45 in decoded string) */
     { "ups.status",        0, nullptr, "QS\r", 27, '#', 38, 38, nullptr, QX_FLAG_QUICK_POLL, nullptr, qsHexPreprocessAnswer, blazerProcessStatusBits },
