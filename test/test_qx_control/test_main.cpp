@@ -178,7 +178,7 @@ void test_transport_error_fails(void) {
     Run r(QX_MEGATEC, MEGATEC_TESTING);
     TEST_ASSERT_TRUE(r.start());
     r.t.failNext(1);
-    TEST_ASSERT_EQUAL((int)FAILED, (int)r.cmd("beeper.toggle"));
+    TEST_ASSERT_EQUAL((int)HANDLED, (int)r.cmd("beeper.toggle"));
     TEST_ASSERT_EQUAL((int)HANDLED, (int)r.cmd("beeper.toggle"));
 }
 

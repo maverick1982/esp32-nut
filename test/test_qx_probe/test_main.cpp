@@ -92,7 +92,7 @@ void test_q1_only_ups_is_innovatae_as_nut(void) {
 // MAXTRIES inside a protocol: the first two D queries fail, the third one is claimed
 void test_claim_on_third_try(void) {
     Probe pr(MEGATEC_OLD_TESTING);
-    pr.t.failNext(8); // 3 x QS of voltronic-qs-hex + 3 x QS of mustek + 2 x D
+    pr.t.failNext(11); // 3 x (M + QS) of voltronic-qs-hex + 3 x QS of mustek + 2 x D
     int steps = 0;
     TEST_ASSERT_TRUE(pr.run(0, &steps) == QxProber::Step::Claimed);
     TEST_ASSERT_EQUAL_INT(9, steps);
@@ -160,7 +160,7 @@ void test_no_answer_backoff(void) {
     uint32_t now = 5000;
     TEST_ASSERT_TRUE(pr.run(now, &steps) == QxProber::Step::NotSupported);
     TEST_ASSERT_EQUAL_INT(24, steps); // 8 protocols x QX_MAXTRIES
-    TEST_ASSERT_EQUAL_UINT(24, pr.t.sent.size());
+    TEST_ASSERT_EQUAL_UINT(27, pr.t.sent.size()); // voltronic-qs-hex sends M + QS per try
     assertSingleNotSupportedLine(pr, "No protocol claimed the UPS, next probe in 30 s");
     TEST_ASSERT_EQUAL_UINT32(30000, pr.p.retryDelayMs());
     TEST_ASSERT_EQUAL_UINT(1, pr.p.failedCycles());
@@ -169,7 +169,7 @@ void test_no_answer_backoff(void) {
     // Waiting: nothing sent until the delay is over
     TEST_ASSERT_TRUE(pr.p.step(pr.d, now + 1) == QxProber::Step::Waiting);
     TEST_ASSERT_TRUE(pr.p.step(pr.d, now + 29999) == QxProber::Step::Waiting);
-    TEST_ASSERT_EQUAL_UINT(24, pr.t.sent.size());
+    TEST_ASSERT_EQUAL_UINT(27, pr.t.sent.size());
 
     // Each later cycle doubles the delay up to 10 minutes, without new log lines
     const uint32_t delays[] = { 60000, 120000, 240000, 480000, 600000, 600000 };
@@ -178,7 +178,7 @@ void test_no_answer_backoff(void) {
         now += delay;
         size_t sent = pr.t.sent.size();
         TEST_ASSERT_TRUE(pr.p.step(pr.d, now) == QxProber::Step::Probing);
-        TEST_ASSERT_EQUAL_UINT(sent + 1, pr.t.sent.size());
+        TEST_ASSERT_EQUAL_UINT(sent + 2, pr.t.sent.size()); // voltronic-qs-hex sends M + QS
         TEST_ASSERT_TRUE(pr.run(now, &steps) == QxProber::Step::NotSupported);
         TEST_ASSERT_EQUAL_INT(23, steps);
         TEST_ASSERT_EQUAL_UINT32(next, pr.p.retryDelayMs());
@@ -202,7 +202,7 @@ void test_restart_resets(void) {
     TEST_ASSERT_EQUAL_STRING("Voltronic-QS-Hex 0.10", pr.p.trying()->name);
     size_t sent = pr.t.sent.size();
     TEST_ASSERT_TRUE(pr.p.step(pr.d, 200) == QxProber::Step::Probing);
-    TEST_ASSERT_EQUAL_UINT(sent + 1, pr.t.sent.size());
+    TEST_ASSERT_EQUAL_UINT(sent + 2, pr.t.sent.size()); // voltronic-qs-hex sends M + QS
     TEST_ASSERT_TRUE(pr.run(200, nullptr) == QxProber::Step::NotSupported);
     // A new attach logs again, with the first delay
     TEST_ASSERT_EQUAL_UINT(2, pr.logs.size());

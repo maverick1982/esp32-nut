@@ -102,7 +102,32 @@ static int qsHexProcessHex(QxEngine& qx, const QxItem& item, char* value, size_t
     return 0;
 }
 
+static int voltronicQsHexProtocol(QxEngine& qx, const QxItem& item, char* value, size_t valuelen) {
+    (void)item;
+    const char* val = qx.value();
+    if (!val || ((val[0] != 'P' && val[0] != 'T') || (val[1] != '\0' && val[1] != '\r'))) {
+        return -1;
+    }
+    snprintf(value, valuelen, "%c", val[0]);
+    return 0;
+}
+
+static bool voltronicQsHexClaim(QxEngine& qx) {
+    int item = qx.findNutInfo("ups.firmware.aux", 0, 0);
+    if (item >= 0 && qx.process(item) == 0) {
+        qx.infovalSet(item);
+    }
+
+    if (!blazerClaimLight(qx)) {
+        qx.delinfo("ups.firmware.aux");
+        return false;
+    }
+    return true;
+}
+
 static const QxItem VOLTRONIC_QS_HEX_QX2NUT[] = {
+    { "ups.firmware.aux", 0, nullptr, "M\r", 0, 0, 0, 1, "%s", QX_FLAG_STATIC, nullptr, nullptr, voltronicQsHexProtocol },
+
     // Decoded: #XXXX XX XXXX XX XX XXXX XXXXXX XX XX BBBBBBBB
     //          0123456789012345678901234567890123456789012345
     { "input.voltage",    0, nullptr, "QS\r", 27, '#', 1,  4,  "%.1f", 0, nullptr, qsHexPreprocessAnswer, qsHexProcessHex },
@@ -135,7 +160,7 @@ static const QxItem VOLTRONIC_QS_HEX_QX2NUT[] = {
 
 const QxSubdriver QX_VOLTRONIC_QS_HEX = {
     "Voltronic-QS-Hex 0.10",
-    blazerClaimLight,
+    voltronicQsHexClaim,
     VOLTRONIC_QS_HEX_QX2NUT,
     blazerInitupsLight,
     nullptr,
