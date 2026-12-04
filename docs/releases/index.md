@@ -48,7 +48,7 @@ Il file sostituisce **tutto** il testo della release: niente "What's Changed" au
 ## Procedura per un agente AI
 
 1. `git describe --tags --abbrev=0` per trovare l'ultimo tag, poi `git log --oneline <tag>..HEAD`.
-2. Per ogni commit leggi il messaggio e, se serve, il diff e l'issue collegata (`docs/issues/`, se presente, o GitHub).
+2. Per ogni commit leggi il messaggio e, se serve, il diff e l'issue collegata (`docs/tracking/issues/`, se presente, o GitHub).
 3. Copia [template.md](template.md) in `vX.Y.Z.md`, aggiorna il frontmatter (`type: reference`), compila le sezioni seguendo le regole sopra, togli il commento iniziale e le sezioni vuote. Verifica il risultato con `python scripts/release_notes.py docs/releases/vX.Y.Z.md`.
 4. Aggiungi la riga della release nell'elenco qui sotto.
 5. Proponi il testo al maintainer: non committare su `main`, non creare tag e non modificare release senza la sua conferma esplicita. Un commit su `main` di un file di note **aggiorna subito** la release pubblicata.

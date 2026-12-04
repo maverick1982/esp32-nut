@@ -5,9 +5,15 @@
 .vscode/ipch
 .agents/mcp_config.json
 .claude/
+# Personal AI agent rules (shared rules are in AGENTS.md)
+AGENTS.local.md
+CLAUDE.local.md
+GEMINI.md
+.agents/rules/local.md
+.agents/rules/windows-paths.md
 data/config.json.pwd
 docs/no-commit/
-docs/issues/
+docs/tracking/
 firmware-to-test/
 node_modules/
 nut_repo/
