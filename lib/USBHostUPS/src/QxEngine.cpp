@@ -142,12 +142,25 @@ void QxEngine::reset(const QxSubdriver& sub, const QxOptions& options) {
     _retry = 0;
     _reestablished = false;
     _batt = Batt();
+    _battVoltageReportsOnePack = options.battVoltageReportsOnePack;
     _battVoltageReportsOnePackConsidered = false;
+    _custom = QxBatteryOverrides();
+    _battInfo = QxBatteryInfo();
     _walkMode = WalkMode::INIT;
     _walkRow = 0;
     _walkActive = false;
     _walkFull = false;
     _initStarted = false;
+}
+
+// Finite and > 0 (NaN and infinity fail both tests), else 0 = not set
+static double positiveOrZero(double v) { return (v > 0 && v <= DBL_MAX) ? v : 0; }
+
+void QxEngine::setCustomBattery(const QxBatteryOverrides& o) {
+    _custom.packs = positiveOrZero(o.packs);
+    _custom.voltNom = positiveOrZero(o.voltNom);
+    _custom.voltLow = positiveOrZero(o.voltLow);
+    _custom.voltHigh = positiveOrZero(o.voltHigh);
 }
 
 // --- dstate access ---------------------------------------------------------------------
@@ -384,6 +397,11 @@ QxEngine::WalkStep QxEngine::walkStep() {
             if (!strncmp(it.info_type, "ups.alarm", 9) || !strncmp(it.info_type, "ups.status", 10)) break;
             // This one doesn't exist yet
             if (getinfo(it.info_type) == nullptr) break;
+            // Deviation (US-153): the data outlive a restart of the driver here (setup()
+            // keeps the last values), so with battery_voltage_reports_one_pack the
+            // battery.voltage kept can be already multiplied by the packs. Read it again:
+            // qx_initbattery() needs the value of one pack, as after a start of NUT
+            if (_battVoltageReportsOnePack && !strcmp(it.info_type, "battery.voltage")) break;
             continue;
 
         case WalkMode::QUICK_UPDATE:
@@ -643,17 +661,33 @@ int QxEngine::battery() {
     return 0;
 }
 
-// qx_initbattery(), nutdrv_qx.c:501-680. Not ported: the ups.conf options
-// battery_voltage_reports_one_pack and runtimecal (without runtimecal upstream returns
-// before the runtime estimate) and the LOG_INFO lines.
+// qx_initbattery(), nutdrv_qx.c:501-680. Not ported: the ups.conf option runtimecal
+// (without it upstream returns before the runtime estimate). The override.battery.* of
+// ups.conf come from setCustomBattery() instead of dstate (US-153). The LOG_INFO lines are
+// written by QxDriver from batteryInfo().
 void QxEngine::initBattery() {
     const char* val;
     bool battPacksKnown = false;
     char buf[24];
 
-    if ((val = getinfo("battery.voltage.high"))) _batt.voltHigh = strtod(val, nullptr);
-    if ((val = getinfo("battery.voltage.low"))) _batt.voltLow = strtod(val, nullptr);
-    if ((val = getinfo("battery.voltage.nominal"))) _batt.voltNom = strtod(val, nullptr);
+    if (_custom.voltHigh > 0) {
+        _batt.voltHigh = _custom.voltHigh;
+        _battInfo.customHigh = true;
+    } else if ((val = getinfo("battery.voltage.high"))) {
+        _batt.voltHigh = strtod(val, nullptr);
+    }
+    if (_custom.voltLow > 0) {
+        _batt.voltLow = _custom.voltLow;
+        _battInfo.customLow = true;
+    } else if ((val = getinfo("battery.voltage.low"))) {
+        _batt.voltLow = strtod(val, nullptr);
+    }
+    if (_custom.voltNom > 0) {
+        _batt.voltNom = _custom.voltNom;
+        _battInfo.customNom = true;
+    } else if ((val = getinfo("battery.voltage.nominal"))) {
+        _batt.voltNom = strtod(val, nullptr);
+    }
 
     // No battery.voltage.{low,high} but a nominal battery voltage: guesstimate them
     // ("No values for battery high/low voltages", "Using 'guesstimation'")
@@ -666,10 +700,30 @@ void QxEngine::initBattery() {
         setinfo("battery.voltage.high", buf);
     }
 
-    val = getinfo("battery.packs");
-    if (val && strspn(val, "0123456789 .") == strlen(val)) {
-        _batt.packs = strtod(val, nullptr);
+    if (_custom.packs > 0) {
+        _batt.packs = _custom.packs;
         battPacksKnown = true;
+        _battInfo.packsSource = QxPacksSource::Custom;
+    } else {
+        val = getinfo("battery.packs");
+        if (val && strspn(val, "0123456789 .") == strlen(val)) {
+            _batt.packs = strtod(val, nullptr);
+            battPacksKnown = true;
+            _battInfo.packsSource = QxPacksSource::Ups;
+        }
+    }
+
+    if (_battVoltageReportsOnePack) {
+        // The battery.voltage already read is not yet multiplied by the packs learned just
+        // above (qx_multiply_battvolt() ran with packs = 1): adjust it now
+        if (_battVoltageReportsOnePackConsidered) {
+            val = getinfo("battery.voltage");
+            if (val && battPacksKnown && _batt.packs > 1) {
+                _batt.voltAct = strtod(val, nullptr) * _batt.packs;
+                snprintf(buf, sizeof(buf), "%.2f", _batt.voltAct);
+                setinfo("battery.voltage", buf);
+            }
+        }
     }
 
     // Guesstimation: init values if not provided by device/overrides
@@ -682,10 +736,16 @@ void QxEngine::initBattery() {
                 // therefore choose the one with the highest multiplier.
                 for (int i = 0; packs[i] > 0; i++) {
                     if (packs[i] * _batt.voltAct > 1.25 * _batt.voltNom) continue;
-                    if (packs[i] * _batt.voltAct < 0.8 * _batt.voltNom) break; // "Can't autodetect"
+                    if (packs[i] * _batt.voltAct < 0.8 * _batt.voltNom) {
+                        _battInfo.autodetectFailed = true; // "Can't autodetect"
+                        break;
+                    }
                     _batt.packs = packs[i]; // "Autodetected %.0f as number of battery packs"
+                    _battInfo.packsSource = QxPacksSource::Detected;
                     break;
                 }
+            } else {
+                _battInfo.autodetectFailed = true; // "Can't autodetect"
             }
         }
 
@@ -693,4 +753,10 @@ void QxEngine::initBattery() {
         battery();
         // runtimecal not set: "Battery runtime will not be calculated"
     }
+
+    _battInfo.packs = _batt.packs;
+    _battInfo.voltNom = _batt.voltNom;
+    _battInfo.voltLow = _batt.voltLow;
+    _battInfo.voltHigh = _batt.voltHigh;
+    _battInfo.voltAct = _batt.voltAct;
 }

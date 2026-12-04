@@ -38,6 +38,29 @@
 #include "IQxTransport.h"
 #include "UPSData.h"
 
+// Where the battery packs used by the engine come from (US-153)
+enum class QxPacksSource : uint8_t {
+    None,     // not known: 1, as upstream
+    Ups,      // battery.packs reported by the UPS
+    Custom,   // battery.packs from the custom variables (override.battery.packs)
+    Detected  // autodetected with battery_voltage_reports_one_pack
+};
+
+// The battery values qx_initbattery() settled on, for the System Log and the diagnostic
+// export (US-153). Voltages are -1 when unknown.
+struct QxBatteryInfo {
+    double packs = 1;
+    QxPacksSource packsSource = QxPacksSource::None;
+    bool autodetectFailed = false; // "Can't autodetect number of battery packs"
+    double voltNom = -1;
+    double voltLow = -1;
+    double voltHigh = -1;
+    double voltAct = -1;
+    bool customNom = false; // the value came from the custom variables
+    bool customLow = false;
+    bool customHigh = false;
+};
+
 /**
  * @brief The Q* engine (ADR 0013, section 4): the table walk of nut_repo/drivers/nutdrv_qx.c
  * on one protocol subdriver, over one IQxTransport.
@@ -82,6 +105,17 @@ public:
      * constructor uses it: a new field must be reset here too.
      */
     void reset(const QxSubdriver& sub, const QxOptions& options);
+
+    /**
+     * @brief override.battery.* of ups.conf for the next initInfo() (US-153).
+     *
+     * Each value wins over the one of the UPS in qx_initbattery(); battery.packs skips the
+     * autodetection. A field that is not finite or not > 0 counts as not set. reset()
+     * clears them: call after it, before initInfo().
+     */
+    void setCustomBattery(const QxBatteryOverrides& o);
+    // The battery values of the last initInfo() (US-153)
+    const QxBatteryInfo& batteryInfo() const { return _battInfo; }
 
     // --- Phases of NUT ---------------------------------------------------------------
     // subdriver->claim(): true when the device is covered by the protocol (US-134 probes)
@@ -251,8 +285,10 @@ private:
         double voltLow = -1;
         double chrgAct = -1;
     } _batt;
-    bool _battVoltageReportsOnePack = false; // ups.conf flag, not ported: always false
+    bool _battVoltageReportsOnePack = false; // from QxOptions (US-153)
     bool _battVoltageReportsOnePackConsidered = false;
+    QxBatteryOverrides _custom; // override.battery.* (US-153)
+    QxBatteryInfo _battInfo;
 };
 
 #endif // QX_ENGINE_H

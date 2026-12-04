@@ -1275,7 +1275,7 @@ void test_board_json_with_qx(void) {
     BoardQxInfo qx = { "Megatec 0.10" };
     String json = WebApiJson::boardSettingsJson(board(), s, AutoShutdownAvailability::AVAILABLE, &qx);
     TEST_ASSERT_TRUE(json.endsWith(
-        ",\"qx\":{\"protocol\":\"hunnox\",\"novendor\":true,"
+        ",\"qx\":{\"protocol\":\"hunnox\",\"novendor\":true,\"battery_voltage_reports_one_pack\":false,"
         "\"protocols\":[\"mustek\",\"megatec/old\",\"megatec\",\"zinto\",\"hunnox\",\"innovatae\",\"q1\"],"
         "\"detected\":\"Megatec 0.10\"}}"));
     // Automatic, nothing claimed yet
@@ -1287,6 +1287,13 @@ void test_board_json_with_qx(void) {
     TEST_ASSERT_FALSE(doc["qx"]["novendor"].as<bool>());
     TEST_ASSERT_EQUAL_STRING("", doc["qx"]["detected"]);
     TEST_ASSERT_EQUAL(7, (int)doc["qx"]["protocols"].size());
+    // US-153: off by default, on when set
+    TEST_ASSERT_FALSE(doc["qx"]["battery_voltage_reports_one_pack"].as<bool>());
+    BoardSettings on = defaultsFor(board());
+    on.qx_one_pack = true;
+    JsonDocument doc2;
+    deserializeJson(doc2, WebApiJson::boardSettingsJson(board(), on, AutoShutdownAvailability::AVAILABLE, &none));
+    TEST_ASSERT_TRUE(doc2["qx"]["battery_voltage_reports_one_pack"].as<bool>());
 }
 
 void test_board_body_qx_protocol_accepts_known_and_empty(void) {
@@ -1338,6 +1345,29 @@ void test_board_body_qx_novendor(void) {
     TEST_ASSERT_EQUAL(0, checkBoard("{\"qx_novendor\":false}", board(), cur, next, restart, out));
     TEST_ASSERT_FALSE(next.qx_novendor);
     const char* bad[] = { "{\"qx_novendor\":\"yes\"}", "{\"qx_novendor\":1}" };
+    for (const char* b : bad) {
+        TEST_ASSERT_EQUAL_MESSAGE(400, checkBoard(b, board(), cur, next, restart, out), b);
+        TEST_ASSERT_EQUAL_STRING("{\"error\":\"Invalid request\"}", out.c_str());
+    }
+}
+
+// US-153: battery_voltage_reports_one_pack, bool only, kept when absent
+void test_board_body_qx_one_pack(void) {
+    BoardSettings cur = defaultsFor(board()), next;
+    bool restart = true;
+    String out;
+    TEST_ASSERT_EQUAL(0, checkBoard("{\"qx_battery_voltage_reports_one_pack\":true}", board(), cur, next, restart,
+                                    out));
+    TEST_ASSERT_TRUE(next.qx_one_pack);
+    TEST_ASSERT_FALSE(restart);
+    cur.qx_one_pack = true;
+    TEST_ASSERT_EQUAL(0, checkBoard("{\"qx_novendor\":true}", board(), cur, next, restart, out));
+    TEST_ASSERT_TRUE(next.qx_one_pack);
+    TEST_ASSERT_EQUAL(0, checkBoard("{\"qx_battery_voltage_reports_one_pack\":false}", board(), cur, next, restart,
+                                    out));
+    TEST_ASSERT_FALSE(next.qx_one_pack);
+    const char* bad[] = { "{\"qx_battery_voltage_reports_one_pack\":\"yes\"}",
+                          "{\"qx_battery_voltage_reports_one_pack\":1}" };
     for (const char* b : bad) {
         TEST_ASSERT_EQUAL_MESSAGE(400, checkBoard(b, board(), cur, next, restart, out), b);
         TEST_ASSERT_EQUAL_STRING("{\"error\":\"Invalid request\"}", out.c_str());
@@ -2943,6 +2973,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_board_body_qx_protocol_accepts_known_and_empty);
     RUN_TEST(test_board_body_qx_protocol_rejects_unknown);
     RUN_TEST(test_board_body_qx_novendor);
+    RUN_TEST(test_board_body_qx_one_pack);
     RUN_TEST(test_network_status_wifi_connected);
     RUN_TEST(test_network_status_wifi_connecting);
     RUN_TEST(test_network_status_access_point);

@@ -116,14 +116,19 @@ public:
     // Consecutive controlled restarts before this boot (CrashDiag, RTC memory); call before
     // begin(). Above 0, a UPS that does not enumerate gets its port power-cycled (US-121)
     void setAutomaticRestartCount(uint8_t count) { _auto_restart_count = count; }
-    // protocol and novendor of the Q* driver from Board Settings (US-138), any task: protocol
-    // "" for the automatic detection. Applied by the poll task to the bound Q* driver (the
-    // detection starts again, no restart of the board) and to every later Q* attach
-    void setQxSettings(const char* protocol, bool novendor);
+    // protocol, novendor and battery_voltage_reports_one_pack of the Q* driver from Board
+    // Settings (US-138, US-153), any task: protocol "" for the automatic detection. Applied by
+    // the poll task to the bound Q* driver (the detection starts again, no restart of the
+    // board) and to every later Q* attach
+    void setQxSettings(const char* protocol, bool novendor, bool one_pack);
     // Nominal powers of the custom variables of the NUT Server tab for the ups.realpower
     // estimate (US-146, #128), any task: W and VA, 0 for none. Applied by the poll task at
     // the next poll and to every new UPSData (USB reconnection, port power cycle)
     void setCustomPowerNominals(float real_w, float apparent_va);
+    // battery.packs and battery.voltage.{nominal,low,high} of the custom variables for the
+    // Q* driver (US-153, #165 #184, override.* of ups.conf), any task: 0 for none. Read by
+    // the driver at every claim of a protocol, so they apply from the next connection
+    void setCustomBattery(const QxBatteryOverrides& o);
     // ignorelb of the NUT Server tab and the custom values it compares (US-158, #159), any
     // task: applied at once to the data (ups.status changes at the next read) and to every
     // new UPSData (USB reconnection, port power cycle)
@@ -245,6 +250,10 @@ private:
         void log(const char* level, const char* text) const override { _h.log(level, "%s", text); }
         bool pollingPaused() const override { return _h.isPollingPaused(); }
         void transportResult(int ret) override { _h.onQxTransportResult(ret); }
+        QxBatteryOverrides customBattery() const override {
+            std::lock_guard<std::recursive_mutex> lock(_h._mutex);
+            return _h._custom_battery;
+        }
     private:
         // QX_USB_ERR_* when no control transfer may start now (no device, link back-off,
         // budget over), 0 otherwise
@@ -421,6 +430,7 @@ private:
     // generation, the poll task applies it to the bound driver (applyQxSettings())
     char _qx_protocol[QX_PROTOCOL_NAME_MAX] = "";
     bool _qx_novendor = false;
+    bool _qx_one_pack = false; // US-153
     uint32_t _qx_settings_gen = 0;
     uint32_t _qx_settings_applied = 0;
     // Poll task: a new generation of the settings reaches the Q* driver, with no lock held
@@ -430,6 +440,7 @@ private:
     // generation, the poll task hands them to _ups_data (applyPowerNominals())
     float _custom_real_w = 0.0f;
     float _custom_apparent_va = 0.0f;
+    QxBatteryOverrides _custom_battery; // US-153, under _mutex
     uint32_t _power_nominals_gen = 0;
     uint32_t _power_nominals_applied = 0;
     void applyPowerNominals();

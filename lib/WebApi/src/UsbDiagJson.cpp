@@ -127,6 +127,17 @@ void hexBytes(ChunkWriter& w, const uint8_t* data, size_t len) {
 }
 
 // The "qx" object (US-136): transport, protocol, probing outcome and the last exchanges
+// %g of a value of the battery (US-153), null when < 0 (unknown)
+void dnum(ChunkWriter& w, double v) {
+    if (v < 0) {
+        raw(w, "null");
+        return;
+    }
+    char buf[24];
+    snprintf(buf, sizeof(buf), "%g", v);
+    raw(w, buf);
+}
+
 void qxSection(ChunkWriter& w, const UsbDiagQx& q) {
     key(w, 1, "qx", false);
     w.write('{');
@@ -138,6 +149,20 @@ void qxSection(ChunkWriter& w, const UsbDiagQx& q) {
     key(w, 2, "retry_ms", false);        num(w, q.retry_ms);
     key(w, 2, "forced_protocol", false); str(w, q.forced_protocol);
     key(w, 2, "novendor", false);        raw(w, q.novendor ? "true" : "false"); // US-138
+    // US-153
+    key(w, 2, "battery_voltage_reports_one_pack", false); raw(w, q.one_pack ? "true" : "false");
+    key(w, 2, "battery_packs", false);        dnum(w, q.battery_packs);
+    key(w, 2, "battery_packs_source", false); str(w, q.packs_source);
+    key(w, 2, "battery_voltage_nominal", false); dnum(w, q.volt_nominal);
+    key(w, 2, "battery_voltage_low", false);     dnum(w, q.volt_low);
+    key(w, 2, "battery_voltage_high", false);    dnum(w, q.volt_high);
+    key(w, 2, "battery_custom", false);
+    w.write('[');
+    for (size_t i = 0; i < q.battery_custom.size(); ++i) {
+        if (i > 0) raw(w, ", ");
+        str(w, q.battery_custom[i]);
+    }
+    w.write(']');
     key(w, 2, "langid_fix", false);      str(w, q.langid_fix);                  // #91
     if (q.string_failure) {
         key(w, 2, "string_failure", false);

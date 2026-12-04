@@ -119,6 +119,17 @@ struct QxOptions {
     bool novendor = false;
     bool norating = false;
     bool ignoresab = false;
+    // battery_voltage_reports_one_pack of ups.conf: a board setting with US-153
+    bool battVoltageReportsOnePack = false;
+};
+
+// override.battery.packs and override.battery.voltage.{nominal,low,high} of ups.conf,
+// from the custom variables of NUT Server (US-153, #165 #184). 0 = not set.
+struct QxBatteryOverrides {
+    double packs = 0;
+    double voltNom = 0;
+    double voltLow = 0;
+    double voltHigh = 0;
 };
 
 #endif // QX_TYPES_H

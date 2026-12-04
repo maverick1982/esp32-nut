@@ -1122,6 +1122,7 @@ void USBHostUPS::attachQxDriver(hid_host_device_handle_t handle, const DriverReg
         // US-138: the Board Settings in force (before setup(), so nothing is restarted)
         QxOptions opt;
         opt.novendor = _qx_novendor;
+        opt.battVoltageReportsOnePack = _qx_one_pack; // US-153
         q->configure(_qx_protocol, opt);
         _qx_settings_applied = _qx_settings_gen;
         _driver = q;
@@ -1176,10 +1177,11 @@ void USBHostUPS::serialLog(void* ctx, const char* level, const char* text) {
     if (self && self->_log_cb) self->_log_cb(level, text);
 }
 
-void USBHostUPS::setQxSettings(const char* protocol, bool novendor) {
+void USBHostUPS::setQxSettings(const char* protocol, bool novendor, bool one_pack) {
     std::lock_guard<std::recursive_mutex> lock(_mutex);
     snprintf(_qx_protocol, sizeof(_qx_protocol), "%s", protocol ? protocol : "");
     _qx_novendor = novendor;
+    _qx_one_pack = one_pack;
     _qx_settings_gen++;
 }
 
@@ -1188,6 +1190,11 @@ void USBHostUPS::setCustomPowerNominals(float real_w, float apparent_va) {
     _custom_real_w = real_w;
     _custom_apparent_va = apparent_va;
     _power_nominals_gen++;
+}
+
+void USBHostUPS::setCustomBattery(const QxBatteryOverrides& o) {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    _custom_battery = o;
 }
 
 void USBHostUPS::applyPowerNominals() {
@@ -1259,6 +1266,7 @@ void USBHostUPS::applyQxSettings() {
         if (!q || _qx_settings_applied == _qx_settings_gen) return;
         memcpy(protocol, _qx_protocol, sizeof(protocol));
         opt.novendor = _qx_novendor;
+        opt.battVoltageReportsOnePack = _qx_one_pack; // US-153
         gen = _qx_settings_gen;
     }
     // Poll task, between two steps: the driver is not replaced meanwhile (attach and detach

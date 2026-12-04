@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <cmath>
 #include "UPSData.h"
+#include "QxTypes.h"
 
 /**
  * Custom variables of the NUT Server page (US-115), with the semantics of override.<var>
@@ -205,6 +206,26 @@ inline void powerNominals(const std::vector<NutOverride>& list, float& real_w, f
     if (o && parsePositiveNumber(o->value, v)) real_w = v;
     o = find(list, "ups.power.nominal");
     if (o && parsePositiveNumber(o->value, v)) apparent_va = v;
+}
+
+// override.battery.packs and override.battery.voltage.{nominal,low,high} for the Q* driver
+// (US-153, #165 #184): each 0 when missing or not a number > 0. With powerNominals() and
+// lowBatteryRule(), an exception to "the board logic keeps the real values": the battery
+// values qx_initbattery() of NUT reads at the start of the driver
+inline QxBatteryOverrides batteryOverrides(const std::vector<NutOverride>& list) {
+    QxBatteryOverrides b;
+    struct Key { const char* name; double* field; } keys[] = {
+        { "battery.packs", &b.packs },
+        { "battery.voltage.nominal", &b.voltNom },
+        { "battery.voltage.low", &b.voltLow },
+        { "battery.voltage.high", &b.voltHigh },
+    };
+    for (const Key& k : keys) {
+        float v = 0.0f;
+        const NutOverride* o = find(list, k.name);
+        if (o && parsePositiveNumber(o->value, v)) *k.field = v;
+    }
+    return b;
 }
 
 // ignorelb and the custom values of the keys it compares (US-158, #159), copied as they are:

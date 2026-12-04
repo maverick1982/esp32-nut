@@ -1,4 +1,5 @@
 #include <unity.h>
+#include <math.h>
 #include <string.h>
 #include <functional>
 #include <string>
@@ -547,6 +548,69 @@ void test_update_steps_go_stale_like_the_whole_walk(void) {
     TEST_ASSERT_TRUE(f.e.reestablished());
 }
 
+// --- US-153: override.battery.* from the custom variables ---
+
+// Init of the Megatec testing table (F 24.0, Q1 22.7) with the given custom values
+static QxBatteryInfo megatecBattery(QxEngine& e, QxTestingTransport& t, const QxBatteryOverrides* o, bool resetAfter) {
+    (void)t;
+    UPSData d;
+    TEST_ASSERT_TRUE(e.claim(d));
+    if (o) e.setCustomBattery(*o);
+    if (resetAfter) {
+        e.reset(QX_MEGATEC, QxOptions());
+        TEST_ASSERT_TRUE(e.claim(d));
+    }
+    e.initUps();
+    TEST_ASSERT_TRUE(e.initInfo(d, 0));
+    return e.batteryInfo();
+}
+
+// NaN, infinity, 0 and negative values count as not set: the UPS values and the
+// autodetection, as without custom variables
+void test_custom_battery_invalid_values_are_ignored(void) {
+    const double values[] = { NAN, INFINITY, 0, -1 };
+    for (double v : values) {
+        QxTestingTransport t(MEGATEC_TESTING, QX_MEGATEC.rejected);
+        QxEngine e(QX_MEGATEC, t);
+        QxBatteryOverrides o;
+        o.packs = v;
+        o.voltNom = v;
+        o.voltLow = v;
+        o.voltHigh = v;
+        const QxBatteryInfo b = megatecBattery(e, t, &o, false);
+        TEST_ASSERT_FALSE(b.customNom);
+        TEST_ASSERT_FALSE(b.customLow);
+        TEST_ASSERT_FALSE(b.customHigh);
+        TEST_ASSERT_TRUE(b.packsSource != QxPacksSource::Custom);
+        TEST_ASSERT_EQUAL_FLOAT(24.0f, (float)b.voltNom);
+        TEST_ASSERT_EQUAL_FLOAT(1.0f, (float)b.packs);
+    }
+}
+
+// Valid values win over the UPS ones; reset() drops them
+void test_custom_battery_wins_and_reset_clears_it(void) {
+    QxBatteryOverrides o;
+    o.packs = 2;
+    o.voltNom = 12;
+    {
+        QxTestingTransport t(MEGATEC_TESTING, QX_MEGATEC.rejected);
+        QxEngine e(QX_MEGATEC, t);
+        const QxBatteryInfo b = megatecBattery(e, t, &o, false);
+        TEST_ASSERT_TRUE(b.customNom);
+        TEST_ASSERT_EQUAL_FLOAT(12.0f, (float)b.voltNom);
+        TEST_ASSERT_TRUE(b.packsSource == QxPacksSource::Custom);
+        TEST_ASSERT_EQUAL_FLOAT(2.0f, (float)b.packs);
+    }
+    {
+        QxTestingTransport t(MEGATEC_TESTING, QX_MEGATEC.rejected);
+        QxEngine e(QX_MEGATEC, t);
+        const QxBatteryInfo b = megatecBattery(e, t, &o, true);
+        TEST_ASSERT_FALSE(b.customNom);
+        TEST_ASSERT_EQUAL_FLOAT(24.0f, (float)b.voltNom);
+        TEST_ASSERT_TRUE(b.packsSource != QxPacksSource::Custom);
+    }
+}
+
 #ifdef PIO_UNIT_TESTING
 #ifndef ARDUINO
 int main(int argc, char **argv) {
@@ -581,6 +645,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_update_step_is_pending_until_the_walk_ends);
     RUN_TEST(test_abort_walk_restarts_init_with_the_same_result);
     RUN_TEST(test_update_steps_go_stale_like_the_whole_walk);
+    RUN_TEST(test_custom_battery_invalid_values_are_ignored);
+    RUN_TEST(test_custom_battery_wins_and_reset_clears_it);
     return UNITY_END();
 }
 #endif

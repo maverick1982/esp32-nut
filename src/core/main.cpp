@@ -317,13 +317,16 @@ void setup() {
     }
 
     usb_ups.setPeripheralMap(board().usb.ports[board_settings.usb_port].peripheral_map);
-    usb_ups.setQxSettings(board_settings.qx_protocol, board_settings.qx_novendor); // US-138
+    usb_ups.setQxSettings(board_settings.qx_protocol, board_settings.qx_novendor,
+                          board_settings.qx_one_pack); // US-138, US-153
     {
         // US-146: the custom nominal powers give the ups.realpower estimate
         float real_w = 0.0f, apparent_va = 0.0f;
         NutOverrides::powerNominals(nut_overrides, real_w, apparent_va);
         usb_ups.setCustomPowerNominals(real_w, apparent_va);
     }
+    // US-153: the battery values of the custom variables for the Q* driver
+    usb_ups.setCustomBattery(NutOverrides::batteryOverrides(nut_overrides));
     // US-158: ignorelb and the custom values it compares, before the first connection
     usb_ups.setLowBatteryRule(NutOverrides::lowBatteryRule(nut_overrides, nut_ignorelb));
     usb_ups.setAutomaticRestartCount(CrashDiag::consecutiveRestarts()); // US-121
