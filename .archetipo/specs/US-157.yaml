@@ -6,7 +6,7 @@ epic:
   title: Gestione USB Host
 priority: HIGH
 points: 5
-status: REVIEW
+status: DONE
 body: |-
   #### US-157: Annullare la richiesta di controllo bloccata su EP0 prima di ricorrere al ciclo della porta USB (#78, #120)
 
@@ -48,3 +48,5 @@ history:
     at: "2026-12-01T16:25:50Z"
   - status: REVIEW
     at: "2026-12-01T17:09:48Z"
+  - status: DONE
+    at: "2026-12-04T17:09:57Z"
