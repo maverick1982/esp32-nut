@@ -13,7 +13,7 @@ Import("env")  # noqa: F821 (SCons global)
 
 if platform.system() == "Windows":
     toolchain = "toolchain-gccmingw32"
-    pio_platform = PlatformFactory.newPlatform(env.GetPioPlatform(), env.Board())  # noqa: F821
+    pio_platform = PlatformFactory.from_env(env["PIOENV"], autoinstall=True)  # noqa: F821
     if not pio_platform.get_package_dir(toolchain):
         pio_platform.install_package(toolchain)
     env.PrependENVPath(  # noqa: F821
