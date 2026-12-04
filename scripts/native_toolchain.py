@@ -7,15 +7,16 @@ the native platform uses the system compiler, so nothing is done.
 import os
 import platform
 
-from platformio.platform.factory import PlatformFactory
+from platformio.managers.platform import PlatformPackageManager
 
 Import("env")  # noqa: F821 (SCons global)
 
 if platform.system() == "Windows":
     toolchain = "toolchain-gccmingw32"
-    pio_platform = PlatformFactory.from_env(env["PIOENV"], autoinstall=True)  # noqa: F821
-    if not pio_platform.get_package_dir(toolchain):
-        pio_platform.install_package(toolchain)
+    pm = PlatformPackageManager()
+    pkg = pm.get_package(toolchain)
+    if not pkg:
+        pkg = pm.install(spec=toolchain)
     env.PrependENVPath(  # noqa: F821
-        "PATH", os.path.join(pio_platform.get_package_dir(toolchain), "bin")
+        "PATH", os.path.join(pkg.path, "bin")
     )
