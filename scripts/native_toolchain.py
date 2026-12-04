@@ -7,7 +7,7 @@ the native platform uses the system compiler, so nothing is done.
 import os
 import platform
 
-from platformio.package.manager import PlatformPackageManager
+from platformio.package.manager.platform import PlatformPackageManager
 
 Import("env")  # noqa: F821 (SCons global)
 
