@@ -6,7 +6,7 @@ epic:
   title: Gestione USB Host
 priority: HIGH
 points: 3
-status: REVIEW
+status: DONE
 body: |
   #### US-159: Ciclo della porta USB senza panic quando lo spegnimento viene rifiutato (#120)
 
@@ -45,3 +45,5 @@ history:
     at: "2026-12-02T18:52:49Z"
   - status: REVIEW
     at: "2026-12-02T19:53:46Z"
+  - status: DONE
+    at: "2026-12-04T17:57:35Z"
