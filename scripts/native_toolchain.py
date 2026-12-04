@@ -7,16 +7,16 @@ the native platform uses the system compiler, so nothing is done.
 import os
 import platform
 
-from platformio.package.manager.platform import PlatformPackageManager
+from platformio.package.manager.tool import ToolPackageManager
 
 Import("env")  # noqa: F821 (SCons global)
 
 if platform.system() == "Windows":
     toolchain = "toolchain-gccmingw32"
-    pm = PlatformPackageManager()
-    pkg = pm.get_package(toolchain)
+    tm = ToolPackageManager()
+    pkg = tm.get_package(toolchain)
     if not pkg:
-        pkg = pm.install(spec=toolchain)
+        pkg = tm.install(spec=toolchain)
     env.PrependENVPath(  # noqa: F821
         "PATH", os.path.join(pkg.path, "bin")
     )
