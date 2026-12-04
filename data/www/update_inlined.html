@@ -2379,6 +2379,11 @@ body.auth-page {
     text-transform: uppercase;
     letter-spacing: 1px;
 }
+/* US-153: a long option name of ups.conf wraps instead of scrolling at 375 px */
+.board-name.board-name-wrap {
+    display: block;
+    overflow-wrap: anywhere;
+}
 .board-hint {
     color: var(--text-secondary);
     font-size: 0.8rem;

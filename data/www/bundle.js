@@ -4086,6 +4086,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // ---------- US-138: Q* driver options, applied without a restart ----------
         const qxSelect = B('qx-protocol');
         const qxSwitch = B('qx-novendor');
+        const qxOnePack = B('qx-onepack'); // US-153
         const btnSaveQx = B('btn-save-qx');
         const qxResult = B('qx-result');
         // While the protocol is not detected yet and the Board tab stays open, GET /api/board
@@ -4103,6 +4104,7 @@ document.addEventListener('DOMContentLoaded', () => {
             return {
                 protocol: typeof q.protocol === 'string' ? q.protocol : '',
                 novendor: q.novendor === true,
+                onePack: q.battery_voltage_reports_one_pack === true,
                 protocols: Array.isArray(q.protocols)
                     ? q.protocols.filter(p => typeof p === 'string' && p !== '') : [],
                 detected: typeof q.detected === 'string' ? q.detected : ''
@@ -4111,15 +4113,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
         function qxDirty() {
             const q = qxState();
-            return !!q && (qxSelect.value !== q.protocol || qxSwitch.checked !== q.novendor);
+            return !!q && (qxSelect.value !== q.protocol || qxSwitch.checked !== q.novendor ||
+                qxOnePack.checked !== q.onePack);
         }
 
         function refreshQxControls() {
             const on = qxSwitch.checked;
             B('qx-novendor-state').textContent = on ? 'On' : 'Off';
             B('qx-novendor-state').classList.toggle('on', on);
+            const onePack = qxOnePack.checked;
+            B('qx-onepack-state').textContent = onePack ? 'On' : 'Off';
+            B('qx-onepack-state').classList.toggle('on', onePack);
             qxSelect.disabled = qxBusy;
             qxSwitch.disabled = qxBusy;
+            qxOnePack.disabled = qxBusy;
             btnSaveQx.disabled = qxBusy || !qxDirty();
         }
 
@@ -4145,6 +4152,7 @@ document.addEventListener('DOMContentLoaded', () => {
             // A saved name the list does not have (older firmware): shown as automatic
             qxSelect.value = q.protocols.includes(q.protocol) ? q.protocol : '';
             qxSwitch.checked = q.novendor;
+            qxOnePack.checked = q.onePack;
             renderQxDetected(q.detected);
             refreshQxControls();
             scheduleQxRefresh();
@@ -4221,11 +4229,19 @@ document.addEventListener('DOMContentLoaded', () => {
             B('qx-error').hidden = true;
             refreshQxControls();
         });
+        qxOnePack.addEventListener('change', () => {
+            B('qx-error').hidden = true;
+            refreshQxControls();
+        });
 
         B('qx-form').addEventListener('submit', async (e) => {
             e.preventDefault();
             if (!board || qxBusy || !qxDirty()) return;
-            const payload = { qx_protocol: qxSelect.value, qx_novendor: qxSwitch.checked };
+            const payload = {
+                qx_protocol: qxSelect.value,
+                qx_novendor: qxSwitch.checked,
+                qx_battery_voltage_reports_one_pack: qxOnePack.checked
+            };
             B('qx-error').hidden = true;
             clearQxResult();
             qxBusy = true;
@@ -4235,6 +4251,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (r.ok) {
                 board.qx.protocol = payload.qx_protocol;
                 board.qx.novendor = payload.qx_novendor;
+                board.qx.battery_voltage_reports_one_pack = payload.qx_battery_voltage_reports_one_pack;
                 // The detection starts again on the board
                 board.qx.detected = '';
                 renderQx();

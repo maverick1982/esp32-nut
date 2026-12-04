@@ -516,6 +516,7 @@ String WebApiJson::boardSettingsJson(const BoardConfig& board, const BoardSettin
         JsonObject q = doc["qx"].to<JsonObject>();
         q["protocol"] = settings.qx_protocol;
         q["novendor"] = settings.qx_novendor;
+        q["battery_voltage_reports_one_pack"] = settings.qx_one_pack; // US-153
         JsonArray names = q["protocols"].to<JsonArray>();
         char name[QX_PROTOCOL_NAME_MAX];
         for (const QxSubdriver* const* s = QX_SUBDRIVER_LIST; *s; s++) {
@@ -598,6 +599,12 @@ int WebApiJson::checkBoardSettingsBody(JsonVariantConst body, const BoardConfig&
     if (!novendor.isUnbound()) {
         if (!novendor.is<bool>()) return sendError(response, 400, "Invalid request");
         next.qx_novendor = novendor.as<bool>();
+    }
+    // US-153: battery_voltage_reports_one_pack of the Q* driver
+    JsonVariantConst onePack = obj["qx_battery_voltage_reports_one_pack"];
+    if (!onePack.isUnbound()) {
+        if (!onePack.is<bool>()) return sendError(response, 400, "Invalid request");
+        next.qx_one_pack = onePack.as<bool>();
     }
     return 0;
 }

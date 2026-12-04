@@ -601,7 +601,11 @@
                         <code>ups.realpower.nominal</code> (W) and <code>ups.power.nominal</code> (VA) also give the
                         board an estimate of <code>ups.realpower</code> from the load, when the UPS does not measure it;
                         with ignorelb on, <code>battery.charge.low</code> and <code>battery.runtime.low</code> also set
-                        the low battery of the board.</p>
+                        the low battery of the board; for a Q* UPS, <code>battery.packs</code>,
+                        <code>battery.voltage.nominal</code>, <code>battery.voltage.low</code> and
+                        <code>battery.voltage.high</code> also reach the driver, as in <code>ups.conf</code> (battery
+                        charge estimate, and battery packs with battery_voltage_reports_one_pack on in the Board tab),
+                        from the next connection of the UPS.</p>
 
                     <!-- US-158: ignorelb of ups.conf. Saved at once with POST /api/nut/ignorelb -->
                     <div class="board-row cv-ignorelb" id="cv-ignorelb-row">
@@ -869,8 +873,8 @@
                         <section class="board-section" id="qx-section" aria-labelledby="qx-title" hidden>
                             <div class="cred-section" id="qx-title">Q* UPS driver</div>
 
-                            <p class="board-hint">Options of the NUT nutdrv_qx driver, as protocol and novendor in
-                                ups.conf. Change them only if the UPS is not detected, or as NUT needs for your
+                            <p class="board-hint">Options of the NUT nutdrv_qx driver, as protocol, novendor and
+                                battery_voltage_reports_one_pack in ups.conf. Change them only if the UPS is not detected, or as NUT needs for your
                                 model. Applied immediately, no restart.</p>
 
                             <form class="rlog-form" id="qx-form" novalidate>
@@ -905,6 +909,24 @@
                                             <span class="slider"></span>
                                         </label>
                                         <span class="led-state" id="qx-novendor-state">Off</span>
+                                    </div>
+                                </div>
+
+                                <!-- US-153: battery_voltage_reports_one_pack of ups.conf -->
+                                <div class="board-row">
+                                    <div class="board-label">
+                                        <span class="board-name board-name-wrap">battery_voltage_reports_one_pack</span>
+                                        <span class="board-hint">The UPS reports the voltage of one battery pack: multiply
+                                            it by battery.packs (custom variable in NUT Server, or detected from the
+                                            nominal voltage), as battery_voltage_reports_one_pack in ups.conf.</span>
+                                    </div>
+                                    <div class="board-control led-toggle">
+                                        <label class="switch">
+                                            <input type="checkbox" id="qx-onepack"
+                                                aria-label="battery_voltage_reports_one_pack">
+                                            <span class="slider"></span>
+                                        </label>
+                                        <span class="led-state" id="qx-onepack-state">Off</span>
                                     </div>
                                 </div>
 

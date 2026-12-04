@@ -103,6 +103,17 @@ test.describe('NUT Server custom variables', () => {
     await serveIndex(page);
   });
 
+  // US-153: the battery values that reach the Q* driver, from the next connection
+  test('the introduction names the battery values of the Q* driver', async ({ page }) => {
+    await mockOverrides(page, newMock());
+    await openNutTab(page);
+    const lead = page.locator('.cv-lead');
+    for (const text of ['battery.packs', 'battery.voltage.nominal', 'battery.voltage.low',
+      'battery.voltage.high', 'battery_voltage_reports_one_pack', 'next connection']) {
+      await expect(lead).toContainText(text);
+    }
+  });
+
   test('adds a variable the UPS does not report', async ({ page }) => {
     const mock = newMock();
     await mockOverrides(page, mock);

@@ -471,12 +471,52 @@ void test_qx_without_driver(void) {
     TEST_ASSERT_TRUE(got.find("\"failed\": 0\r\n  },\r\n  \"qx\": {\r\n    \"transport\": \"krauler\",\r\n"
                               "    \"protocol\": \"\",\r\n    \"probe\": \"\",\r\n    \"tries\": 0,\r\n"
                               "    \"failed_cycles\": 0,\r\n    \"retry_ms\": 0,\r\n    \"forced_protocol\": \"\",\r\n"
-                              "    \"novendor\": false,\r\n    \"langid_fix\": \"\",\r\n"
+                              "    \"novendor\": false,\r\n"
+                              "    \"battery_voltage_reports_one_pack\": false,\r\n    \"battery_packs\": 1,\r\n"
+                              "    \"battery_packs_source\": \"none\",\r\n    \"battery_voltage_nominal\": null,\r\n"
+                              "    \"battery_voltage_low\": null,\r\n    \"battery_voltage_high\": null,\r\n"
+                              "    \"battery_custom\": [],\r\n    \"langid_fix\": \"\",\r\n"
                               "    \"exchanges\": []\r\n  },\r\n  \"scenarios\": [") != std::string::npos);
     JsonDocument doc;
     TEST_ASSERT_TRUE(deserializeJson(doc, got) == DeserializationError::Ok);
     TEST_ASSERT_EQUAL_STRING("krauler", doc["qx"]["transport"]);
     TEST_ASSERT_EQUAL(0, (int)doc["qx"]["exchanges"].size());
+    // US-153: unknown voltages as null, no custom key
+    TEST_ASSERT_TRUE(doc["qx"]["battery_voltage_nominal"].isNull());
+    TEST_ASSERT_EQUAL(0, (int)doc["qx"]["battery_custom"].size());
+}
+
+// US-153: the flag, the packs with their source, the voltages used and the custom keys
+void test_qx_battery_values(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    s.qx.present = true;
+    s.qx.transport = "cypress";
+    s.qx.novendor = true;
+    s.qx.one_pack = true;
+    s.qx.battery_packs = 36;
+    s.qx.packs_source = "detected";
+    s.qx.volt_nominal = 12;
+    s.qx.volt_low = 10.4;
+    s.qx.volt_high = 13.6;
+    s.qx.battery_custom.push_back("battery.voltage.nominal");
+    s.qx.battery_custom.push_back("battery.voltage.low");
+    std::string got = writeChunked(s, 1);
+    TEST_ASSERT_TRUE(got.find("    \"novendor\": true,\r\n    \"battery_voltage_reports_one_pack\": true,\r\n"
+                              "    \"battery_packs\": 36,\r\n    \"battery_packs_source\": \"detected\",\r\n"
+                              "    \"battery_voltage_nominal\": 12,\r\n    \"battery_voltage_low\": 10.4,\r\n"
+                              "    \"battery_voltage_high\": 13.6,\r\n"
+                              "    \"battery_custom\": [\"battery.voltage.nominal\", \"battery.voltage.low\"],\r\n"
+                              "    \"langid_fix\"") != std::string::npos);
+    for (size_t cap : BUFFER_SIZES) TEST_ASSERT_TRUE(writeChunked(s, cap) == got);
+    JsonDocument doc;
+    TEST_ASSERT_TRUE(deserializeJson(doc, got) == DeserializationError::Ok);
+    JsonObject q = doc["qx"];
+    TEST_ASSERT_TRUE(q["battery_voltage_reports_one_pack"].as<bool>());
+    TEST_ASSERT_EQUAL(36, q["battery_packs"].as<int>());
+    TEST_ASSERT_EQUAL_STRING("detected", q["battery_packs_source"]);
+    TEST_ASSERT_EQUAL_FLOAT(10.4f, q["battery_voltage_low"].as<float>());
+    TEST_ASSERT_EQUAL(2, (int)q["battery_custom"].size());
+    TEST_ASSERT_EQUAL_STRING("battery.voltage.low", q["battery_custom"][1]);
 }
 
 // Uno scambio riuscito e uno in timeout: escape di \r, esadecimale maiuscolo separato da
@@ -573,7 +613,11 @@ void test_qx_langid_fix_and_string_failure(void) {
     s.qx.sf_answer_length = -9;
 
     std::string got = writeChunked(s, 7);
-    TEST_ASSERT_TRUE(got.find("    \"novendor\": false,\r\n    \"langid_fix\": \"0x0409\",\r\n"
+    TEST_ASSERT_TRUE(got.find("    \"novendor\": false,\r\n"
+                              "    \"battery_voltage_reports_one_pack\": false,\r\n    \"battery_packs\": 1,\r\n"
+                              "    \"battery_packs_source\": \"none\",\r\n    \"battery_voltage_nominal\": null,\r\n"
+                              "    \"battery_voltage_low\": null,\r\n    \"battery_voltage_high\": null,\r\n"
+                              "    \"battery_custom\": [],\r\n    \"langid_fix\": \"0x0409\",\r\n"
                               "    \"string_failure\": {\r\n      \"index\": 3,\r\n      \"result\": -1,\r\n"
                               "      \"langids_length\": 4,\r\n      \"langids_hex\": \"04 03 00 00\",\r\n"
                               "      \"answer_length\": -9,\r\n      \"answer_hex\": \"\"\r\n    },\r\n"
@@ -711,6 +755,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_low_battery_absent_when_off);
     RUN_TEST(test_low_battery_when_on);
     RUN_TEST(test_qx_without_driver);
+    RUN_TEST(test_qx_battery_values);
     RUN_TEST(test_qx_two_exchanges);
     RUN_TEST(test_qx_control_bytes_and_truncated);
     RUN_TEST(test_qx_langid_fix_and_string_failure);

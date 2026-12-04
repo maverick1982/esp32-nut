@@ -8,8 +8,8 @@
 
 /**
  * @brief User settings of the board: status LED, UPS USB port (US-094), automatic
- * shutdown on low battery (US-114) and the protocol/novendor options of the Q* driver
- * (US-138, protocol and novendor of ups.conf).
+ * shutdown on low battery (US-114) and the protocol/novendor/battery_voltage_reports_one_pack
+ * options of the Q* driver (US-138, US-153, the same options of ups.conf).
  *
  * Pure logic, so it runs in the native unit tests. The initial values come from the
  * board profile; the user changes them from the web UI and they are kept in NVS.
@@ -27,6 +27,8 @@ struct BoardSettings {
     char qx_protocol[QX_PROTOCOL_NAME_MAX];
     // US-138: novendor of ups.conf, off by default
     bool qx_novendor;
+    // US-153: battery_voltage_reports_one_pack of ups.conf, off by default
+    bool qx_one_pack;
 };
 
 static const uint8_t LED_LEVELS = 5;
@@ -56,6 +58,7 @@ inline BoardSettings defaultsFor(const BoardConfig& b) {
     s.auto_shutdown = false;
     s.qx_protocol[0] = '\0'; // automatic
     s.qx_novendor = false;
+    s.qx_one_pack = false;
     return s;
 }
 

@@ -27,6 +27,9 @@ public:
 
     bool pollingPaused() const override { return paused; }
 
+    QxBatteryOverrides battery; // custom variables of the battery (US-153)
+    QxBatteryOverrides customBattery() const override { return battery; }
+
     std::vector<int> results; // transportResult() of every Q* command (US-141)
     void transportResult(int ret) override { results.push_back(ret); }
     int resultCount(int ret) const {
