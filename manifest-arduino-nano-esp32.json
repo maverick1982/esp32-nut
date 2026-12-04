@@ -1,25 +1,25 @@
 {
   "name": "ESP32 NUT Server",
-  "version": "v1.19.0",
+  "version": "v1.20.0",
   "new_install_prompt_erase": true,
   "builds": [
     {
       "chipFamily": "ESP32-S3",
       "parts": [
         {
-          "path": "v1.19.0/arduino-nano-esp32/bootloader.bin",
+          "path": "v1.20.0/arduino-nano-esp32/bootloader.bin",
           "offset": 0
         },
         {
-          "path": "v1.19.0/arduino-nano-esp32/partitions.bin",
+          "path": "v1.20.0/arduino-nano-esp32/partitions.bin",
           "offset": 32768
         },
         {
-          "path": "v1.19.0/arduino-nano-esp32/boot_app0.bin",
+          "path": "v1.20.0/arduino-nano-esp32/boot_app0.bin",
           "offset": 57344
         },
         {
-          "path": "v1.19.0/arduino-nano-esp32/firmware.bin",
+          "path": "v1.20.0/arduino-nano-esp32/firmware.bin",
           "offset": 65536
         }
       ]
