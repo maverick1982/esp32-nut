@@ -3,6 +3,8 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+.vscode/settings.json
+compile_commands.json
 .agents/mcp_config.json
 .claude/
 # Personal AI agent rules (shared rules are in AGENTS.md)
