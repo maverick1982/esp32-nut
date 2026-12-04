@@ -1,40 +1,57 @@
 schema: archetipo/spec/v2
 code: US-156
-title: Allocazioni fallite, heap totale e minimo per operazione nelle diagnostiche e nell'export
+title: Allocazioni fallite e heap totale nelle diagnostiche, dati della heap nell'export
 epic:
   code: EP-002
   title: Connettività di Rete e Configurazione
 priority: MEDIUM
-points: 3
-status: TODO
+points: 2
+status: DONE
 body: |
-  #### US-156: Allocazioni fallite, heap totale e minimo per operazione nelle diagnostiche e nell'export
+  #### US-156: Allocazioni fallite e heap totale nelle diagnostiche, dati della heap nell'export
 
-  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 2 | **Stato:** TODO
   **Bloccato da:** -
 
   **User Story**
   Come sviluppatore del firmware,
-  voglio che la scheda registri ogni allocazione di memoria fallita e il minimo di heap raggiunto durante ciascuna operazione pesante,
-  in modo da sapere se e dove la memoria finisce sulle schede degli utenti, invece di dedurlo da un solo minimo globale.
+  voglio che la scheda registri ogni allocazione di memoria fallita e che l'export USB Diagnostics contenga i dati della heap,
+  in modo da capire dal file allegato a una issue se la memoria è finita davvero sulla scheda dell'utente, invece di dedurlo da un solo minimo.
 
   **Dimostrazione**
-  In `/api/system-status` (`diagnostics`) e nell'export USB Diagnostics compaiono la heap totale, le allocazioni fallite (quante, e per l'ultima dimensione, task e uptime) e il minimo di heap di ogni operazione pesante con l'uptime in cui è stato misurato. Sull'Eaton, dopo un'installazione OTA dal browser e un export USB, i due minimi sono valorizzati; con una build di prova che chiede un blocco impossibile il contatore sale e la riga WARN compare nel System Log.
+  In `/api/system-status` (`diagnostics`) compaiono la heap totale e le allocazioni fallite (quante e, per l'ultima, dimensione, capacità, task e uptime). Nell'export USB Diagnostics (`usb_diagnostics.json`) un oggetto `memory` porta heap libera, minima, blocco più grande, heap totale e le stesse allocazioni fallite. Sull'Eaton, con una build di prova che chiede un blocco impossibile, il contatore sale, la riga WARN compare nel System Log e, dopo un Restart dalla Web UI, il fallimento dell'avvio precedente resta visibile.
 
   **Criteri di Accettazione**
   - [ ] `diagnostics.heap_total`: dimensione totale della heap a 8 bit, accanto a `heap_free`, `heap_min_free` e `heap_largest_block`.
-  - [ ] Allocazioni fallite: contatore dall'avvio e, per l'ultima, dimensione richiesta, capacità chieste, nome del task e uptime. Al momento del fallimento non si alloca memoria; il dato sopravvive a un riavvio software, così si vede anche quando il fallimento ha causato il riavvio.
+  - [ ] Allocazioni fallite: contatore dall'avvio e, per l'ultima, dimensione richiesta, capacità chieste, nome del task e uptime. Al momento del fallimento non si alloca memoria e non si scrive nel log.
+  - [ ] Il dato sopravvive a un riavvio software o a un crash (non a una nuova accensione): dopo il riavvio compare come avvio precedente in `diagnostics` e in una riga `WARN [MEM]` al boot, così si vede anche quando il fallimento ha causato il riavvio.
   - [ ] Una riga `WARN [MEM] Allocation failed ...` nel System Log, al massimo una ogni 60 secondi, con il numero di quelle non scritte.
-  - [ ] Minimo di heap per operazione, almeno per: upload OTA dal browser, installazione online, lettura dei report per l'export, download dell'export, controllo aggiornamenti sulla scheda finché esiste. Per ognuna l'ultimo minimo e l'uptime della misura; un'operazione che parte mentre un'altra è già in misura non viene misurata ed è segnata come tale.
-  - [ ] Gli stessi dati nell'export USB Diagnostics (`usb_diagnostics.json`), il file che gli utenti allegano alle issue.
-  - [ ] Regressione: test nativi ed e2e verdi; la logica di registrazione (contatore, limite delle righe, sovrapposizione delle operazioni) ha test nativi.
-  - [ ] Prova sull'Eaton riportata nella spec: valori dopo un upload OTA e un export; build di prova con l'allocazione impossibile, contatore e riga nel System Log, poi build normale.
+  - [ ] Export USB Diagnostics: oggetto `memory` con heap libera, minima, blocco più grande, heap totale e allocazioni fallite (anche quelle dell'avvio precedente); il resto dell'export non cambia.
+  - [ ] Regressione: test nativi ed e2e verdi; la logica di registrazione (contatore, limite delle righe, passaggio al riavvio) ha test nativi.
+  - [ ] Prova sull'Eaton riportata nella spec: valori in system-status e nell'export con la build normale; build di prova con l'allocazione impossibile, contatore, righe nel System Log e avvio precedente dopo un Restart; poi build normale.
 
   **Assunzioni**
-  - **Origine:** oggi la scheda espone solo heap libera, minimo dall'avvio e blocco più grande; in US-154 il minimo è sceso a 2 476 B senza poter dire chi aveva preso la memoria. Il framework precompilato ha spenti task tracking e heap tracing, quindi l'attribuzione per task resta fuori.
-  - **API disponibili senza ricompilare ESP-IDF** (verificate in `esp_heap_caps.h` del framework): `heap_caps_register_failed_alloc_callback`, `heap_caps_get_total_size`, `heap_caps_monitor_local_minimum_free_size_start/stop`. La finestra del minimo è una sola per tutta la scheda: da qui la regola sulle operazioni sovrapposte.
-  - **Costo:** poche centinaia di byte di RAM statica, nessun task in più.
-  - **Fuori ambito:** build di profilazione con `custom_sdkconfig`, permesso unico tra le operazioni pesanti, budget di memoria (ADR), che userà questi numeri.
+  - **Origine:** la spec è nata il 2026-11-28 dal minimo di 2 476 B visto in US-154 durante il controllo aggiornamenti TLS. La causa è stata trovata e tolta con US-155 (TLS rimosso: minimo dopo 10 min circa 130 KB sull'Eaton, prima 42-48 KB). Resta il bisogno di sapere dalle schede degli utenti se la memoria finisce: il minimo dice quanto ci si è andati vicino, il contatore delle allocazioni fallite dice se è successo. Oggi l'export, il file che gli utenti allegano, non contiene nessun dato della heap.
+  - **Riscritta il 2026-12-04:** tolto il minimo di heap per operazione (finestra `heap_caps_monitor_local_minimum_free_size_*`). Delle operazioni elencate, installazione online e controllo aggiornamenti non esistono più dopo US-155; upload OTA ed export hanno già il picco contenuto (US-095/096) e 130 KB di margine. Il costo (tabella in RTC per l'OTA che finisce con un riavvio, correzione del minimo globale, osservatore nella libreria USB, regola delle sovrapposizioni) non vale oggi. Da riprendere nella spec del log MQTT (#69), il prossimo consumatore pesante: connessione e pubblicazione MQTT, con l'upload OTA come riferimento.
+  - **API disponibili senza ricompilare ESP-IDF** (verificate in `esp_heap_caps.h` di esp32s3, esp32p4 ed esp32p4_es): `heap_caps_register_failed_alloc_callback`, `heap_caps_get_total_size`. Il framework precompilato ha spenti task tracking e heap tracing, quindi l'attribuzione per task resta fuori.
+  - **Costo:** un centinaio di byte tra RTC e RAM statica, nessun task in più.
+  - **Fuori ambito:** minimo per operazione (vedi sopra), build di profilazione con `custom_sdkconfig`, permesso unico tra le operazioni pesanti, budget di memoria (ADR), modifiche alla Web UI.
+
+  **Prova sull'Eaton (2026-12-04)**
+  Scheda di test 192.168.1.126 (ESP32-S3, Eaton 3S), installazioni via OTA dal browser. Dettagli in `docs/test-results/US-156/field.md` (solo locale).
+  - **Riferimento v1.20.0** (uptime 10 684 s): libera 137 472 B, minima 119 880 B, blocco 92 148 B.
+  - **Build normale:** `heap_total` 339 192 B, `alloc_failed {count: 0}`, nessun `previous_boot` dopo l'OTA da v1.20.0. Export con `memory` tra `export_read` e `scenarios` (libera 133 976, minima 128 424, blocco 92 148, totale 339 192); lettura dei report done, 3 su 3. Il download dell'export porta la minima da 128 424 a 114 076 B (picco di circa 14 KB).
+  - **Build di prova** (6 × 8 MB da 60 a 110 s): `alloc_failed {count: 6, last: {size: 8388608, caps: "0x00000004", task: "loopTask", uptime_s: 110}}` in system-status e nell'export; System Log `60006 WARN [MEM] Allocation failed: 8388608 B, caps 0x00000004, task 'loopTask', uptime 60 s` e `120010 WARN [MEM] Allocation failed: ... uptime 110 s (4 not logged)`. Restart dalla Web UI → `count: 0` con `previous_boot {count: 6, last: {... uptime_s: 110}}` e al boot `WARN [MEM] Before the restart: 6 allocations failed, last 8388608 B, caps 0x00000004, task 'loopTask', uptime 110 s`.
+  - **Di nuovo build normale:** dopo 314 s a riposo `alloc_failed {count: 0}`, nessuna riga WARN né ERROR (nessun falso positivo); libera 134 728, minima 122 060, blocco 92 148.
+  - **Fine:** scheda rimessa sulla release ufficiale v1.20.0 (`esp32-nut-v1.20.0-ota.bin`), UPS OL, carica 100 %.
 history:
   - status: TODO
     at: "2026-11-28T22:59:30Z"
+  - status: PLANNED
+    at: "2026-12-04T18:37:24Z"
+  - status: IN PROGRESS
+    at: "2026-12-04T20:29:00Z"
+  - status: REVIEW
+    at: "2026-12-04T21:15:18Z"
+  - status: DONE
+    at: "2026-12-04T21:17:22Z"

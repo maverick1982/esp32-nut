@@ -10,6 +10,7 @@
 #include "ChunkWriter.h"
 #include "UsbDiagJson.h"
 #include "UsbDiagSnapshot.h"
+#include "WebApiJson.h"
 
 // Export senza JsonDocument (US-096): UsbDiagJson::write() deve produrre gli stessi byte di
 // serializeJsonPretty del documento che costruiva USBHostUPS::buildUSBDiagnostics()
@@ -734,8 +735,78 @@ void test_serial_after_qx(void) {
     TEST_ASSERT_TRUE(deserializeJson(doc, got) == DeserializationError::Ok);
 }
 
+// US-156: the "memory" object, only when the caller passes the heap figures
+static MemDiagData memData() {
+    MemDiagData m;
+    m.heap_free = 129900;
+    m.heap_min_free = 118200;
+    m.heap_largest_block = 65524;
+    m.heap_total = 302000;
+    alloc_fail_note(&m.current, 8388608, 0x1800, "loopTask", 70);
+    alloc_fail_note(&m.current, 8388608, 0x1800, "loopTask", 80);
+    m.has_previous = true;
+    alloc_fail_note(&m.previous, 4096, 0x0804, "ups_poll", 110);
+    return m;
+}
+
+static std::string writeChunkedWithMemory(const UsbDiagSnapshot& s, size_t cap, const MemDiagData& m) {
+    std::string out;
+    std::vector<char> buf(cap);
+    ChunkWriter w(buf.data(), cap, [&out](const char* data, size_t n) { out.append(data, n); });
+    UsbDiagJson::write(s, w, &m);
+    w.flush();
+    return out;
+}
+
+void test_memory_absent_keeps_the_export(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    TEST_ASSERT_TRUE(writeChunked(s, 64).find("\"memory\"") == std::string::npos);
+    assertSameAsReference(s);
+}
+
+void test_memory_section_same_keys_as_system_status(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    s.serial = serialSection();
+    s.serial.interfaces.clear();
+    const MemDiagData m = memData();
+    JsonDocument ref;
+    WebApiJson::memDiagJson(ref.to<JsonObject>(), m);
+    std::string expected;
+    serializeJson(ref, expected);
+    for (size_t cap : BUFFER_SIZES) {
+        std::string got = writeChunkedWithMemory(s, cap, m);
+        JsonDocument doc;
+        TEST_ASSERT_TRUE(deserializeJson(doc, got) == DeserializationError::Ok);
+        std::string memory;
+        serializeJson(doc["memory"], memory);
+        TEST_ASSERT_EQUAL_STRING(expected.c_str(), memory.c_str());
+        TEST_ASSERT_EQUAL_STRING("0x00001800", doc["memory"]["alloc_failed"]["last"]["caps"]);
+        // Between the optional sections and the scenarios
+        const size_t serial = got.find("\"serial\": {");
+        const size_t memory_at = got.find("\"memory\": {");
+        const size_t scenarios = got.find("\"scenarios\": [");
+        TEST_ASSERT_TRUE(serial < memory_at && memory_at < scenarios);
+    }
+}
+
+void test_memory_section_layout(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    MemDiagData m = memData();
+    m.current = AllocFailRecord{};
+    m.has_previous = false;
+    std::string got = writeChunkedWithMemory(s, 7, m);
+    TEST_ASSERT_TRUE_MESSAGE(got.find(
+        "  \"memory\": {\r\n    \"heap_free\": 129900,\r\n    \"heap_min_free\": 118200,\r\n"
+        "    \"heap_largest_block\": 65524,\r\n    \"heap_total\": 302000,\r\n"
+        "    \"alloc_failed\": {\r\n      \"count\": 0\r\n    }\r\n  },\r\n  \"scenarios\"") != std::string::npos,
+        "memory object layout without failures");
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
+    RUN_TEST(test_memory_absent_keeps_the_export);
+    RUN_TEST(test_memory_section_same_keys_as_system_status);
+    RUN_TEST(test_memory_section_layout);
     RUN_TEST(test_eaton_fixture_same_bytes);
     RUN_TEST(test_empty_snapshot_same_bytes);
     RUN_TEST(test_escaped_strings_same_bytes);

@@ -295,9 +295,50 @@ const char* exportReadState(DiagSweep::State st) {
     }
 }
 
+// One failure of "alloc_failed" (US-156): same keys as WebApiJson::memDiagJson()
+void allocFailLast(ChunkWriter& w, int level, const AllocFailRecord& r) {
+    char caps[13];
+    snprintf(caps, sizeof(caps), "\"0x%08lX\"", static_cast<unsigned long>(r.caps));
+    key(w, level, "last", false);
+    w.write('{');
+    key(w, level + 1, "size", true);      num(w, r.size);
+    key(w, level + 1, "caps", false);     raw(w, caps);
+    key(w, level + 1, "task", false);     str(w, String(r.task));
+    key(w, level + 1, "uptime_s", false); num(w, r.uptime_s);
+    newline(w, level);
+    w.write('}');
+}
+
+// "memory" object (US-156): the heap figures and the failed allocations, with the keys of
+// "diagnostics" in /api/system-status
+void memorySection(ChunkWriter& w, const MemDiagData& m) {
+    key(w, 1, "memory", false);
+    w.write('{');
+    key(w, 2, "heap_free", true);           num(w, m.heap_free);
+    key(w, 2, "heap_min_free", false);      num(w, m.heap_min_free);
+    key(w, 2, "heap_largest_block", false); num(w, m.heap_largest_block);
+    key(w, 2, "heap_total", false);         num(w, m.heap_total);
+    key(w, 2, "alloc_failed", false);
+    w.write('{');
+    key(w, 3, "count", true);               num(w, m.current.count);
+    if (m.current.count > 0) allocFailLast(w, 3, m.current);
+    if (m.has_previous) {
+        key(w, 3, "previous_boot", false);
+        w.write('{');
+        key(w, 4, "count", true);           num(w, m.previous.count);
+        allocFailLast(w, 4, m.previous);
+        newline(w, 3);
+        w.write('}');
+    }
+    newline(w, 2);
+    w.write('}');
+    newline(w, 1);
+    w.write('}');
+}
+
 }  // namespace
 
-void UsbDiagJson::write(const UsbDiagSnapshot& s, ChunkWriter& w) {
+void UsbDiagJson::write(const UsbDiagSnapshot& s, ChunkWriter& w, const MemDiagData* mem) {
     w.write('{');
     key(w, 1, "firmware_version", true);  str(w, s.firmware_version);
     key(w, 1, "vid", false);              str(w, s.vid);
@@ -351,6 +392,8 @@ void UsbDiagJson::write(const UsbDiagSnapshot& s, ChunkWriter& w) {
     if (s.qx.present) qxSection(w, s.qx);
     // Serial section (ADR 0014), only with a serial device: the HID and Q* export stay as before
     if (s.serial.present) serialSection(w, s.serial);
+    // Memory section (US-156), only when the caller passes it: without it the export is as before
+    if (mem) memorySection(w, *mem);
 
     // scenarios: un solo oggetto, quindi l'array non è mai vuoto
     key(w, 1, "scenarios", false);

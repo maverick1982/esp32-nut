@@ -1106,6 +1106,32 @@ void WebApiJson::taskStacksJson(JsonObject out, const TaskStackReading* r, size_
     }
 }
 
+// One failure of "alloc_failed": caps as eight hex digits, to read against MALLOC_CAP_*
+static void allocFailLastJson(JsonObject out, const AllocFailRecord& r) {
+    char caps[11];
+    snprintf(caps, sizeof(caps), "0x%08lX", (unsigned long)r.caps);
+    out["size"] = r.size;
+    out["caps"] = caps;
+    out["task"] = (const char*)r.task;
+    out["uptime_s"] = r.uptime_s;
+}
+
+void WebApiJson::memDiagJson(JsonObject out, const MemDiagData& m) {
+    // Fragmentation shows up in multi-day soak tests (review S6)
+    out["heap_free"] = m.heap_free;
+    out["heap_min_free"] = m.heap_min_free;
+    out["heap_largest_block"] = m.heap_largest_block;
+    out["heap_total"] = m.heap_total;
+    JsonObject failed = out["alloc_failed"].to<JsonObject>();
+    failed["count"] = m.current.count;
+    if (m.current.count > 0) allocFailLastJson(failed["last"].to<JsonObject>(), m.current);
+    if (m.has_previous) {
+        JsonObject prev = failed["previous_boot"].to<JsonObject>();
+        prev["count"] = m.previous.count;
+        allocFailLastJson(prev["last"].to<JsonObject>(), m.previous);
+    }
+}
+
 int WebApiJson::checkUpdateSettingsBody(JsonVariantConst body, bool& auto_check, String& response) {
     if (!body.is<JsonObjectConst>() || !body["auto_check"].is<bool>()) {
         return sendError(response, 400, "Invalid request");

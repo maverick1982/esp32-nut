@@ -2831,6 +2831,54 @@ void test_task_stacks_json_none_present(void) {
     TEST_ASSERT_EQUAL(0, doc.as<JsonObject>().size());
 }
 
+// US-156: heap figures and failed allocations in "diagnostics"
+void test_mem_diag_json_without_failures(void) {
+    MemDiagData m;
+    m.heap_free = 129900;
+    m.heap_min_free = 118200;
+    m.heap_largest_block = 65524;
+    m.heap_total = 302000;
+    JsonDocument doc;
+    WebApiJson::memDiagJson(doc.to<JsonObject>(), m);
+    TEST_ASSERT_EQUAL_UINT32(129900, doc["heap_free"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(118200, doc["heap_min_free"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(65524, doc["heap_largest_block"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(302000, doc["heap_total"].as<uint32_t>());
+    TEST_ASSERT_EQUAL(1, doc["alloc_failed"].as<JsonObject>().size());
+    TEST_ASSERT_EQUAL_UINT32(0, doc["alloc_failed"]["count"].as<uint32_t>());
+}
+
+void test_mem_diag_json_with_failures_and_previous_boot(void) {
+    MemDiagData m;
+    alloc_fail_note(&m.current, 4096, 0x0804, "ups_poll", 12);
+    alloc_fail_note(&m.current, 8388608, 0x1800, "loopTask", 70);
+    m.has_previous = true;
+    alloc_fail_note(&m.previous, 65536, 0x1800, "async_tcp", 110);
+    JsonDocument doc;
+    WebApiJson::memDiagJson(doc.to<JsonObject>(), m);
+    JsonObject failed = doc["alloc_failed"];
+    TEST_ASSERT_EQUAL_UINT32(2, failed["count"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(8388608, failed["last"]["size"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_STRING("0x00001800", failed["last"]["caps"]);
+    TEST_ASSERT_EQUAL_STRING("loopTask", failed["last"]["task"]);
+    TEST_ASSERT_EQUAL_UINT32(70, failed["last"]["uptime_s"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(1, failed["previous_boot"]["count"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(65536, failed["previous_boot"]["last"]["size"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_STRING("async_tcp", failed["previous_boot"]["last"]["task"]);
+    TEST_ASSERT_EQUAL_UINT32(110, failed["previous_boot"]["last"]["uptime_s"].as<uint32_t>());
+}
+
+void test_mem_diag_json_previous_boot_only(void) {
+    MemDiagData m;
+    m.has_previous = true;
+    alloc_fail_note(&m.previous, 100, 0x4, "ipc0", 3);
+    JsonDocument doc;
+    WebApiJson::memDiagJson(doc.to<JsonObject>(), m);
+    TEST_ASSERT_EQUAL_UINT32(0, doc["alloc_failed"]["count"].as<uint32_t>());
+    TEST_ASSERT_TRUE(doc["alloc_failed"]["last"].isNull());
+    TEST_ASSERT_EQUAL_STRING("0x00000004", doc["alloc_failed"]["previous_boot"]["last"]["caps"]);
+}
+
 void test_update_settings_body(void) {
     JsonDocument doc;
     bool auto_check = true;
@@ -3035,6 +3083,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_task_stacks_json_all_present);
     RUN_TEST(test_task_stacks_json_leaves_out_absent_tasks);
     RUN_TEST(test_task_stacks_json_none_present);
+    RUN_TEST(test_mem_diag_json_without_failures);
+    RUN_TEST(test_mem_diag_json_with_failures_and_previous_boot);
+    RUN_TEST(test_mem_diag_json_previous_boot_only);
     RUN_TEST(test_update_settings_body);
     RUN_TEST(test_restart_allowed_when_idle);
     RUN_TEST(test_restart_blocked_during_upload);

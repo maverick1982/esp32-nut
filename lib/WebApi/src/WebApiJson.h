@@ -8,6 +8,7 @@
 #include "board/eth_spi_settings.h"
 #include "core/auto_shutdown.h"
 #include "core/task_stacks.h"
+#include "core/mem_diag_data.h"
 #include "NetLinkInfo.h"
 #include "NutOverrides.h"
 #include "NUTServer.h"
@@ -240,6 +241,11 @@ public:
     // "task_stack_free" of the diagnostics of /api/system-status (US-152): {"<task>": bytes},
     // minimum free stack since the task started; a task that does not exist is left out
     static void taskStacksJson(JsonObject out, const TaskStackReading* r, size_t n);
+    // Heap figures and failed allocations (US-156), written into the "diagnostics" object of
+    // /api/system-status: heap_free, heap_min_free, heap_largest_block, heap_total and
+    // "alloc_failed" {count, last?, previous_boot?}. Same keys as the "memory" object of the
+    // USB export (UsbDiagJson)
+    static void memDiagJson(JsonObject out, const MemDiagData& m);
     // POST /api/update/settings {"auto_check":bool}: 0, or 400 with {"error"}
     static int checkUpdateSettingsBody(JsonVariantConst body, bool& auto_check, String& response);
     // POST /api/system/restart (US-142): nullptr when the board can restart now, otherwise

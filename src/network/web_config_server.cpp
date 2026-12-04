@@ -9,6 +9,7 @@
 #include <ArduinoJson.h>
 #include "core/app_logger.h"
 #include "core/crash_diag.h"
+#include "core/mem_diag.h"
 #include "core/task_stack_probe.h"
 #include "core/log_dispatcher.h"
 #include "network/web_assets.h"
@@ -162,6 +163,9 @@ void WebConfigServer::begin(bool isAPMode) {
         // API classica e non chunkWrite(): sendContent() usa il chunked solo con HTTP/1.1
         UsbDiagSnapshot snap;
         usb_ups->snapshotUSBDiagnostics(snap);
+        // Heap figures and failed allocations (US-156), the same as in /api/system-status
+        MemDiagData mem;
+        MemDiag::snapshot(mem);
         // Ora della scheda degli scambi Q* (US-136), nel formato delle righe del System Log
         WallClock ref;
         if (ntp_clock && ntp_clock->reference(ref)) {
@@ -177,7 +181,7 @@ void WebConfigServer::begin(bool isAPMode) {
         ChunkWriter writer(buf, sizeof(buf), [this](const char* data, size_t len) {
             server.sendContent(data, len);
         });
-        UsbDiagJson::write(snap, writer);
+        UsbDiagJson::write(snap, writer, &mem);
         writer.flush();
         server.sendContent("");
     }));
@@ -920,6 +924,10 @@ void WebConfigServer::handleSystemStatus() {
     }
 
     CrashDiag::fillJson(doc["diagnostics"].to<JsonObject>());
+    // US-156: heap figures and failed allocations, into the same object
+    MemDiagData mem;
+    MemDiag::snapshot(mem);
+    WebApiJson::memDiagJson(doc["diagnostics"].as<JsonObject>(), mem);
     // US-152: minimum free stack of the watched tasks, left out if the snapshot fails
     TaskStackReading stacks[TASK_STACKS_COUNT];
     if (TaskStackProbe::read(stacks)) {
