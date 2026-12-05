@@ -47,13 +47,41 @@ protocol, with a web UI. C++ on Arduino (pioarduino, precompiled ESP-IDF core) b
   contradict one without discussing it with the maintainer first.
 - In implementation plans, state whether the work touches, respects or introduces an ADR.
 
+## Design and tests
+
+- Follow the SOLID principles, as ADR 0010 applies them to this firmware:
+  - one responsibility per module and per class (ADR 0010 module map);
+  - extend through the existing extension points (a driver subclass, a table row, a board
+    profile) instead of adding special cases to shared code;
+  - a subclass works wherever its base class is used: no caller checks the concrete type of
+    an `IUPSDriver` or of a `GenericDriver` subclass;
+  - small interfaces shaped on what the consumer needs (the consumer-facing UPS interface,
+    the driver-facing transport interface);
+  - depend on interfaces and inject them through the constructor or `begin()`; no new globals.
+- Keep the code modular and maintainable: functions with one purpose, no duplicated logic,
+  names that say what the code does, no dead or commented-out code. Choose the simplest
+  design that meets the requirement; do not add abstractions for hypothetical needs.
+- Put decision logic in hardware-free units with native tests; keep the ESP-IDF, Arduino and
+  USB calls in thin adapters (ADR 0010).
+- Refactoring and behaviour changes go in separate commits (ADR 0010).
+- Write the tests first (TDD), for features and bugs alike:
+  1. write or extend a native unit test or a replay fixture that describes the expected
+     behaviour;
+  2. run it and check that it fails for the expected reason;
+  3. write the minimum code that makes it pass, then refactor with the tests green;
+  4. run the whole native suite before committing.
+  Web UI changes get a new or extended Playwright test in `e2e/`.
+- Where a test first is not practical (timing of the USB layer, ADR 0008; code that only runs
+  on the board), say so in the plan or in the PR and state how the change is verified instead
+  (test firmware for the testers, hardware test).
+
 ## Working on bugs
 
 - Separate facts (backed by logs, specs, tests, upstream code) from hypotheses, and say which is
   which. Do not base a code change on an unverified hypothesis: confirm it first, or ask for more
   logs.
-- Use TDD when possible: write or extend a test (unit test or replay fixture) that reproduces the
-  bug, check that it fails for the expected reason, fix the code, run the whole native suite.
+- Start from a test (unit test or replay fixture) that reproduces the bug and fails for the
+  expected reason, then fix the code ("Design and tests").
 
 ## Code and files
 
