@@ -13,6 +13,8 @@
 #include "ApIdleTimeout.h"
 #include "board/board.h"
 #include "core/board_settings_store.h"
+#include "core/led_settings_store.h"
+#include "core/ups_led_flags.h"
 #include "core/hostname_store.h"
 #include "core/eth_spi_store.h"
 #include "core/nut_override_store.h"
@@ -147,6 +149,50 @@ LedState computeSystemState(bool wifiConnected, bool upsConnected) {
 }
 
 #ifndef UNIT_TEST
+// Customization of the status LED (colours, patterns, battery thresholds, night mode).
+// Loaded in setup(); the web server edits this same object (same task), so a saved change
+// applies at once.
+static LedSettingsStore led_settings_store;
+static LedSettings led_settings = ledDefaults();
+
+// Hour of the local time from the network clock, -1 while it is not synchronized
+static int localHour() {
+    int64_t epoch_ms = 0;
+    if (!ntp_clock.epochMsAt(millis(), epoch_ms)) return -1;
+    struct tm t;
+    NtpClock::localTm(epoch_ms, t);
+    return t.tm_hour;
+}
+
+// Chooses the LED state from the network and the UPS (LedPolicy.h) and draws it. Night mode
+// is checked once a second, the state four times a second; neither builds a String.
+static void updateStatusLed() {
+    const uint32_t now = millis();
+
+    static uint32_t last_night = 0;
+    if (now - last_night >= 1000) {
+        last_night = now;
+        const bool night = ledNightActive(led_settings, localHour());
+        diagnostic_led.setNight(night, led_settings.night_level ? ledBrightness(led_settings.night_level) : 0);
+    }
+
+    static uint32_t last_state = 0;
+    if (now - last_state >= 250) {
+        last_state = now;
+        LedInputs in;
+        in.ap_mode = is_ap_mode;
+        in.wifi_connected = network_mgr.isConnected();
+        in.ups_connected = usb_ups.isConnected();
+        in.data_stale = in.ups_connected && usb_ups.isDataStale();
+        in.status = 0;
+        in.battery_pct = -1;
+        // From the flags of the UPS data, with no String built: this runs four times a second
+        if (in.ups_connected && !in.data_stale) in.status = ledFlagsFromUps(usb_ups.getUPSData().get(), &in.battery_pct);
+        diagnostic_led.setState(ledComputeState(in, led_settings));
+    }
+    diagnostic_led.update();
+}
+
 void setup() {
     // Prima di tutto: protegge il panic handler se manca la partizione coredump
     CrashDiag::begin();
@@ -173,6 +219,9 @@ void setup() {
     BoardSettings board_settings = board_settings_store.load(board());
     diagnostic_led.setBrightness(ledBrightness(board_settings.led_level));
     diagnostic_led.setUserEnabled(board_settings.led_on);
+    led_settings = led_settings_store.load();
+    diagnostic_led.setStyles(led_settings.styles);
+    if (led_settings.boot_test) diagnostic_led.bootTest();  // red, green, blue: checks the LED
     auto_shutdown.setEnabled(board_settings.auto_shutdown);
     if (board_settings.auto_shutdown) {
         AppLogger::log("INFO", "[MAIN] Automatic shutdown on low battery enabled");
@@ -246,6 +295,7 @@ void setup() {
     web_server.setHostnameStore(&hostname_store, saved_hostname);
     web_server.setEthSpi(&eth_spi_store, eth_spi, net_mode);
     web_server.setStatusLed(&diagnostic_led);
+    web_server.setLedSettings(&led_settings_store, &led_settings);
     web_server.setAutoShutdown(&auto_shutdown);
     nut_override_store.load(nut_overrides);
     if (!nut_overrides.empty()) {
@@ -456,8 +506,7 @@ void loop() {
             AppLogger::log("WARN", "[MAIN] WARNING: System in safe waiting mode. Configuration missing or invalid!");
         }
         
-        diagnostic_led.setState(computeSystemState(network_mgr.isConnected(), usb_ups.isConnected()));
-        diagnostic_led.update();
+        updateStatusLed();
         delay(10);
         return;
     }
@@ -519,8 +568,7 @@ void loop() {
     }
 
     // Aggiornamento stato LED diagnostico
-    diagnostic_led.setState(computeSystemState(network_mgr.isConnected(), usb_ups.isConnected()));
-    diagnostic_led.update();
+    updateStatusLed();
 
     delay(10);
 }

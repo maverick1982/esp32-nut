@@ -3730,6 +3730,71 @@ body.auth-page {
     .metric-card .metric-label.tm-label-row.no-mark { padding-right: 0; }
 }
 
+/* --- LED customization of the Board page --- */
+.ledx-intro { margin: 0 0 0.9rem; }
+.ledx-list { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1.2rem; }
+.ledx-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 44px 44px 13rem auto;
+    gap: 0.75rem;
+    align-items: center;
+    padding: 0.7rem 1.1rem;
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    border-radius: var(--border-radius);
+    background: rgba(0, 0, 0, 0.2);
+}
+.ledx-row-name { min-width: 0; color: var(--text-primary); font-size: 0.9rem; }
+.ledx-row-fixed .ledx-row-name { color: var(--text-secondary); }
+.ledx-color {
+    width: 44px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 6px;
+    background: none;
+    cursor: pointer;
+}
+.ledx-select,
+.ledx-num {
+    background: #0b111a;
+    color: var(--text-primary);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    padding: 0.4rem 0.5rem;
+    font: inherit;
+    font-size: 0.85rem;
+}
+.ledx-num { width: 5rem; text-align: right; }
+.ledx-select:focus,
+.ledx-num:focus,
+.ledx-color:focus-visible { outline: 2px solid rgba(0, 240, 255, 0.55); outline-offset: 1px; }
+.ledx-select:disabled,
+.ledx-num:disabled,
+.ledx-color:disabled { opacity: 0.5; cursor: not-allowed; }
+.ledx-test { padding: 0.35rem 0.8rem; font-size: 0.8rem; }
+/* the slot of the second colour stays, so the columns line up from row to row */
+.ledx-color[hidden] { display: inline-block; visibility: hidden; }
+.ledx-row .ledx-select { width: 100%; min-width: 0; }
+.ledx-subtitle {
+    margin: 1.4rem 0 0.6rem;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+}
+.ledx-inline { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; }
+.ledx-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-top: 1.2rem; }
+#ledx-night-row.is-disabled { opacity: 0.5; }
+.ledx-clock { margin: 0.3rem 0 0.8rem; padding: 0 0.2rem; }
+@media (max-width: 768px) {
+    .ledx-row { grid-template-columns: 44px 44px minmax(0, 1fr) auto; gap: 0.6rem; padding: 0.8rem 0.9rem; }
+    .ledx-row-name { grid-column: 1 / -1; }
+    .ledx-inline { justify-content: flex-start; }
+    /* the night window has three selects: they get their own line under the text */
+    #ledx-night-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.6rem; }
+}
+
 /* Clock row of the sidebar: it opens the Time settings */
 .status-link { cursor: pointer; }
 .status-link:hover span { color: var(--text-primary); }
