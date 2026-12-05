@@ -1,0 +1,411 @@
+schema: archetipo/plan/v2
+spec_code: US-161
+body: |
+  ---
+  type: plan
+  title: "US-161: Risposte di controllo più lunghe del richiesto senza crash dello stack USB (#188) — Piano di implementazione"
+  description: "Piano di implementazione per US-161"
+  tags: [plan, implementation, US-161]
+  ---
+  # US-161: Risposte di controllo più lunghe del richiesto senza crash dello stack USB (#188) — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-05
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-001 — Gestione USB Host
+  **Priorità:** HIGH | **Punti:** 3
+
+  **User Story**
+  Come utente di una APC Back-UPS CS 500 (#188), voglio che la scheda legga l'UPS anche quando risponde con più byte di quelli dichiarati nel report descriptor, in modo che collegarlo non mandi più la scheda in crash e in riavvio continuo (`assert failed: _buffer_parse_ctrl hcd_dwc.c:2388`).
+
+  **Criteri di accettazione:** vedi la spec in `.archetipo/backlog.yaml` (11 criteri: buffer IN arrotondato a MPS, OUT esatte, buffer mai non arrotondato, troncamento a wLength con DEBUG, `general_apc_check()` con 256 byte, valori invariati, BX e altre APC invariate, commento di testa, test prima del codice, regressione, prova sull'Eaton 3S).
+
+  ---
+
+  ## Soluzione tecnica
+
+  Due correzioni indipendenti, in commit separati (ADR 0010): una rete generica nel trasporto vendorizzato (opzione 2 della #188) e la replica fedele di `general_apc_check()` nel driver APC (opzione 1, ADR 0003). Le decisioni che contano sono fissate qui, l'implementazione non deve sceglierne altre.
+
+  ### 1. Logica pura: `lib/usb_host_hid/hid_ctrl_xfer.h` (nuovo, C)
+
+  - Header C senza dipendenze da ESP-IDF (solo `<stdint.h>`, `<stddef.h>`, `<stdbool.h>`), funzioni `static inline`, guardia `extern "C"` per i test C++. Sta accanto a `hid_host.c` perché è parte della deviazione dello stack vendorizzato: `hid_host.c` non deve dipendere da `USBHostUPS`.
+  - `size_t hid_ctrl_xfer_size(bool data_in, uint16_t wLength, uint8_t mps)`: con `data_in` e `mps > 0` restituisce `8 + ((wLength + mps - 1) / mps) * mps` (stessa formula di `usb_round_up_to_mps` di IDF, `usb_host.c:1130`); altrimenti `8 + wLength`. Con `wLength == 0` restituisce 8. `mps == 0` (descrittore non letto) = lunghezza esatta, cioè il comportamento di oggi.
+  - `size_t hid_ctrl_in_payload_len(size_t actual_num_bytes, uint16_t wLength)`: 0 se `actual_num_bytes < 8`, altrimenti `min(actual_num_bytes - 8, wLength)`. Il chiamante sa che c'è stato un troncamento quando `actual_num_bytes - 8 > wLength`.
+  - Test nativi: nuova suite `test/test_hid_ctrl_xfer/`. In `platformio.ini` (`env:native`, ereditato da `env:native-arduino-nano-esp32`) si aggiunge `-I lib/usb_host_hid` a `build_flags` e `usb_host_hid` a `lib_ignore`, così il Library Dependency Finder non prova a compilare `hid_host.c` sull'host.
+
+  ### 2. Trasporto: `lib/usb_host_hid/hid_host.c` (deviazioni `[esp32-nut, issue 188]`)
+
+  - **MPS di EP0:** nuovo campo `uint8_t ep0_mps` in `hid_device_t`, letto in `hid_host_install_device()` con `usb_host_get_device_descriptor(dev_hdl, &desc)` → `desc->bMaxPacketSize0`. Se la lettura fallisce: WARN e `ep0_mps = 0` (lunghezze esatte, come oggi).
+  - **Buffer della richiesta:** refactoring preliminare (commit a parte, nessun cambio di comportamento) che estrae la riallocazione già presente in `usb_class_request_get_descriptor()` in `static esp_err_t hid_device_ensure_ctrl_size(hid_device_t *hid_device, size_t required_size)`, da chiamare solo col lock preso da `hid_device_lock_ctrl()` (quindi mai con `ctrl_inflight`, ADR 0008). Poi, nel commit di comportamento, `hid_class_request_get()` prende il lock **prima** di controllare la dimensione e chiama `hid_device_ensure_ctrl_size()` con la dimensione arrotondata: il buffer viene ingrandito se serve, oppure la richiesta fallisce con `ESP_ERR_NO_MEM` senza partire. Una richiesta non parte mai con un buffer più piccolo di `hid_ctrl_xfer_size()`.
+  - **Richieste IN** (`usb_class_request_get_descriptor()` per report descriptor e string descriptor, `hid_class_request_get()` per GET_REPORT/GET_IDLE/GET_PROTOCOL): `num_bytes = hid_ctrl_xfer_size(true, wLength, ep0_mps)`; `setup->wLength` resta quello del chiamante.
+  - **Richieste OUT o senza data stage** (`hid_class_request_set()`, SET_INTERFACE, CLEAR_FEATURE): invariate, `8 + wLength` esatto.
+  - **Troncamento:** in entrambe le funzioni IN la copia verso il chiamante usa `hid_ctrl_in_payload_len()`; se la risposta supera wLength, riga `ESP_LOGD(TAG, "Response longer than requested (%u > %u bytes), truncated", ...)` e `out_length`/`received` = wLength. Il ramo `ESP_ERR_INVALID_SIZE` per `response_len > wLength` sparisce: il chiamante non riceve mai più di wLength byte né byte oltre la risposta. Il troncamento esistente in `hid_control_transfer()` (`actual_num_bytes > num_bytes`) resta.
+  - **Limite noto:** l'arrotondamento protegge da eccessi entro un pacchetto; per eccessi più lunghi resta il meccanismo per modello (`requestLength()`, `QUIRK_MIN_REQUEST_8`).
+
+  ### 3. Driver: `lib/USBHostUPS/src/APCDriver.{h,cpp}`
+
+  - Costante `MAX_REPORT_REQUEST_LENGTH = 256` (`MAX_REPORT_ALLOC` di `libhid.c`) e `static bool usesMaxReportSize(const String& model)`: vero se il modello inizia con `Back-UPS ES 525` o `Back-UPS CS` (`startsWith`, come lo `strncmp` di prefisso di `general_apc_check()`; lista `tweak_max_report` di `apc-hid.c:41`).
+  - Flag `_max_report_size`, azzerato in `setup()` e calcolato in `onLoop()` da `ups.model` come `_back_ups_bx` (onLoop gira prima del passo di poll, `GenericDriver.cpp:576`).
+  - `requestLength()`: con `_max_report_size` restituisce 256 per ogni report; altrimenti la logica di oggi (minimo 8 per la BX). Vale per poll, export USB Diagnostics (`USBHostUPS.cpp:1900`) e lettura prima/dopo una SET VAR (`USBHostUPS.cpp:2156`, `2354`): tutti passano già da `DriverDispatch::requestLength()`. `_request_buffer` di `USBHostUPS` è già di 256 byte.
+  - Il commento di testa di `APCDriver.cpp` sposta `general_apc_check()` tra le parti replicate.
+  - La CS 750-RS (#48) rientra nel prefisso: per lei cambia solo il wLength.
+
+  ### 4. ADR
+
+  - Rispetta ADR 0003 (fedeltà a `apc-hid.c`/`libhid.c`) e ADR 0010 (logica pura con test nativi, adattatori sottili, refactoring e comportamento in commit separati, fix del trasporto e del driver in commit separati).
+  - Tocca ADR 0007: la tolleranza alle risposte più lunghe di wLength diventa effettiva (addendum). Tocca ADR 0008: la riallocazione avviene solo col lock e senza richiesta in volo; il marcatore `[esp32-nut, ADR 0008]` resta.
+  - Nessuna nuova dipendenza, nessuna nuova variabile globale.
+
+  ### Rischi
+
+  - **Ipotesi non verificata:** che il report in overflow sia il FEATURE 0x46. La spec corregge comunque ogni report; la conferma arriva solo dal firmware di prova del reporter.
+  - Un dispositivo con risposta più lunga di un MPS oltre wLength resta scoperto se non ha una regola per modello.
+  - `ESP_ERR_INVALID_SIZE` su risposta lunga oggi non scatta mai (l'eccesso si manifesta nell'HCD); toglierlo non cambia il comportamento osservato sui dispositivi funzionanti.
+
+  ---
+
+  ## Strategia di test
+
+  Test prima del codice per tutta la logica decisionale; il guasto reale (overrun nel controller USB) non è riproducibile nei test nativi né sull'Eaton 3S e si verifica col firmware di prova del reporter.
+
+  - **Unit (nuova suite `test_hid_ctrl_xfer`):** `hid_ctrl_xfer_size()` con MPS 8 e 64, wLength 0, 1, 2, multipli esatti (8, 64, 256), 255, OUT con gli stessi valori, `mps == 0`; `hid_ctrl_in_payload_len()` con risposta corta, esatta, più lunga entro il buffer, `actual < 8`.
+  - **Unit (`test_apc_driver`):** `requestLength()` = 256 per `Back-UPS CS 500`, `Back-UPS CS 750-RS`, `Back-UPS ES 525`; 8 minimo per `Back-UPS BX750MI`; lunghezza invariata per `Back-UPS ES 700G`, `Back-UPS ES 725`, `Smart-UPS 750`, `Back-UPS XS 1500M`; nessun 256 prima che il modello sia letto e dopo `setup()`. Decodifica di un report FEATURE con byte in più in coda: stessi valori della risposta esatta.
+  - **Replay (`test_record_replay`):** `ReplayMockHost` registra il wLength di ogni GET_REPORT. Le fixture CS (`apc_backups_cs500_vid051d_pid0002_issue18`, `apc_backups_cs750rs_vid051d_pid0002_issue48`) chiedono ogni report con 256; le altre fixture APC chiedono la lunghezza dichiarata (BX: almeno 8). I golden esistenti restano senza differenze.
+  - **Non testabile in nativo:** il collegamento in `hid_host.c` (lettura di `bMaxPacketSize0`, scelta IN/OUT, ingrandimento del buffer sotto lock). Verifica: build di tutti gli ambienti firmware, revisione del diff contro ADR 0008, prova sull'Eaton 3S (con il consenso del maintainer) con i valori, l'export USB Diagnostics e il System Log confrontati con quelli prima della modifica, poi `test_fix_issue_188_v1.zip` per il reporter.
+  - **Regressione:** suite nativa completa (`pio test -e native`), `npm run e2e` (nessuna modifica alla web UI, quindi nessun nuovo scenario e2e), `python -m unittest discover -s scripts/tests`.
+
+  Nessuna modifica alla web UI: nessun mockup, nessuna strategia e2e nuova, nessun video demo previsto.
+
+  _Piano generato con ARchetipo Planning — 2026-12-05_
+tasks:
+  - id: TASK-01
+    title: Test nativi della dimensione del buffer di controllo e del troncamento (rossi)
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** descrivere con test nativi le due funzioni pure di `hid_ctrl_xfer.h` prima di scriverle (TDD, AGENTS.md).
+
+      **Da leggere:** `lib/usb_host_hid/hid_host.c` righe 1135-1210 (`hid_control_transfer`), 1223-1290 (`usb_class_request_get_descriptor`), 1402-1450 (`hid_class_request_get`); `platformio.ini` sezione `[env:native]`; una suite esistente come `test/test_ep0_pipe_locator/test_main.cpp` per lo stile Unity.
+
+      **Passi:**
+      1. In `platformio.ini`, `[env:native]`: aggiungere `-I lib/usb_host_hid` a `build_flags` e `usb_host_hid` a `lib_ignore` (con un commento: header puro testato sull'host, `hid_host.c` non si compila fuori da ESP-IDF). `env:native-arduino-nano-esp32` lo eredita con `extends`.
+      2. Creare `test/test_hid_ctrl_xfer/test_main.cpp` che include `"hid_ctrl_xfer.h"` e verifica:
+         - `hid_ctrl_xfer_size(true, 2, 8) == 16`, `(true, 2, 64) == 72`, `(true, 0, 8) == 8`, `(true, 0, 64) == 8`, `(true, 8, 8) == 16`, `(true, 64, 64) == 72`, `(true, 256, 64) == 264`, `(true, 255, 64) == 264`, `(true, 1217, 64) == 8 + 1280`, `(true, 9, 8) == 24`;
+         - OUT esatte: `hid_ctrl_xfer_size(false, 2, 64) == 10`, `(false, 0, 8) == 8`, `(false, 255, 8) == 263`;
+         - `mps == 0`: `hid_ctrl_xfer_size(true, 2, 0) == 10`;
+         - `hid_ctrl_in_payload_len(10, 2) == 2` (esatta), `(9, 2) == 1` (corta), `(16, 2) == 2` (più lunga, troncata), `(8, 2) == 0`, `(5, 2) == 0`.
+      3. Eseguire `pio test -e native -f test_hid_ctrl_xfer`: deve fallire perché l'header non esiste.
+
+      ## File Coinvolti
+      - `platformio.ini` — include e lib_ignore di `env:native`
+      - `test/test_hid_ctrl_xfer/test_main.cpp` — nuova suite
+
+      ## Verifica
+      `pio test -e native -f test_hid_ctrl_xfer` (con `C:\msys64\ucrt64\bin` nel PATH) fallisce per header mancante.
+
+      ## Criteri di Completamento
+      - [ ] La suite copre MPS 8 e 64, wLength 0, multipli esatti, IN e OUT, `mps == 0` e il troncamento
+      - [ ] Il fallimento è dovuto a `hid_ctrl_xfer.h` mancante, non a errori di configurazione
+      - [ ] `platformio.ini` aggiornato con commento in inglese
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-01
+  - id: TASK-02
+    title: Header puro hid_ctrl_xfer.h con dimensione del buffer e lunghezza della risposta
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** scrivere il minimo codice che fa passare TASK-01.
+
+      **Da leggere:** `test/test_hid_ctrl_xfer/test_main.cpp`; `usb_round_up_to_mps` in `~/.platformio/packages/framework-espidf/components/usb/usb_host.c` (riga ~1130) come riferimento della formula.
+
+      **Modifiche:** creare `lib/usb_host_hid/hid_ctrl_xfer.h`:
+      - intestazione con licenza del progetto e commento `[esp32-nut, issue 188]` che spiega perché esiste (IDF programma il data stage con `num_bytes - 8`; una risposta più lunga del data stage fa scattare l'assert di `_buffer_parse_ctrl`; IDF arrotonda a MPS le sue richieste);
+      - solo `<stdint.h>`, `<stddef.h>`, `<stdbool.h>`; guardia `#ifdef __cplusplus extern "C"`;
+      - `#define HID_CTRL_SETUP_SIZE 8` locale all'header (non dipendere da `usb_setup_packet_t`);
+      - `static inline size_t hid_ctrl_xfer_size(bool data_in, uint16_t wLength, uint8_t mps)` e `static inline size_t hid_ctrl_in_payload_len(size_t actual_num_bytes, uint16_t wLength)` come descritto nella soluzione tecnica.
+
+      ## File Coinvolti
+      - `lib/usb_host_hid/hid_ctrl_xfer.h` — nuovo
+
+      ## Verifica
+      `pio test -e native -f test_hid_ctrl_xfer` verde.
+
+      ## Criteri di Completamento
+      - [ ] TASK-01 verde
+      - [ ] Nessuna dipendenza da header ESP-IDF o Arduino
+      - [ ] Commenti in inglese, LF
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-02
+  - id: TASK-03
+    title: 'Refactoring: estrarre l''ingrandimento del buffer di controllo in hid_device_ensure_ctrl_size()'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** commit di solo refactoring (ADR 0010), nessun cambio di comportamento: la riallocazione di `ctrl_xfer` oggi dentro `usb_class_request_get_descriptor()` diventa una funzione riusabile.
+
+      **Da leggere:** `lib/usb_host_hid/hid_host.c` righe 1077-1100 (`hid_device_lock_ctrl`), 1223-1290; `docs/adr/0008-non-blocking-hid-callbacks-and-control-pipe-recovery.md` (regola: mai liberare o riallocare `ctrl_xfer` con `ctrl_inflight`).
+
+      **Passi:**
+      1. Aggiungere `static esp_err_t hid_device_ensure_ctrl_size(hid_device_t *hid_device, size_t required_size)` con il corpo attuale del blocco `if (ctrl_size < required_size) { ... }`: libera, rialloca, su errore `ctrl_xfer = NULL` e `ESP_ERR_NO_MEM`. Non sblocca il device: lo fa il chiamante. Commento doc: `[esp32-nut, ADR 0008] Caller must hold the lock taken with hid_device_lock_ctrl(): ctrl_xfer is never in flight here.`
+      2. In `usb_class_request_get_descriptor()` sostituire il blocco con la chiamata, sbloccando e restituendo l'errore se fallisce. Stessa `required_size` di oggi (`8 + wLength`).
+      3. Build `pio run -e esp32-s3-standard`.
+
+      ## File Coinvolti
+      - `lib/usb_host_hid/hid_host.c` — estrazione della funzione
+
+      ## Verifica
+      Build S3 verde; diff limitato allo spostamento del codice; suite nativa invariata.
+
+      ## Criteri di Completamento
+      - [ ] Comportamento identico (stessa dimensione richiesta, stessi log, stesso errore)
+      - [ ] Commit separato `refactor(usb): ...` (Refs #188)
+      - [ ] Marcatori `[esp32-nut, ADR 0008]` mantenuti
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-03
+  - id: TASK-04
+    title: 'hid_host.c: richieste IN con buffer arrotondato a bMaxPacketSize0 e troncamento a wLength'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** applicare la deviazione `[esp32-nut, issue 188]` allo stack vendorizzato. Test prima del codice non praticabile per il collegamento con l'HCD (ADR 0008): la logica è in TASK-01/02, qui solo l'adattatore.
+
+      **Da leggere:** `lib/usb_host_hid/hid_host.c` struct `hid_device_t` (~riga 90), `hid_host_install_device()` (~1474), `usb_class_request_get_descriptor()`, `hid_class_request_get()`, `hid_class_request_set()`; `lib/usb_host_hid/hid_ctrl_xfer.h`.
+
+      **Passi:**
+      1. `#include "hid_ctrl_xfer.h"` in `hid_host.c`.
+      2. Campo `uint8_t ep0_mps;` in `hid_device_t` (commento `[esp32-nut, issue 188] bMaxPacketSize0, 0 = not read: exact lengths`). In `hid_host_install_device()`: `const usb_device_desc_t *desc; if (usb_host_get_device_descriptor(dev_hdl, &desc) == ESP_OK && desc) ep0_mps = desc->bMaxPacketSize0; else ESP_LOGW(...)`.
+      3. `usb_class_request_get_descriptor()`: `required_size = hid_ctrl_xfer_size(true, req->wLength, hid_device->ep0_mps)`, passato sia a `hid_device_ensure_ctrl_size()` sia a `hid_control_transfer()`. Copia con `hid_ctrl_in_payload_len()`; se `actual - 8 > wLength`, `ESP_LOGD` e copia troncata (niente più `ESP_ERR_INVALID_SIZE` per risposta lunga).
+      4. `hid_class_request_get()`: togliere il controllo di dimensione prima del lock; prendere il lock, poi `hid_device_ensure_ctrl_size(hid_device, hid_ctrl_xfer_size(true, req->wLength, hid_device->ep0_mps))` (su errore sblocca e restituisce); rileggere `ctrl_xfer = hid_device->ctrl_xfer` dopo l'eventuale riallocazione; `hid_control_transfer()` con la dimensione arrotondata; copia e `out_length` con `hid_ctrl_in_payload_len()` e riga DEBUG sul troncamento. `setup->wLength = req->wLength` invariato.
+      5. `hid_class_request_set()` e le richieste senza data stage restano a `8 + wLength`: aggiungere solo un commento `[esp32-nut, issue 188] OUT data stage: exact length, as IDF requires`.
+      6. Aggiornare i commenti di `hid_control_transfer()` dove dice che la risposta più lunga è troncata (ora può davvero succedere entro il buffer arrotondato).
+      7. Build di tutti gli ambienti: `pio run -e esp32-s3-standard`, `-e arduino-nano-esp32`, `-e esp32-p4-eth`, `-e esp32-p4-eth-v1`.
+
+      ## File Coinvolti
+      - `lib/usb_host_hid/hid_host.c` — campo `ep0_mps`, richieste IN arrotondate, troncamento
+
+      ## Verifica
+      Build dei quattro ambienti verde; `git diff --numstat` senza `-	-`; revisione: nessuna riallocazione fuori dal lock, nessuna scrittura su `ctrl_xfer` con `ctrl_inflight`.
+
+      ## Criteri di Completamento
+      - [ ] Ogni richiesta IN usa `hid_ctrl_xfer_size(true, ...)`, ogni OUT/senza dati `8 + wLength`
+      - [ ] wLength del setup packet invariato
+      - [ ] Buffer ingrandito sotto lock o richiesta fallita con errore, mai una richiesta con buffer non arrotondato
+      - [ ] Risposta lunga troncata a wLength con riga DEBUG; il chiamante non riceve mai più di wLength byte
+      - [ ] Deviazioni marcate `[esp32-nut, issue 188]`; commit `fix(usb): ... (#188)` separato da quello del driver
+
+      ## Blocchi
+      Se `usb_host_get_device_descriptor()` non è disponibile in `hid_host_install_device()` (device non ancora aperto), leggerlo al primo uso nella funzione di open del device e segnalarlo nel PR.
+    ref: TASK-04
+  - id: TASK-05
+    title: Test di APCDriver::requestLength() per Back-UPS CS ed ES 525 e decodifica con byte in più (rossi)
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** descrivere `general_apc_check()` con test nativi prima del codice.
+
+      **Da leggere:** `test/test_apc_driver/test_main.cpp` (in particolare `test_apc_relaxed_poll` e l'helper `relaxedPollFor`, righe ~530-562); `lib/USBHostUPS/src/APCDriver.h`; `nut_repo/drivers/apc-hid.c` righe 41-87; `nut_repo/drivers/libhid.c` righe 68-73 e 135-150.
+
+      **Passi:**
+      1. Aggiungere `test_apc_max_report_size_request_length`: con un helper analogo a `relaxedPollFor` (imposta `ups.model` e fa girare il loop del driver) verificare `driver.requestLength(3, 0x46, 2) == 256` e `requestLength(1, 0x0c, 3) == 256` per `Back-UPS CS 500`, `Back-UPS CS 750-RS`, `Back-UPS ES 525`; `requestLength(3, 12, 2) == 8` e `requestLength(3, 12, 20) == 20` per `Back-UPS BX750MI`; lunghezza invariata (`2` → `2`) per `Back-UPS ES 700G`, `Back-UPS ES 725`, `Smart-UPS 750`, `Back-UPS XS 1500M`, `Back-UPS RS 900MI`.
+      2. Stesso test: prima che il modello sia letto e dopo `driver.setup()` la lunghezza è quella attesa (nessun 256).
+      3. Aggiungere `test_apc_padded_report_same_values`: un usage FEATURE (es. `UPS.Input.ConfigVoltage`, report 0x46, 8 bit dopo l'ID) decodificato una volta con buffer esatto `{0x46, 230}` e una volta con 256 byte (`0x46, 230`, poi byte diversi da zero): stesso valore NUT (`input.voltage.nominal`).
+      4. Registrare i test in entrambi i blocchi `RUN_TEST` del file (ne esistono due).
+      5. `pio test -e native -f test_apc_driver`: il primo test fallisce (256 atteso, lunghezza dichiarata ottenuta); il secondo può già passare (documenta il criterio sui valori invariati).
+
+      ## File Coinvolti
+      - `test/test_apc_driver/test_main.cpp` — nuovi test
+
+      ## Verifica
+      `pio test -e native -f test_apc_driver`: fallisce solo `test_apc_max_report_size_request_length`, per il motivo atteso.
+
+      ## Criteri di Completamento
+      - [ ] Coperti CS, CS 750-RS, ES 525, BX, ES 700/725, Smart-UPS e una Back-UPS qualunque
+      - [ ] Coperto il reset in `setup()`
+      - [ ] Coperta la decodifica con byte in coda
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-05
+  - id: TASK-06
+    title: 'Replay: registrare il wLength delle GET_REPORT e attendere 256 per le fixture Back-UPS CS (rosso)'
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare nel replay che le fixture CS chiedano i report con wLength 256 e che le altre fixture APC non cambino richieste.
+
+      **Da leggere:** `test/test_record_replay/FixtureReplayRunner.h` (`ReplayMockHost::requestReport`, `replay()`, righe 30-180); `test/test_record_replay/test_main.cpp` righe 430-610 (test APC) e il blocco `RUN_TEST`.
+
+      **Passi:**
+      1. In `ReplayMockHost` aggiungere `std::vector<uint16_t> _requestedLengths;` popolato in `requestReport()` in parallelo a `_requestedReports` (non cambiare il tipo di `_requestedReports`, usato da altre funzioni); svuotarlo dove si svuota `_requestedReports`.
+      2. Aggiungere al runner `static bool requestLengths(const char* filePath, std::vector<std::tuple<uint8_t,uint8_t,uint16_t,uint16_t>>& out)`: fa il replay e restituisce per ogni GET_REPORT id, tipo, wLength chiesto e `getExpectedLength(id, tipo)` del parser.
+      3. Nuovo test `test_replay_apc_cs_request_length_256`: per `apc_backups_cs500_vid051d_pid0002_issue18.json` e `apc_backups_cs750rs_vid051d_pid0002_issue48.json`, almeno una richiesta e ogni wLength == 256.
+      4. Nuovo test `test_replay_apc_other_request_lengths_unchanged`: per le altre fixture in `test/fixtures/apc/` ogni wLength == lunghezza dichiarata, tranne le fixture BX (`bx750mi`, `bx1500g`, `bxr1200mi`) dove vale `max(dichiarata, 8)`.
+      5. Registrare i test; eseguire `pio test -e native -f test_record_replay`: fallisce solo il test CS (wLength dichiarato invece di 256).
+
+      ## File Coinvolti
+      - `test/test_record_replay/FixtureReplayRunner.h` — registrazione del wLength
+      - `test/test_record_replay/test_main.cpp` — nuovi test
+
+      ## Verifica
+      Fallisce solo `test_replay_apc_cs_request_length_256`; i golden esistenti restano verdi.
+
+      ## Criteri di Completamento
+      - [ ] wLength registrato senza cambiare l'API usata dagli altri test
+      - [ ] Test CS rosso per il motivo atteso, test delle altre fixture verde
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-06
+  - id: TASK-07
+    title: 'APCDriver: replicare general_apc_check() con richieste da 256 byte per Back-UPS CS ed ES 525'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-05
+      - TASK-06
+    body: |-
+      ## Descrizione
+      **Obiettivo:** far passare TASK-05 e TASK-06 replicando `general_apc_check()` di `apc-hid.c` (ADR 0003).
+
+      **Da leggere:** `lib/USBHostUPS/src/APCDriver.h`, `lib/USBHostUPS/src/APCDriver.cpp` (commento di testa righe 20-36, `setup()`, `onLoop()`); `nut_repo/drivers/apc-hid.c` righe 41-87; `nut_repo/drivers/libhid.c` righe 68-73.
+
+      **Modifiche:**
+      1. `APCDriver.h`: `static const uint16_t MAX_REPORT_REQUEST_LENGTH = 256;` con commento (MAX_REPORT_ALLOC di libhid.c, tweak_max_report di apc-hid.c, "Back-UPS CS 650 overflows on ReportID 0x46", issue #188); `static bool usesMaxReportSize(const String& model)` → `model.startsWith("Back-UPS ES 525") || model.startsWith("Back-UPS CS")`; membro privato `bool _max_report_size;`.
+      2. `requestLength()`: `if (_max_report_size) return MAX_REPORT_REQUEST_LENGTH;` poi la regola BX attuale. Aggiornare il commento sopra (vale per poll, export e SET VAR).
+      3. `APCDriver.cpp`: inizializzare e azzerare `_max_report_size` nel costruttore e in `setup()`; calcolarlo in `onLoop()` da `model` accanto a `_back_ups_bx`.
+      4. Commento di testa: togliere `general_apc_check()` da "Not replicated" e aggiungerlo all'elenco degli hook (request length of the Back-UPS CS / ES 525, issue #188); se "Not replicated" resta vuoto, togliere la voce.
+
+      ## File Coinvolti
+      - `lib/USBHostUPS/src/APCDriver.h` — costante, predicato, flag, `requestLength()`
+      - `lib/USBHostUPS/src/APCDriver.cpp` — reset, calcolo in `onLoop()`, commento di testa
+
+      ## Verifica
+      `pio test -e native -f test_apc_driver` e `-f test_record_replay` verdi; golden senza differenze.
+
+      ## Criteri di Completamento
+      - [ ] TASK-05 e TASK-06 verdi
+      - [ ] BX invariata (minimo 8), altre APC invariate
+      - [ ] Commento di testa aggiornato
+      - [ ] Commit `fix(apc): ... (#188)` separato da quello del trasporto
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-07
+  - id: TASK-08
+    title: Addendum ADR 0007 sulla tolleranza effettiva alle risposte più lunghe
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-04
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** documentare la deviazione dello stack vendorizzato e la replica di `general_apc_check()`, perché ADR 0007 oggi promette una tolleranza al padding che l'HCD non permetteva.
+
+      **Da leggere:** `docs/adr/0007-accurate-hid-report-length-tracking.md`; addendum esistenti di `docs/adr/0008-non-blocking-hid-callbacks-and-control-pipe-recovery.md` per il formato; `docs/tracking/issues/issue-188.md` (fatti accertati).
+
+      **Modifiche:** in ADR 0007 aggiungere `### Addendum: control IN buffers rounded up to bMaxPacketSize0 (US-161, issue #188, 2026-12-05)` in inglese, tono formale: perché il troncamento di `hid_control_transfer()` non poteva scattare (l'eccesso si manifesta nell'HCD, assert `_buffer_parse_ctrl hcd_dwc.c:2388`), la regola (IN = 8 + wLength arrotondato a MPS, setup packet invariato, OUT esatte, buffer ingrandito solo col lock di ADR 0008), il limite (eccessi oltre un MPS: `requestLength()` per modello, `QUIRK_MIN_REQUEST_8`), la replica di `general_apc_check()` con 256 byte. Aggiornare la sezione "Impact on Agent Implementation" con una riga: le nuove richieste di controllo IN in `hid_host.c` usano `hid_ctrl_xfer_size()`. Frontmatter invariato salvo la descrizione se serve; nessun nuovo documento, quindi `docs/adr/index.md` resta uguale.
+
+      ## File Coinvolti
+      - `docs/adr/0007-accurate-hid-report-length-tracking.md` — addendum
+
+      ## Verifica
+      Rilettura: solo fatti accertati, l'ipotesi sul report 0x46 dichiarata come tale.
+
+      ## Criteri di Completamento
+      - [ ] Addendum in inglese, formato OKF rispettato
+      - [ ] Fatti separati dalle ipotesi
+
+      ## Blocchi
+      Nessuno.
+    ref: TASK-08
+  - id: TASK-09
+    title: 'Regressione completa: suite nativa, test degli script, e2e e build di tutte le schede'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-04
+      - TASK-07
+      - TASK-08
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare che nulla sia cambiato oltre a quanto previsto.
+
+      **Passi:**
+      1. `export PATH="/c/msys64/ucrt64/bin:$PATH"` (o l'equivalente PowerShell), poi `pio test -e native` completo e `pio test -e native-arduino-nano-esp32`.
+      2. `python -m unittest discover -s scripts/tests`.
+      3. `npm run e2e` (nessuna modifica in `data/www/`, quindi nessun `embed_web.py` né nuovi scenari).
+      4. `pio run` per `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`.
+      5. `git diff --numstat` senza `-	-`; line ending LF.
+
+      ## File Coinvolti
+      - nessuna modifica attesa; solo verifica
+
+      ## Verifica
+      Tutti i comandi sopra verdi.
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa completa verde, golden di record/replay senza differenze
+      - [ ] Test degli script ed e2e verdi
+      - [ ] Quattro build firmware verdi
+      - [ ] Nessun file diventato binario
+
+      ## Blocchi
+      Se un golden cambia, fermarsi: la spec vieta differenze nei valori serviti.
+    ref: TASK-09
+  - id: TASK-10
+    title: Prova sull'Eaton 3S e firmware di prova test_fix_issue_188_v1.zip per il reporter
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-09
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verifica sulla scheda e preparazione del firmware per la Back-UPS CS 500 del reporter. Il guasto reale non è riproducibile sull'Eaton (l'overrun avviene nel controller USB): la prova dimostra solo che nulla regredisce.
+
+      **Da leggere:** `docs/tracking/issues/issue-188.md`; `AGENTS.local.md` (conferme e firmware di prova); `docs/test-results/` di una US recente per il formato dei risultati.
+
+      **Passi:**
+      1. Chiedere al maintainer il consenso esplicito per la prova sull'UPS reale (OTA compreso). Credenziali dal file JSON locale, mai stampate.
+      2. Prima dell'OTA salvare valori serviti (`LIST VAR`), export USB Diagnostics e System Log del firmware attuale; poi OTA della build `esp32-s3-standard` della spec e stessi dati dopo il collegamento.
+      3. Confrontare: stessi valori e stesso export, nessun errore nuovo nel System Log. Salvare i risultati in `docs/test-results/US-161/` e riportarli nella spec.
+      4. Compilare `firmware.bin` e metterlo in `test_fix_issue_188_v1.zip` nella root del progetto.
+      5. Aggiornare `docs/tracking/issues/issue-188.md` e la riga in `docs/tracking/index.md`; preparare il testo (inglese, conciso, Markdown) per il reporter con la richiesta di log seriale dal boot e di conferma di `ups.status`, `battery.charge`, `input.voltage`. Non pubblicarlo senza conferma.
+
+      ## File Coinvolti
+      - `docs/test-results/US-161/` — risultati della prova sull'Eaton 3S
+      - `test_fix_issue_188_v1.zip` — firmware di prova (root, non versionato)
+      - `docs/tracking/issues/issue-188.md`, `docs/tracking/index.md` — cronologia e stato
+
+      ## Verifica
+      Valori, export e System Log uguali a prima; zip presente con `firmware.bin`.
+
+      ## Criteri di Completamento
+      - [ ] Prova sull'Eaton 3S riportata nella spec prima del firmware di prova
+      - [ ] `test_fix_issue_188_v1.zip` pronto
+      - [ ] Testo per il reporter mostrato al maintainer, non pubblicato
+
+      ## Blocchi
+      Serve il consenso esplicito del maintainer per la prova sull'UPS reale e per pubblicare su GitHub.
+    ref: TASK-10
