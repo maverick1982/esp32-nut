@@ -18,6 +18,7 @@
 #include "usb/usb_host.h"
 
 #include "usb/hid_host.h"
+#include "hid_ctrl_xfer.h" // [esp32-nut, issue 188]
 
 // We are allowing realloc ctrl_xfer buffer, so max report desc size is limited by sane value
 // based on very large, exotic devices: can go into the low kilobytes
@@ -96,6 +97,7 @@ typedef struct hid_host_device {
     volatile int last_ctrl_status;              /**< [esp32-nut, issue 163] usb_transfer_status_t of the last failed control transfer */
     usb_device_handle_t dev_hdl;                /**< USB device handle */
     uint8_t dev_addr;                           /**< USB device address */
+    uint8_t ep0_mps;                            /**< [esp32-nut, issue 188] bMaxPacketSize0, 0 = not read: exact lengths */
 #ifdef HID_HOST_REMOTE_WAKE_SUPPORTED
     bool remote_wakeup_enabled;                 /**< To indicate whether remote wakeup is currently enabled */
 #endif // HID_HOST_REMOTE_WAKE_SUPPORTED
@@ -1197,7 +1199,10 @@ static esp_err_t hid_control_transfer(hid_device_t *hid_device,
         ESP_LOGW(TAG, "Control transfer too short (%d bytes)", ctrl_xfer->actual_num_bytes);
         return ESP_ERR_INVALID_SIZE;
     }
-    // Device can return less data than requested, but it might return more data due to padding (e.g. APC UPS)
+    // Device can return less data than requested, but it might return more data due to padding (e.g. APC UPS).
+    // [esp32-nut, issue 188] An IN data stage is rounded up to bMaxPacketSize0, so the extra bytes of
+    // such an answer land in the buffer and the requests truncate them to wLength
+    // (hid_ctrl_in_copy_response()). An answer longer than num_bytes still trips the HCD first.
     if (ctrl_xfer->actual_num_bytes > ctrl_xfer->num_bytes) {
         ESP_LOGD(TAG, "Device returned more data than requested (%d > %d), truncating", ctrl_xfer->actual_num_bytes, ctrl_xfer->num_bytes);
         ctrl_xfer->actual_num_bytes = ctrl_xfer->num_bytes;
@@ -1237,6 +1242,29 @@ static esp_err_t hid_device_ensure_ctrl_size(hid_device_t *hid_device, size_t re
 }
 
 /**
+ * @brief [esp32-nut, issue 188] Copy the response of a control IN transfer to req->data.
+ *
+ * The data stage is rounded up to bMaxPacketSize0, so a device can answer with more than
+ * wLength (APC padding, Liebert report 30): the caller gets at most wLength bytes.
+ *
+ * @note Caller checked actual_num_bytes >= USB_SETUP_PACKET_SIZE.
+ * @return Bytes copied into req->data
+ */
+static size_t hid_ctrl_in_copy_response(const usb_transfer_t *ctrl_xfer, const hid_class_request_t *req)
+{
+    const size_t response_len = (size_t) ctrl_xfer->actual_num_bytes - USB_SETUP_PACKET_SIZE;
+    const size_t copied = hid_ctrl_in_payload_len((size_t) ctrl_xfer->actual_num_bytes, req->wLength);
+    if (response_len > copied) {
+        ESP_LOGD(TAG, "Response longer than requested (%u > %u bytes), truncated",
+                 (unsigned) response_len, (unsigned) req->wLength);
+    }
+    if (copied > 0) {
+        memcpy(req->data, ctrl_xfer->data_buffer + USB_SETUP_PACKET_SIZE, copied);
+    }
+    return copied;
+}
+
+/**
  * @brief USB class standard request get descriptor
  *
  * @param[in] hid_device  Pointer to HID device structure
@@ -1262,7 +1290,8 @@ static esp_err_t usb_class_request_get_descriptor(hid_device_t *hid_device, cons
                          "Control pipe not available");
 
     esp_err_t ret;
-    const size_t required_size = USB_SETUP_PACKET_SIZE + req->wLength;
+    // [esp32-nut, issue 188] IN data stage rounded up to bMaxPacketSize0, wLength unchanged
+    const size_t required_size = hid_ctrl_xfer_size(true, req->wLength, hid_device->ep0_mps);
 
     ret = hid_device_ensure_ctrl_size(hid_device, required_size);
     if (ret != ESP_OK) {
@@ -1287,16 +1316,9 @@ static esp_err_t usb_class_request_get_descriptor(hid_device_t *hid_device, cons
         if (ctrl_xfer->actual_num_bytes < USB_SETUP_PACKET_SIZE) {
             ret = ESP_ERR_INVALID_SIZE;
         } else {
-            uint32_t response_len = ctrl_xfer->actual_num_bytes - USB_SETUP_PACKET_SIZE;
-            if (response_len <= req->wLength) {
-                memcpy(req->data,
-                       ctrl_xfer->data_buffer + USB_SETUP_PACKET_SIZE,
-                       response_len);
-                if (received) {
-                    *received = response_len;
-                }
-            } else {
-                ret = ESP_ERR_INVALID_SIZE;
+            const size_t response_len = hid_ctrl_in_copy_response(ctrl_xfer, req);
+            if (received) {
+                *received = response_len;
             }
         }
     }
@@ -1378,13 +1400,18 @@ static esp_err_t hid_class_request_set(hid_device_t *hid_device,
     esp_err_t ret;
     HID_RETURN_ON_INVALID_ARG(hid_device);
     HID_RETURN_ON_INVALID_ARG(hid_device->ctrl_xfer);
-    usb_transfer_t *ctrl_xfer = hid_device->ctrl_xfer;
-    HID_RETURN_ON_FALSE(USB_SETUP_PACKET_SIZE + req->wLength <= ctrl_xfer->data_buffer_size,
-                        ESP_ERR_INVALID_SIZE,
-                        "Request exceeds control transfer buffer");
 
     HID_RETURN_ON_ERROR( hid_device_lock_ctrl(hid_device, DEFAULT_TIMEOUT_MS),
                          "Control pipe not available");
+
+    // [esp32-nut, issue 188] ctrl_xfer read under the lock: a GET request may have
+    // reallocated it (hid_device_ensure_ctrl_size())
+    usb_transfer_t *ctrl_xfer = hid_device->ctrl_xfer;
+    if (USB_SETUP_PACKET_SIZE + req->wLength > ctrl_xfer->data_buffer_size) {
+        ESP_LOGE(TAG, "Request exceeds control transfer buffer");
+        hid_device_unlock(hid_device);
+        return ESP_ERR_INVALID_SIZE;
+    }
 
     usb_setup_packet_t *setup = (usb_setup_packet_t *)ctrl_xfer->data_buffer;
     setup->bmRequestType = USB_BM_REQUEST_TYPE_DIR_OUT |
@@ -1399,8 +1426,9 @@ static esp_err_t hid_class_request_set(hid_device_t *hid_device,
         memcpy(ctrl_xfer->data_buffer + USB_SETUP_PACKET_SIZE, req->data, req->wLength);
     }
 
+    // [esp32-nut, issue 188] OUT data stage: exact length, as ESP-IDF requires
     ret = hid_control_transfer(hid_device,
-                               USB_SETUP_PACKET_SIZE + setup->wLength,
+                               hid_ctrl_xfer_size(false, setup->wLength, hid_device->ep0_mps),
                                CTRL_REQUEST_TIMEOUT_MS);
 
     hid_device_unlock(hid_device);
@@ -1424,14 +1452,20 @@ static esp_err_t hid_class_request_get(hid_device_t *hid_device,
     HID_RETURN_ON_INVALID_ARG(hid_device);
     HID_RETURN_ON_INVALID_ARG(hid_device->ctrl_xfer);
 
-    usb_transfer_t *ctrl_xfer = hid_device->ctrl_xfer;
-    HID_RETURN_ON_FALSE(USB_SETUP_PACKET_SIZE + req->wLength <= ctrl_xfer->data_buffer_size,
-                        ESP_ERR_INVALID_SIZE,
-                        "Request exceeds control transfer buffer");
-
     HID_RETURN_ON_ERROR( hid_device_lock_ctrl(hid_device, DEFAULT_TIMEOUT_MS),
                          "Control pipe not available");
 
+    // [esp32-nut, issue 188] IN data stage rounded up to bMaxPacketSize0, wLength unchanged.
+    // The buffer grows under the lock, never while a transfer is in flight (ADR 0008):
+    // a request never goes out with a buffer smaller than the rounded size.
+    const size_t xfer_size = hid_ctrl_xfer_size(true, req->wLength, hid_device->ep0_mps);
+    ret = hid_device_ensure_ctrl_size(hid_device, xfer_size);
+    if (ret != ESP_OK) {
+        hid_device_unlock(hid_device);
+        return ret;
+    }
+
+    usb_transfer_t *ctrl_xfer = hid_device->ctrl_xfer;
     usb_setup_packet_t *setup = (usb_setup_packet_t *)ctrl_xfer->data_buffer;
 
     setup->bmRequestType = USB_BM_REQUEST_TYPE_DIR_IN |
@@ -1442,22 +1476,13 @@ static esp_err_t hid_class_request_get(hid_device_t *hid_device,
     setup->wIndex = req->wIndex;
     setup->wLength = req->wLength;
 
-    ret = hid_control_transfer(hid_device,
-                               USB_SETUP_PACKET_SIZE + setup->wLength,
-                               CTRL_REQUEST_TIMEOUT_MS);
+    ret = hid_control_transfer(hid_device, xfer_size, CTRL_REQUEST_TIMEOUT_MS);
 
     if (ESP_OK == ret) {
-        // We do not need the setup data, which is still in the transfer data buffer
-        ctrl_xfer->actual_num_bytes -= USB_SETUP_PACKET_SIZE;
-        // Copy data if the size is ok
-        if (ctrl_xfer->actual_num_bytes <= req->wLength) {
-            memcpy(req->data, ctrl_xfer->data_buffer + USB_SETUP_PACKET_SIZE, ctrl_xfer->actual_num_bytes);
-            // return actual num bytes of response
-            if (out_length) {
-                *out_length = ctrl_xfer->actual_num_bytes;
-            }
-        } else {
-            ret = ESP_ERR_INVALID_SIZE;
+        // hid_control_transfer() checked that the setup packet is there
+        const size_t response_len = hid_ctrl_in_copy_response(ctrl_xfer, req);
+        if (out_length) {
+            *out_length = response_len;
         }
     }
 
@@ -1502,6 +1527,15 @@ static esp_err_t hid_host_install_device(uint8_t dev_addr,
 
     hid_device->dev_addr = dev_addr;
     hid_device->dev_hdl = dev_hdl;
+
+    // [esp32-nut, issue 188] Control IN data stages are rounded up to bMaxPacketSize0
+    // (hid_ctrl_xfer.h); without it the requests keep their exact length
+    const usb_device_desc_t *dev_desc = NULL;
+    if (usb_host_get_device_descriptor(dev_hdl, &dev_desc) == ESP_OK && dev_desc) {
+        hid_device->ep0_mps = dev_desc->bMaxPacketSize0;
+    } else {
+        ESP_LOGW(TAG, "bMaxPacketSize0 not read: control requests use exact lengths");
+    }
 
     HID_GOTO_ON_FALSE( hid_device->ctrl_xfer_done = xSemaphoreCreateBinary(),
                        ESP_ERR_NO_MEM,
