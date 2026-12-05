@@ -437,8 +437,9 @@ void test_apc_back_ups_bx_requests_at_least_8_bytes(void) {
     TEST_ASSERT_EQUAL_UINT16(64, host._lengths[1]);
 }
 
+// Not a Back-UPS CS: those ask 256 bytes (general_apc_check(), issue #188, test_apc_driver)
 void test_apc_other_models_request_declared_length(void) {
-    runFirstCycle("Back-UPS CS 650");
+    runFirstCycle("Back-UPS ES 700G");
     TEST_ASSERT_EQUAL(3, host._lengths.size());
     TEST_ASSERT_EQUAL_UINT16(2, host._lengths[0]);
 }
@@ -472,7 +473,8 @@ static uint16_t hostRequestLength(const char* model, uint16_t expected) {
 void test_apc_back_ups_bx_request_length_public(void) {
     TEST_ASSERT_EQUAL_UINT16(APCDriver::BX_MIN_REQUEST_LENGTH, hostRequestLength("Back-UPS BX750MI", 2));
     TEST_ASSERT_EQUAL_UINT16(64, hostRequestLength("Back-UPS BX750MI", 64)); // never less than declared
-    TEST_ASSERT_EQUAL_UINT16(2, hostRequestLength("Back-UPS CS 650", 2));
+    TEST_ASSERT_EQUAL_UINT16(2, hostRequestLength("Back-UPS ES 700G", 2));
+    TEST_ASSERT_EQUAL_UINT16(APCDriver::MAX_REPORT_REQUEST_LENGTH, hostRequestLength("Back-UPS CS 650", 2)); // issue #188
     GenericDriver gen;
     const IHidDriver& d = gen;
     TEST_ASSERT_EQUAL_UINT16(2, d.requestLength(3, 12, 2));

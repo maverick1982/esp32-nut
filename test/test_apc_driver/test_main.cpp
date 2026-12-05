@@ -559,6 +559,59 @@ void test_apc_relaxed_poll(void) {
     TEST_ASSERT_FALSE(driver.relaxedPoll());
 }
 
+// Issue #188: general_apc_check() of apc-hid.c. The Back-UPS ES 525 and every "Back-UPS CS"
+// (prefix, as strncmp) overflow on some report: every GET_REPORT asks MAX_REPORT_ALLOC
+// (256, libhid.c). The BX keeps its minimum of 8, the other APC the declared length.
+static uint16_t requestLengthFor(const char* model, uint8_t report_type, uint8_t report_id, uint16_t expected) {
+    relaxedPollFor(model);
+    return driver.requestLength(report_type, report_id, expected);
+}
+
+void test_apc_max_report_size_request_length(void) {
+    TEST_ASSERT_EQUAL_UINT16(2, driver.requestLength(3, 0x46, 2)); // model not read yet
+    TEST_ASSERT_EQUAL_UINT16(256, requestLengthFor("Back-UPS CS 500", 3, 0x46, 2));
+    TEST_ASSERT_EQUAL_UINT16(256, requestLengthFor("Back-UPS CS 500", 1, 0x0c, 3));
+    TEST_ASSERT_EQUAL_UINT16(256, requestLengthFor("Back-UPS CS 750-RS", 3, 0x46, 2));
+    TEST_ASSERT_EQUAL_UINT16(256, requestLengthFor("Back-UPS ES 525", 3, 0x0c, 2));
+    TEST_ASSERT_EQUAL_UINT16(8, requestLengthFor("Back-UPS BX750MI", 3, 12, 2));
+    TEST_ASSERT_EQUAL_UINT16(20, requestLengthFor("Back-UPS BX750MI", 3, 12, 20));
+    TEST_ASSERT_EQUAL_UINT16(2, requestLengthFor("Back-UPS ES 700G", 3, 12, 2));
+    TEST_ASSERT_EQUAL_UINT16(2, requestLengthFor("Back-UPS ES 725", 3, 12, 2));
+    TEST_ASSERT_EQUAL_UINT16(2, requestLengthFor("Smart-UPS 750", 3, 12, 2));
+    TEST_ASSERT_EQUAL_UINT16(2, requestLengthFor("Back-UPS XS 1500M", 3, 12, 2));
+    TEST_ASSERT_EQUAL_UINT16(2, requestLengthFor("Back-UPS RS 900MI", 3, 12, 2));
+
+    relaxedPollFor("Back-UPS CS 500");
+    driver.setup();
+    TEST_ASSERT_EQUAL_UINT16(2, driver.requestLength(3, 0x46, 2));
+}
+
+// Issue #188: a report answered with the bytes of a 256-byte request decodes as the exact one
+void test_apc_padded_report_same_values(void) {
+    HIDUsageDef u;
+    u.report_id = 0x08;
+    u.report_type = 3;
+    u.bit_offset = 0;
+    u.bit_size = 16;
+    u.exponent = -2;
+    u.unit = 0;
+    strcpy(u.path, "UPS.PowerSummary.ConfigVoltage");
+    u.found = true;
+    mockHost._usages.push_back(u);
+
+    uint8_t exact[] = { 0x08, 0x50, 0x05 }; // 13.60 V
+    decode(0x08, 3, exact, sizeof(exact));
+    TEST_ASSERT_EQUAL_STRING("13.6", ups_data.get("battery.voltage.nominal").c_str());
+
+    uint8_t padded[256];
+    memset(padded, 0xFF, sizeof(padded));
+    padded[0] = 0x08;
+    padded[1] = 0xB0; // 12.00 V
+    padded[2] = 0x04;
+    decode(0x08, 3, padded, sizeof(padded));
+    TEST_ASSERT_EQUAL_STRING("12.0", ups_data.get("battery.voltage.nominal").c_str());
+}
+
 // Issue #78: the relaxed poll asks a Smart-UPS for its status reports every 10 s, not 2 s
 void test_apc_smart_ups_quick_poll_period(void) {
     mockHost._usages.push_back(nutField("UPS.PowerSummary.RemainingCapacity", 0x00850066, 0x0C, 3, 8));
@@ -625,6 +678,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_apc_battery_dates);
     RUN_TEST(test_apc_bx_input_silence_fault);
     RUN_TEST(test_apc_relaxed_poll);
+    RUN_TEST(test_apc_max_report_size_request_length);
+    RUN_TEST(test_apc_padded_report_same_values);
     RUN_TEST(test_apc_smart_ups_quick_poll_period);
     RUN_TEST(test_apc_extensions_kept);
     RUN_TEST(test_apc_superseded_status_paths);
@@ -652,6 +707,8 @@ void setup() {
     RUN_TEST(test_apc_battery_dates);
     RUN_TEST(test_apc_bx_input_silence_fault);
     RUN_TEST(test_apc_relaxed_poll);
+    RUN_TEST(test_apc_max_report_size_request_length);
+    RUN_TEST(test_apc_padded_report_same_values);
     RUN_TEST(test_apc_smart_ups_quick_poll_period);
     RUN_TEST(test_apc_extensions_kept);
     RUN_TEST(test_apc_superseded_status_paths);

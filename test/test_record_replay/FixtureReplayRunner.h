@@ -36,12 +36,18 @@ public:
     uint32_t _quirks = 0;
     std::vector<uint8_t> _requestedStrings;
     std::vector<std::pair<uint8_t, uint8_t>> _requestedReports;
+    // Each GET_REPORT with its wLength (issue #188): {report_id, report_type, wLength}
+    struct LengthRequest {
+        uint8_t id;
+        uint8_t type;
+        uint16_t length;
+    };
+    std::vector<LengthRequest> _requestedLengths;
 
     void lock() const override {}
     void unlock() const override {}
 
-    HIDParser _hid_parser;
-    const HIDParser* getHIDParser() const override { return &_hid_parser; }
+    const HIDParser* getHIDParser() const override { return &_parser; }
     const std::vector<HIDUsageDef>& getUsages() const override { return _parser.getUsages(); }
     String getActiveBeeperPath() const override {
         for (const auto& u : _parser.getUsages()) {
@@ -68,8 +74,9 @@ public:
     bool _answer_all = false;
     IHidDriver* _answer_driver = nullptr;
     UPSData* _answer_data = nullptr;
-    bool requestReport(uint8_t report_id, uint8_t report_type, uint16_t) override {
+    bool requestReport(uint8_t report_id, uint8_t report_type, uint16_t expected_length) override {
         _requestedReports.push_back({report_id, report_type});
+        _requestedLengths.push_back({report_id, report_type, expected_length});
         if (_answer_all && _answer_driver && _answer_data) {
             std::vector<uint8_t> buf(_parser.getExpectedLength(report_id, report_type), 0);
             if (buf.empty()) buf.resize(2, 0);
@@ -432,6 +439,27 @@ public:
      * "S<index>" for a string,
      * "<id>/<type>" for a report. forceGeneric: replayed with GenericDriver.
      */
+    // One GET_REPORT of the poll: what was asked and what the descriptor declares (issue #188)
+    struct RequestedLength {
+        uint8_t id;
+        uint8_t type;
+        uint16_t requested;
+        uint16_t declared;
+    };
+
+    // The GET_REPORT of the first 60 s of loop() after the replay, as goldenText() [requests]
+    static bool requestLengths(const char* filePath, std::vector<RequestedLength>& out) {
+        ReplaySession s;
+        if (!replay(filePath, s)) return false;
+        s.host._requestedLengths.clear();
+        for (uint32_t now = 1; now <= 60000; now += 25) s.driver->loop(&s.host, s.ups_data, now);
+        out.clear();
+        for (const auto& r : s.host._requestedLengths) {
+            out.push_back({ r.id, r.type, r.length, s.host._parser.getExpectedLength(r.id, r.type) });
+        }
+        return true;
+    }
+
     static std::string goldenText(const char* filePath, bool forceGeneric) {
         ReplaySession s;
         if (!replay(filePath, s, forceGeneric)) return "";
