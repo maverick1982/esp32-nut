@@ -9,6 +9,7 @@
 #include <ArduinoJson.h>
 #include "core/app_logger.h"
 #include "core/crash_diag.h"
+#include "core/mem_diag.h"
 #include "core/task_stack_probe.h"
 #include "core/log_dispatcher.h"
 #include "network/web_assets.h"
@@ -162,6 +163,9 @@ void WebConfigServer::begin(bool isAPMode) {
         // API classica e non chunkWrite(): sendContent() usa il chunked solo con HTTP/1.1
         UsbDiagSnapshot snap;
         usb_ups->snapshotUSBDiagnostics(snap);
+        // Heap figures and failed allocations (US-156), the same as in /api/system-status
+        MemDiagData mem;
+        MemDiag::snapshot(mem);
         // Ora della scheda degli scambi Q* (US-136), nel formato delle righe del System Log
         WallClock ref;
         if (ntp_clock && ntp_clock->reference(ref)) {
@@ -177,7 +181,7 @@ void WebConfigServer::begin(bool isAPMode) {
         ChunkWriter writer(buf, sizeof(buf), [this](const char* data, size_t len) {
             server.sendContent(data, len);
         });
-        UsbDiagJson::write(snap, writer);
+        UsbDiagJson::write(snap, writer, &mem);
         writer.flush();
         server.sendContent("");
     }));
@@ -334,14 +338,17 @@ void WebConfigServer::handleSetBoard() {
     bool led_changed = next.led_on != board_settings.led_on || next.led_level != board_settings.led_level;
     bool sd_changed = next.auto_shutdown != board_settings.auto_shutdown;
     bool qx_changed = strcmp(next.qx_protocol, board_settings.qx_protocol) != 0 ||
-                      next.qx_novendor != board_settings.qx_novendor;
+                      next.qx_novendor != board_settings.qx_novendor ||
+                      next.qx_one_pack != board_settings.qx_one_pack; // US-153
     board_settings = next;
     if (qx_changed) {
         // US-138: applied by the poll task, the detection starts again without a restart
-        AppLogger::log("INFO", "[BOARD] Q* driver settings: protocol %s, novendor %s (by '%s')",
+        AppLogger::log("INFO",
+                       "[BOARD] Q* driver settings: protocol %s, novendor %s, battery_voltage_reports_one_pack %s "
+                       "(by '%s')",
                        next.qx_protocol[0] ? next.qx_protocol : "auto", next.qx_novendor ? "on" : "off",
-                       webUiUser().c_str());
-        if (usb_ups) usb_ups->setQxSettings(next.qx_protocol, next.qx_novendor);
+                       next.qx_one_pack ? "on" : "off", webUiUser().c_str());
+        if (usb_ups) usb_ups->setQxSettings(next.qx_protocol, next.qx_novendor, next.qx_one_pack);
     }
     if (sd_changed) {
         if (auto_shutdown) auto_shutdown->setEnabled(next.auto_shutdown);
@@ -442,6 +449,8 @@ void WebConfigServer::handleSetNutOverrides() {
         float real_w = 0.0f, apparent_va = 0.0f;
         NutOverrides::powerNominals(*nut_overrides, real_w, apparent_va);
         usb_ups->setCustomPowerNominals(real_w, apparent_va);
+        // US-153: the battery values for the Q* driver, from its next connection
+        usb_ups->setCustomBattery(NutOverrides::batteryOverrides(*nut_overrides));
     }
     applyLowBatteryRule(); // US-158: a new battery.charge.low applies at once
     AppLogger::log("INFO", "[NUT] Custom variables saved (%u) by '%s'", (unsigned)next.size(), webUiUser().c_str());
@@ -915,6 +924,10 @@ void WebConfigServer::handleSystemStatus() {
     }
 
     CrashDiag::fillJson(doc["diagnostics"].to<JsonObject>());
+    // US-156: heap figures and failed allocations, into the same object
+    MemDiagData mem;
+    MemDiag::snapshot(mem);
+    WebApiJson::memDiagJson(doc["diagnostics"].as<JsonObject>(), mem);
     // US-152: minimum free stack of the watched tasks, left out if the snapshot fails
     TaskStackReading stacks[TASK_STACKS_COUNT];
     if (TaskStackProbe::read(stacks)) {

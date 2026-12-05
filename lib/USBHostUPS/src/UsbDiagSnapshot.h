@@ -47,6 +47,15 @@ struct UsbDiagQx {
     uint32_t retry_ms = 0;  // back-off after the last cycle without a claim
     String forced_protocol; // the protocol setting, empty when automatic
     bool novendor = false;  // the novendor setting (US-138)
+    // US-153: the battery_voltage_reports_one_pack setting and the battery values of the
+    // last init of the driver
+    bool one_pack = false;
+    double battery_packs = 1;
+    String packs_source = "none"; // "detected", "custom", "ups", "none"
+    double volt_nominal = -1;     // -1 = unknown
+    double volt_low = -1;
+    double volt_high = -1;
+    std::vector<String> battery_custom; // keys taken from the custom variables
     String langid_fix;      // "0x0409" once the transport applied it by itself, empty otherwise (#91)
     // The last string read refused by usb_get_string_simple() (#91), written only when present:
     // first bytes of string descriptor 0 and of the answer, with what each read returned
@@ -125,6 +134,7 @@ struct UsbDiagSnapshot {
     bool input_watchdog = false;
     uint32_t port_cycles = 0;       // USB port power cycles since the boot (US-122)
     uint32_t port_off_refused = 0;  // power offs refused by ESP-IDF since the boot (US-159)
+    uint32_t ep0_cancels = 0;       // EP0 cancels of a stuck control transfer since the boot (US-157)
     uint32_t incomplete_input_reports = 0;
     uint16_t ep_in_mps = 0;
     // "export_read" object (US-119): Idle is written as "not_requested"

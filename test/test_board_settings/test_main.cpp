@@ -75,6 +75,17 @@ void test_qx_settings_default_automatic(void) {
     TEST_ASSERT_EQUAL_STRING("", defaultsFor(P4_LIKE).qx_protocol);
 }
 
+// US-153: battery_voltage_reports_one_pack off by default, kept by sanitize() when on
+void test_qx_one_pack_off_by_default_and_kept(void) {
+    TEST_ASSERT_FALSE(defaultsFor(board()).qx_one_pack);
+    TEST_ASSERT_FALSE(defaultsFor(P4_LIKE).qx_one_pack);
+    BoardSettings s = defaultsFor(board());
+    s.qx_one_pack = true;
+    TEST_ASSERT_TRUE(sanitize(board(), s).qx_one_pack);
+    s.led_level = 0; // another value brought back to the default
+    TEST_ASSERT_TRUE(sanitize(board(), s).qx_one_pack);
+}
+
 // A name the firmware does not know becomes automatic, a known one its canonical form;
 // novendor is kept as saved
 void test_sanitize_qx_protocol(void) {
@@ -116,6 +127,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_sanitize_usb_port);
     RUN_TEST(test_auto_shutdown_off_by_default_and_kept);
     RUN_TEST(test_qx_settings_default_automatic);
+    RUN_TEST(test_qx_one_pack_off_by_default_and_kept);
     RUN_TEST(test_sanitize_qx_protocol);
     RUN_TEST(test_sanitize_qx_protocol_without_terminator);
     RUN_TEST(test_capabilities);

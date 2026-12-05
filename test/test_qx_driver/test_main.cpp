@@ -454,7 +454,7 @@ void test_configure_restarts_detection(void) {
 
     const size_t sentBefore = r.usb.received().size();
     r.driver.configure("zinto", QxOptions()); // the megatec fake does not answer FW?
-    TEST_ASSERT_EQUAL(1, r.host.count("[Q*] Settings changed (protocol: zinto, novendor: off): detecting the protocol again"));
+    TEST_ASSERT_EQUAL(1, r.host.count("[Q*] Settings changed (protocol: zinto, novendor: off, battery_voltage_reports_one_pack: off): detecting the protocol again"));
     TEST_ASSERT_FALSE(r.driver.initialPollDone());
     TEST_ASSERT_TRUE(r.driver.commands().empty());
     TEST_ASSERT_EQUAL_STRING("", r.driver.claimedProtocol());
@@ -486,7 +486,7 @@ void test_configure_back_to_automatic(void) {
     r.driver.configure("zinto", QxOptions());
     r.runFor(1000);
     r.driver.configure("", QxOptions());
-    TEST_ASSERT_EQUAL(1, r.host.count("[Q*] Settings changed (protocol: auto, novendor: off)"));
+    TEST_ASSERT_EQUAL(1, r.host.count("[Q*] Settings changed (protocol: auto, novendor: off, battery_voltage_reports_one_pack: off)"));
     TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
     TEST_ASSERT_EQUAL_STRING("Megatec 0.10", r.get("driver.version.data").c_str());
     UsbDiagQx d;
@@ -779,6 +779,323 @@ void test_cypress_desync_reaches_the_host(void) {
     TEST_ASSERT_TRUE(r.longestStep <= qxStepBoundMs(r.driver.transportBudgetMs()));
 }
 
+// --- US-153: battery_voltage_reports_one_pack and the battery custom variables ---
+
+namespace {
+
+// The LA-ON-3K-SH of #165 (megatec, novendor): Q1 with the voltage of one cell, F with 72 V
+// nominal (6 batteries of 12 V). The other rows as the Megatec testing table
+#define LAON_ROWS                                     \
+    { "F\r", "#230.0 013 072.0 50.0\r", -1 },          \
+    { "I\r", "#NOT_A_LIVE_UPS  TESTING    TESTING   \r", -1 }, \
+    { "Q\r", "", -1 },                                 \
+    { "S03\r", "", -1 },                               \
+    { "C\r", "", -1 },                                 \
+    { "S02R0005\r", "", -1 },                          \
+    { "S.5R0000\r", "", -1 },                          \
+    { "T04\r", "", -1 },                               \
+    { "TL\r", "", -1 },                                \
+    { "T\r", "", -1 },                                 \
+    { "CT\r", "", -1 },                                \
+    { nullptr, nullptr, 0 }
+
+const QxTesting LAON_TESTING[] = {
+    { "Q1\r", "(229.6 229.6 229.7 006 50.0 2.27 15.7 00000001\r", -1 },
+    LAON_ROWS
+};
+// During the blackout of #165: 2.03 at the start
+const QxTesting LAON_203_TESTING[] = {
+    { "Q1\r", "(229.6 229.6 229.7 006 50.0 2.03 15.7 00000001\r", -1 },
+    LAON_ROWS
+};
+// No multiplier of the NUT table fits 0.40 against 72 V
+const QxTesting LAON_DEAD_TESTING[] = {
+    { "Q1\r", "(229.6 229.6 229.7 006 50.0 0.40 15.7 00000001\r", -1 },
+    LAON_ROWS
+};
+
+// The Ippon Back Basic of #184 with protocol q1: no F, so no nominal battery voltage
+const QxTesting IPPON_Q1_TESTING[] = {
+    { "Q1\r", "(229.6 229.6 229.7 012 50.0 13.5 30.0 00000000\r", -1 },
+    { "Q\r", "", -1 },
+    { "S03\r", "", -1 },
+    { "C\r", "", -1 },
+    { "S02R0005\r", "", -1 },
+    { "S.5R0000\r", "", -1 },
+    { "T04\r", "", -1 },
+    { "TL\r", "", -1 },
+    { "T\r", "", -1 },
+    { "CT\r", "", -1 },
+    { nullptr, nullptr, 0 }
+};
+
+QxOptions laon(bool onePack) {
+    QxOptions o;
+    o.novendor = true;
+    o.battVoltageReportsOnePack = onePack;
+    return o;
+}
+
+// The #165 rig: automatic detection with novendor, the given flag
+void startLaon(Rig& r, bool onePack, const QxTesting* table = LAON_TESTING) {
+    r.usb.device.setTable(table, QX_MEGATEC.rejected);
+    r.driver.configure("", laon(onePack));
+}
+
+// The #184 rig: protocol q1 chosen in Board Settings
+void startIppon(Rig& r) {
+    r.usb.device.setTable(IPPON_Q1_TESTING, QX_Q1.rejected);
+    r.driver.configure("q1", QxOptions());
+}
+
+UsbDiagQx diag(Rig& r) {
+    UsbDiagQx d;
+    r.host.lock();
+    r.driver.fillDiagnostics(d);
+    r.host.unlock();
+    return d;
+}
+
+} // namespace
+
+// Flag off: the voltage of one cell and charge 0, as NUT without the flag; no line on packs
+void test_one_pack_off_keeps_the_cell_voltage(void) {
+    Rig r;
+    startLaon(r, false);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL_STRING("Megatec 0.10", r.driver.claimedProtocol());
+    TEST_ASSERT_EQUAL_STRING("2.27", r.get("battery.voltage").c_str());
+    TEST_ASSERT_EQUAL_STRING("0", r.get("battery.charge").c_str());
+    TEST_ASSERT_EQUAL(0, r.host.count("battery packs"));
+    TEST_ASSERT_EQUAL(0, r.host.count("battery.packs"));
+}
+
+// Flag off: a custom battery.packs changes nothing (qx_multiply_battvolt passes the value)
+void test_one_pack_off_ignores_custom_packs(void) {
+    Rig r;
+    r.host.battery.packs = 12;
+    startLaon(r, false);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL_STRING("2.27", r.get("battery.voltage").c_str());
+    TEST_ASSERT_EQUAL_STRING("0", r.get("battery.charge").c_str());
+    TEST_ASSERT_EQUAL(0, r.host.count("battery.packs"));
+}
+
+// Flag on: 36 packs autodetected from 2.27 and 72 V, the battery voltage and charge of the
+// whole battery, the packs not published (as NUT); then the blackout value 2.03.
+// As upstream, the autodetected packs reach battery.voltage at the first full walk (pollfreq
+// after the init): qx_initbattery() adjusts the value read at init only for known packs
+void test_one_pack_autodetects_36_packs(void) {
+    Rig r;
+    startLaon(r, true);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL(1, r.host.count("INFO [Q*] Autodetected 36 as number of battery packs [72/2.27]"));
+    TEST_ASSERT_EQUAL_STRING("2.27", r.get("battery.voltage").c_str());
+    r.runFor(31000);
+    TEST_ASSERT_EQUAL_STRING("81.72", r.get("battery.voltage").c_str());
+    TEST_ASSERT_EQUAL_STRING("100", r.get("battery.charge").c_str());
+    TEST_ASSERT_NULL(r.data.find("battery.packs"));
+
+    r.usb.device.setTable(LAON_203_TESTING, QX_MEGATEC.rejected);
+    r.runFor(31000);
+    TEST_ASSERT_EQUAL_STRING("73.08", r.get("battery.voltage").c_str());
+    TEST_ASSERT_EQUAL_STRING("68", r.get("battery.charge").c_str());
+    TEST_ASSERT_EQUAL(1, r.host.count("Autodetected"));
+    TEST_ASSERT_EQUAL(0, r.usb.callsUnderLock);
+}
+
+// Flag on and battery.packs = 12 in the custom variables: no autodetection
+void test_one_pack_custom_packs_skip_autodetection(void) {
+    Rig r;
+    r.host.battery.packs = 12;
+    startLaon(r, true);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL_STRING("27.24", r.get("battery.voltage").c_str());
+    TEST_ASSERT_EQUAL_STRING("0", r.get("battery.charge").c_str());
+    TEST_ASSERT_EQUAL(1, r.host.count("INFO [Q*] battery.packs = 12 from the custom variables: autodetection skipped"));
+    TEST_ASSERT_EQUAL(0, r.host.count("Autodetected"));
+}
+
+// A value that is not valid reaches the driver as 0: autodetection, as without it
+void test_one_pack_invalid_custom_packs_autodetects(void) {
+    Rig r;
+    r.host.battery.packs = 0;
+    startLaon(r, true);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    r.runFor(31000);
+    TEST_ASSERT_EQUAL_STRING("81.72", r.get("battery.voltage").c_str());
+    TEST_ASSERT_EQUAL(1, r.host.count("Autodetected 36 as number of battery packs"));
+}
+
+// No multiplier fits: the NUT line, the value of the UPS unchanged
+void test_one_pack_autodetection_impossible(void) {
+    Rig r;
+    startLaon(r, true, LAON_DEAD_TESTING);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL(1, r.host.count("INFO [Q*] Can't autodetect number of battery packs [72/0.40]"));
+    TEST_ASSERT_EQUAL_STRING("0.40", r.get("battery.voltage").c_str());
+    TEST_ASSERT_EQUAL(0, r.host.count("Autodetected"));
+}
+
+// The flag switched on from Board Settings while polling: detection again, then 81.72
+void test_one_pack_switched_on_while_polling(void) {
+    Rig r;
+    startLaon(r, false);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL_STRING("2.27", r.get("battery.voltage").c_str());
+    r.driver.configure("", laon(true));
+    TEST_ASSERT_EQUAL(1, r.host.count(
+        "[Q*] Settings changed (protocol: auto, novendor: on, battery_voltage_reports_one_pack: on): detecting the protocol again"));
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    r.runFor(31000);
+    TEST_ASSERT_EQUAL_STRING("81.72", r.get("battery.voltage").c_str());
+}
+
+// The custom values are read again at every claim: a recovery (setup()) takes the new ones
+void test_one_pack_custom_packs_read_at_every_claim(void) {
+    Rig r;
+    r.host.battery.packs = 12;
+    startLaon(r, true);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL_STRING("27.24", r.get("battery.voltage").c_str());
+    r.host.battery.packs = 0;
+    r.driver.setup();
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    // The kept 27.24 is read again from the UPS: autodetection on 2.27, not on 27.24
+    TEST_ASSERT_EQUAL(1, r.host.count("Autodetected 36 as number of battery packs [72/2.27]"));
+    r.runFor(31000);
+    TEST_ASSERT_EQUAL_STRING("81.72", r.get("battery.voltage").c_str());
+}
+
+// A restart of the driver with battery.packs = 12 kept: the value kept is not multiplied again
+void test_one_pack_custom_packs_survive_a_restart(void) {
+    Rig r;
+    r.host.battery.packs = 12;
+    startLaon(r, true);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL_STRING("27.24", r.get("battery.voltage").c_str());
+    r.driver.setup();
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL_STRING("27.24", r.get("battery.voltage").c_str());
+    r.runFor(31000);
+    TEST_ASSERT_EQUAL_STRING("27.24", r.get("battery.voltage").c_str());
+}
+
+// The export: before the claim, after the autodetection, with custom packs and voltages
+void test_battery_values_in_the_export(void) {
+    {
+        Rig r;
+        startLaon(r, true);
+        UsbDiagQx d = diag(r);
+        TEST_ASSERT_TRUE(d.one_pack);
+        TEST_ASSERT_EQUAL_STRING("none", d.packs_source.c_str());
+        TEST_ASSERT_EQUAL_FLOAT(1.0f, (float)d.battery_packs);
+        TEST_ASSERT_EQUAL_FLOAT(-1.0f, (float)d.volt_nominal);
+        TEST_ASSERT_EQUAL_FLOAT(-1.0f, (float)d.volt_low);
+        TEST_ASSERT_EQUAL_FLOAT(-1.0f, (float)d.volt_high);
+        TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+        d = diag(r);
+        TEST_ASSERT_EQUAL_STRING("detected", d.packs_source.c_str());
+        TEST_ASSERT_EQUAL_FLOAT(36.0f, (float)d.battery_packs);
+        TEST_ASSERT_EQUAL_FLOAT(72.0f, (float)d.volt_nominal);
+        TEST_ASSERT_EQUAL_FLOAT(62.4f, (float)d.volt_low);
+        TEST_ASSERT_EQUAL_FLOAT(78.0f, (float)d.volt_high);
+        TEST_ASSERT_EQUAL(0, (int)d.battery_custom.size());
+    }
+    {
+        Rig r;
+        r.host.battery.packs = 12;
+        startLaon(r, true);
+        TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+        UsbDiagQx d = diag(r);
+        TEST_ASSERT_EQUAL_STRING("custom", d.packs_source.c_str());
+        TEST_ASSERT_EQUAL(1, (int)d.battery_custom.size());
+        TEST_ASSERT_EQUAL_STRING("battery.packs", d.battery_custom[0].c_str());
+    }
+    {
+        Rig r;
+        r.host.battery.voltNom = 12;
+        r.host.battery.voltLow = 10.4;
+        r.host.battery.voltHigh = 13.6;
+        startIppon(r);
+        TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+        UsbDiagQx d = diag(r);
+        TEST_ASSERT_FALSE(d.one_pack);
+        // As upstream the packs are autodetected also without the flag (1 for 13.5 / 12 V):
+        // they only change battery.voltage with the flag
+        TEST_ASSERT_EQUAL_STRING("detected", d.packs_source.c_str());
+        TEST_ASSERT_EQUAL_FLOAT(1.0f, (float)d.battery_packs);
+        TEST_ASSERT_EQUAL(3, (int)d.battery_custom.size());
+        TEST_ASSERT_EQUAL_STRING("battery.voltage.nominal", d.battery_custom[0].c_str());
+        TEST_ASSERT_EQUAL_STRING("battery.voltage.low", d.battery_custom[1].c_str());
+        TEST_ASSERT_EQUAL_STRING("battery.voltage.high", d.battery_custom[2].c_str());
+        TEST_ASSERT_EQUAL_FLOAT(13.6f, (float)d.volt_high);
+        // setup() forgets them until the next init
+        r.driver.setup();
+        d = diag(r);
+        TEST_ASSERT_EQUAL(0, (int)d.battery_custom.size());
+    }
+}
+
+// #184 with q1 and no custom values: no nominal, so no charge, as NUT without overrides
+void test_q1_without_custom_voltages_has_no_charge(void) {
+    Rig r;
+    startIppon(r);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL_STRING("Q1 0.08", r.driver.claimedProtocol());
+    TEST_ASSERT_EQUAL_STRING("13.5", r.get("battery.voltage").c_str());
+    TEST_ASSERT_NULL(r.data.find("battery.charge"));
+    TEST_ASSERT_EQUAL(0, r.host.count("custom variables"));
+}
+
+// The three voltages from the custom variables: charge 97, one line, low/high not published
+// by the driver (the custom variables layer of NUT Server shows them)
+void test_q1_with_three_custom_voltages(void) {
+    Rig r;
+    r.host.battery.voltNom = 12;
+    r.host.battery.voltLow = 10.4;
+    r.host.battery.voltHigh = 13.6;
+    startIppon(r);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL_STRING("97", r.get("battery.charge").c_str());
+    TEST_ASSERT_EQUAL(1, r.host.count("INFO [Q*] Battery voltages from the custom variables: battery.voltage.nominal = 12, "
+                                      "battery.voltage.low = 10.4, battery.voltage.high = 13.6"));
+    TEST_ASSERT_NULL(r.data.find("battery.voltage.low"));
+    TEST_ASSERT_NULL(r.data.find("battery.voltage.high"));
+    TEST_ASSERT_EQUAL(0, r.host.count("battery packs"));
+}
+
+// Only the nominal: low and high guesstimated as NUT, charge 100
+void test_q1_with_custom_nominal_only(void) {
+    Rig r;
+    r.host.battery.voltNom = 12;
+    startIppon(r);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL_STRING("10.40", r.get("battery.voltage.low").c_str());
+    TEST_ASSERT_EQUAL_STRING("13.00", r.get("battery.voltage.high").c_str());
+    TEST_ASSERT_EQUAL_STRING("100", r.get("battery.charge").c_str());
+    TEST_ASSERT_EQUAL(1, r.host.count("INFO [Q*] Battery voltages from the custom variables: battery.voltage.nominal = 12"));
+}
+
+// low >= high: no charge estimate, as NUT
+void test_q1_with_low_not_below_high(void) {
+    Rig r;
+    r.host.battery.voltLow = 13.6;
+    r.host.battery.voltHigh = 10.4;
+    startIppon(r);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_NULL(r.data.find("battery.charge"));
+}
+
+// The custom nominal wins over the one of F (Megatec: 24.0)
+void test_custom_nominal_wins_over_the_ups(void) {
+    Rig r;
+    r.host.battery.voltNom = 12;
+    TEST_ASSERT_TRUE(r.runUntilFirstData(2000));
+    TEST_ASSERT_EQUAL_STRING("10.40", r.get("battery.voltage.low").c_str());
+    TEST_ASSERT_EQUAL_STRING("13.00", r.get("battery.voltage.high").c_str());
+}
+
 #ifdef PIO_UNIT_TESTING
 #ifndef ARDUINO
 int main(int argc, char **argv) {
@@ -816,6 +1133,21 @@ int main(int argc, char **argv) {
     RUN_TEST(test_cypress_quirk_from_the_vid_pid_of_the_driver);
     RUN_TEST(test_cypress_stale_data_notice_in_the_system_log);
     RUN_TEST(test_cypress_desync_reaches_the_host);
+    RUN_TEST(test_one_pack_off_keeps_the_cell_voltage);
+    RUN_TEST(test_one_pack_off_ignores_custom_packs);
+    RUN_TEST(test_one_pack_autodetects_36_packs);
+    RUN_TEST(test_one_pack_custom_packs_skip_autodetection);
+    RUN_TEST(test_one_pack_invalid_custom_packs_autodetects);
+    RUN_TEST(test_one_pack_autodetection_impossible);
+    RUN_TEST(test_one_pack_switched_on_while_polling);
+    RUN_TEST(test_one_pack_custom_packs_read_at_every_claim);
+    RUN_TEST(test_one_pack_custom_packs_survive_a_restart);
+    RUN_TEST(test_battery_values_in_the_export);
+    RUN_TEST(test_q1_without_custom_voltages_has_no_charge);
+    RUN_TEST(test_q1_with_three_custom_voltages);
+    RUN_TEST(test_q1_with_custom_nominal_only);
+    RUN_TEST(test_q1_with_low_not_below_high);
+    RUN_TEST(test_custom_nominal_wins_over_the_ups);
     return UNITY_END();
 }
 #endif

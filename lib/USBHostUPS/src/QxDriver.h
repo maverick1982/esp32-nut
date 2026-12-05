@@ -54,8 +54,9 @@ public:
     const QxDriver* qx() const override { return this; }
 
     // --- Q* extension -------------------------------------------------------------------
-    // The protocol and novendor settings of Board Settings (US-138, protocol/novendor of
-    // ups.conf): protocol nullptr or "" for the automatic detection. Before setup() or the
+    // The protocol, novendor and battery_voltage_reports_one_pack settings of Board Settings
+    // (US-138, US-153, same options of ups.conf): protocol nullptr or "" for the automatic
+    // detection. Before setup() or the
     // first poll() it only stores them; afterwards the detection starts again with them and
     // the values of the previous protocol are dropped. Poll task (or before setup()).
     void configure(const char* protocol, const QxOptions& options);
@@ -98,6 +99,8 @@ private:
     void dropProtocolValues(const char* from, const char* to);
     // Removes from the shadow every key except driver.name, ups.vendorid and ups.productid
     void dropValuesExceptIdentity();
+    // The System Log lines of qx_initbattery() about the battery values (US-153)
+    void logBattery();
 
     std::unique_ptr<QxUsbTransport> _transport;
     IQxHostPort& _host;
@@ -110,6 +113,7 @@ private:
     uint32_t _publishedWrites = UINT32_MAX; // _shadow.writes() at the last publish
     QxExchangeLog _exchanges;               // written under the host lock
     std::vector<const UPSCommandInfo*> _commands; // written under the host lock
+    QxBatteryInfo _battery; // batteryInfo() of the last init, written under the host lock (US-153)
 
     State _state = State::Probing;
     bool _firstWalkDone = false;

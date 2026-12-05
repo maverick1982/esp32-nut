@@ -4,18 +4,19 @@
 
 *🇮🇹 [Leggi in Italiano](README.it.md)*
 
-> [!WARNING]
-> **Upgrading from v1.5.x or earlier? Install v1.6.x or later with the [web installer](https://maverick1982.github.io/esp32-nut/), not with an OTA update.**
->
-> v1.6 adds a new flash partition (`coredump`) that keeps crash details for diagnostics. An OTA update cannot change the partition table: the board would work, but without that partition.
->
-> When the installer asks **"Do you want to erase the device before installing?"**, leave **"Erase device" unchecked** and press **Next**: your Wi-Fi and NUT settings are preserved. Check it only if you want a clean install (the board then restarts in configuration mode as the `NUT_ESP32_Config` access point).
->
-> After this one-time install, later updates can be installed via OTA again.
-
 An open-source firmware for ESP32-S3 (Wi-Fi, or Ethernet with a W5500 module) and ESP32-P4 (Ethernet) boards that acts as a standalone **Network UPS Tools (NUT) Server bridge**. It connects to a USB UPS (Eaton, APC, CyberPower, Powercom and more) via USB Host and exposes its data to your local network using the standard NUT protocol (port 3493) and a built-in Web Interface.
 
 This allows you to easily integrate your USB-only UPS into Home Assistant, TrueNAS, Synology, or any other NUT-compatible client without needing a dedicated Raspberry Pi or PC running 24/7.
+
+**Contents**
+
+- [Features](#-features)
+- [Supported UPS Devices](#-supported-ups-devices)
+- [Screenshots](#-screenshots)
+- [Hardware Requirements & Wiring](#-hardware-requirements--wiring)
+- [Getting Started](#-getting-started): [Flashing](#1-flashing-the-firmware) · [First Boot](#2-first-boot--configuration) · [Web UI Login](#3--web-ui-login) · [Usage](#4-usage) · [More Settings](#5-more-settings)
+- [Support the Project](#-support-the-project)
+- [License](#-license)
 
 ## 🌟 Features
 
@@ -254,6 +255,8 @@ You can install the firmware directly from your browser without downloading any 
 👉 <a href="https://maverick1982.github.io/esp32-nut/" target="_blank">**Install via Browser**</a>
 
 The installer has a button for generic ESP32-S3 boards, one for the Arduino Nano ESP32 and two for ESP32-P4 boards, one per chip revision (see [ESP32-P4 (Ethernet)](#esp32-p4-ethernet)). For the Nano, connect **B1 to GND** during reset before selecting its serial port.
+
+When the installer asks **"Do you want to erase the device before installing?"**, leave **"Erase device" unchecked** and press **Next** to keep your Wi-Fi and NUT settings. Check it only for a clean install: the board then starts as on its first boot (see [First Boot & Configuration](#2-first-boot--configuration)).
 
 If the installer finds the board but stops with "Failed to initialize", the board did not enter download mode by itself. Hold the **BOOT** button while you click **Install** (or while you plug in the USB cable) and release it once the installer connects. If it still fails, write the release package with esptool (see **Release packages** below).
 

@@ -1275,7 +1275,7 @@ void test_board_json_with_qx(void) {
     BoardQxInfo qx = { "Megatec 0.10" };
     String json = WebApiJson::boardSettingsJson(board(), s, AutoShutdownAvailability::AVAILABLE, &qx);
     TEST_ASSERT_TRUE(json.endsWith(
-        ",\"qx\":{\"protocol\":\"hunnox\",\"novendor\":true,"
+        ",\"qx\":{\"protocol\":\"hunnox\",\"novendor\":true,\"battery_voltage_reports_one_pack\":false,"
         "\"protocols\":[\"mustek\",\"megatec/old\",\"megatec\",\"zinto\",\"hunnox\",\"innovatae\",\"q1\"],"
         "\"detected\":\"Megatec 0.10\"}}"));
     // Automatic, nothing claimed yet
@@ -1287,6 +1287,13 @@ void test_board_json_with_qx(void) {
     TEST_ASSERT_FALSE(doc["qx"]["novendor"].as<bool>());
     TEST_ASSERT_EQUAL_STRING("", doc["qx"]["detected"]);
     TEST_ASSERT_EQUAL(7, (int)doc["qx"]["protocols"].size());
+    // US-153: off by default, on when set
+    TEST_ASSERT_FALSE(doc["qx"]["battery_voltage_reports_one_pack"].as<bool>());
+    BoardSettings on = defaultsFor(board());
+    on.qx_one_pack = true;
+    JsonDocument doc2;
+    deserializeJson(doc2, WebApiJson::boardSettingsJson(board(), on, AutoShutdownAvailability::AVAILABLE, &none));
+    TEST_ASSERT_TRUE(doc2["qx"]["battery_voltage_reports_one_pack"].as<bool>());
 }
 
 void test_board_body_qx_protocol_accepts_known_and_empty(void) {
@@ -1338,6 +1345,29 @@ void test_board_body_qx_novendor(void) {
     TEST_ASSERT_EQUAL(0, checkBoard("{\"qx_novendor\":false}", board(), cur, next, restart, out));
     TEST_ASSERT_FALSE(next.qx_novendor);
     const char* bad[] = { "{\"qx_novendor\":\"yes\"}", "{\"qx_novendor\":1}" };
+    for (const char* b : bad) {
+        TEST_ASSERT_EQUAL_MESSAGE(400, checkBoard(b, board(), cur, next, restart, out), b);
+        TEST_ASSERT_EQUAL_STRING("{\"error\":\"Invalid request\"}", out.c_str());
+    }
+}
+
+// US-153: battery_voltage_reports_one_pack, bool only, kept when absent
+void test_board_body_qx_one_pack(void) {
+    BoardSettings cur = defaultsFor(board()), next;
+    bool restart = true;
+    String out;
+    TEST_ASSERT_EQUAL(0, checkBoard("{\"qx_battery_voltage_reports_one_pack\":true}", board(), cur, next, restart,
+                                    out));
+    TEST_ASSERT_TRUE(next.qx_one_pack);
+    TEST_ASSERT_FALSE(restart);
+    cur.qx_one_pack = true;
+    TEST_ASSERT_EQUAL(0, checkBoard("{\"qx_novendor\":true}", board(), cur, next, restart, out));
+    TEST_ASSERT_TRUE(next.qx_one_pack);
+    TEST_ASSERT_EQUAL(0, checkBoard("{\"qx_battery_voltage_reports_one_pack\":false}", board(), cur, next, restart,
+                                    out));
+    TEST_ASSERT_FALSE(next.qx_one_pack);
+    const char* bad[] = { "{\"qx_battery_voltage_reports_one_pack\":\"yes\"}",
+                          "{\"qx_battery_voltage_reports_one_pack\":1}" };
     for (const char* b : bad) {
         TEST_ASSERT_EQUAL_MESSAGE(400, checkBoard(b, board(), cur, next, restart, out), b);
         TEST_ASSERT_EQUAL_STRING("{\"error\":\"Invalid request\"}", out.c_str());
@@ -2801,6 +2831,54 @@ void test_task_stacks_json_none_present(void) {
     TEST_ASSERT_EQUAL(0, doc.as<JsonObject>().size());
 }
 
+// US-156: heap figures and failed allocations in "diagnostics"
+void test_mem_diag_json_without_failures(void) {
+    MemDiagData m;
+    m.heap_free = 129900;
+    m.heap_min_free = 118200;
+    m.heap_largest_block = 65524;
+    m.heap_total = 302000;
+    JsonDocument doc;
+    WebApiJson::memDiagJson(doc.to<JsonObject>(), m);
+    TEST_ASSERT_EQUAL_UINT32(129900, doc["heap_free"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(118200, doc["heap_min_free"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(65524, doc["heap_largest_block"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(302000, doc["heap_total"].as<uint32_t>());
+    TEST_ASSERT_EQUAL(1, doc["alloc_failed"].as<JsonObject>().size());
+    TEST_ASSERT_EQUAL_UINT32(0, doc["alloc_failed"]["count"].as<uint32_t>());
+}
+
+void test_mem_diag_json_with_failures_and_previous_boot(void) {
+    MemDiagData m;
+    alloc_fail_note(&m.current, 4096, 0x0804, "ups_poll", 12);
+    alloc_fail_note(&m.current, 8388608, 0x1800, "loopTask", 70);
+    m.has_previous = true;
+    alloc_fail_note(&m.previous, 65536, 0x1800, "async_tcp", 110);
+    JsonDocument doc;
+    WebApiJson::memDiagJson(doc.to<JsonObject>(), m);
+    JsonObject failed = doc["alloc_failed"];
+    TEST_ASSERT_EQUAL_UINT32(2, failed["count"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(8388608, failed["last"]["size"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_STRING("0x00001800", failed["last"]["caps"]);
+    TEST_ASSERT_EQUAL_STRING("loopTask", failed["last"]["task"]);
+    TEST_ASSERT_EQUAL_UINT32(70, failed["last"]["uptime_s"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(1, failed["previous_boot"]["count"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(65536, failed["previous_boot"]["last"]["size"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_STRING("async_tcp", failed["previous_boot"]["last"]["task"]);
+    TEST_ASSERT_EQUAL_UINT32(110, failed["previous_boot"]["last"]["uptime_s"].as<uint32_t>());
+}
+
+void test_mem_diag_json_previous_boot_only(void) {
+    MemDiagData m;
+    m.has_previous = true;
+    alloc_fail_note(&m.previous, 100, 0x4, "ipc0", 3);
+    JsonDocument doc;
+    WebApiJson::memDiagJson(doc.to<JsonObject>(), m);
+    TEST_ASSERT_EQUAL_UINT32(0, doc["alloc_failed"]["count"].as<uint32_t>());
+    TEST_ASSERT_TRUE(doc["alloc_failed"]["last"].isNull());
+    TEST_ASSERT_EQUAL_STRING("0x00000004", doc["alloc_failed"]["previous_boot"]["last"]["caps"]);
+}
+
 void test_update_settings_body(void) {
     JsonDocument doc;
     bool auto_check = true;
@@ -2943,6 +3021,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_board_body_qx_protocol_accepts_known_and_empty);
     RUN_TEST(test_board_body_qx_protocol_rejects_unknown);
     RUN_TEST(test_board_body_qx_novendor);
+    RUN_TEST(test_board_body_qx_one_pack);
     RUN_TEST(test_network_status_wifi_connected);
     RUN_TEST(test_network_status_wifi_connecting);
     RUN_TEST(test_network_status_access_point);
@@ -3004,6 +3083,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_task_stacks_json_all_present);
     RUN_TEST(test_task_stacks_json_leaves_out_absent_tasks);
     RUN_TEST(test_task_stacks_json_none_present);
+    RUN_TEST(test_mem_diag_json_without_failures);
+    RUN_TEST(test_mem_diag_json_with_failures_and_previous_boot);
+    RUN_TEST(test_mem_diag_json_previous_boot_only);
     RUN_TEST(test_update_settings_body);
     RUN_TEST(test_restart_allowed_when_idle);
     RUN_TEST(test_restart_blocked_during_upload);

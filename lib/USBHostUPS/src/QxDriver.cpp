@@ -104,6 +104,7 @@ void QxDriver::setup() {
     {
         HostLock lock(_host);
         _commands.clear();
+        _battery = QxBatteryInfo();
     }
     // driver.name as the HID drivers publish it (GenericDriver), ups.vendorid/productid as
     // upsdrv_initups() (nutdrv_qx.c:3920-3921)
@@ -128,6 +129,9 @@ void QxDriver::poll(UPSData& data, uint32_t now) {
             _engine = _prober.takeEngine();
             // End of upsdrv_initups() after the matcher
             if (_engine) {
+                // override.battery.* of ups.conf for qx_initbattery() (US-153), read again
+                // at every claim: a change counts from the next connection of the driver
+                _engine->setCustomBattery(_host.customBattery());
                 _engine->initUps();
                 _state = State::Init;
             }
@@ -141,7 +145,9 @@ void QxDriver::poll(UPSData& data, uint32_t now) {
             {
                 HostLock lock(_host);
                 _commands = std::move(cmds);
+                _battery = _engine->batteryInfo();
             }
+            logBattery();
             _state = State::Polling;
             _walkStarted = false;
         } else if (p == QxEngine::Phase::Failed) {
@@ -243,11 +249,53 @@ void QxDriver::configure(const char* protocol, const QxOptions& options) {
     {
         HostLock lock(_host);
         _commands.clear();
+        _battery = QxBatteryInfo();
     }
     dropValuesExceptIdentity();
-    char line[128];
-    snprintf(line, sizeof(line), "[Q*] Settings changed (protocol: %s, novendor: %s): detecting the protocol again",
-             (protocol && *protocol) ? protocol : "auto", options.novendor ? "on" : "off");
+    char line[160];
+    snprintf(line, sizeof(line),
+             "[Q*] Settings changed (protocol: %s, novendor: %s, battery_voltage_reports_one_pack: %s): "
+             "detecting the protocol again",
+             (protocol && *protocol) ? protocol : "auto", options.novendor ? "on" : "off",
+             options.battVoltageReportsOnePack ? "on" : "off");
+    _host.log("INFO", line);
+}
+
+void QxDriver::logBattery() {
+    char line[192];
+    // The LOG_INFO lines of qx_initbattery() about the values of ups.conf (US-153)
+    if (_battery.customNom || _battery.customLow || _battery.customHigh) {
+        int n = snprintf(line, sizeof(line), "[Q*] Battery voltages from the custom variables: ");
+        const char* sep = "";
+        if (_battery.customNom && n > 0 && (size_t)n < sizeof(line)) {
+            n += snprintf(line + n, sizeof(line) - n, "%sbattery.voltage.nominal = %g", sep, _battery.voltNom);
+            sep = ", ";
+        }
+        if (_battery.customLow && n > 0 && (size_t)n < sizeof(line)) {
+            n += snprintf(line + n, sizeof(line) - n, "%sbattery.voltage.low = %g", sep, _battery.voltLow);
+            sep = ", ";
+        }
+        if (_battery.customHigh && n > 0 && (size_t)n < sizeof(line)) {
+            snprintf(line + n, sizeof(line) - n, "%sbattery.voltage.high = %g", sep, _battery.voltHigh);
+        }
+        _host.log("INFO", line);
+    }
+    if (!_options.battVoltageReportsOnePack) return;
+    // The texts of nutdrv_qx.c:600-625
+    if (_battery.packsSource == QxPacksSource::Detected) {
+        snprintf(line, sizeof(line), "[Q*] Autodetected %.0f as number of battery packs [%.0f/%.2f]",
+                 _battery.packs, _battery.voltNom, _battery.voltAct);
+    } else if (_battery.autodetectFailed) {
+        snprintf(line, sizeof(line), "[Q*] Can't autodetect number of battery packs [%.0f/%.2f]",
+                 _battery.voltNom, _battery.voltAct);
+    } else if (_battery.packsSource == QxPacksSource::Custom) {
+        snprintf(line, sizeof(line), "[Q*] battery.packs = %g from the custom variables: autodetection skipped",
+                 _battery.packs);
+    } else if (_battery.packsSource == QxPacksSource::Ups) {
+        snprintf(line, sizeof(line), "[Q*] battery.packs = %g reported by the UPS", _battery.packs);
+    } else {
+        return;
+    }
     _host.log("INFO", line);
 }
 
@@ -309,6 +357,23 @@ void QxDriver::fillDiagnostics(UsbDiagQx& out) const {
     out.retry_ms = _prober.retryDelayMs();
     out.forced_protocol = _prober.protocol();
     out.novendor = _options.novendor;
+    // US-153: the flag and the battery values of the last init (reset by setup()/configure())
+    out.one_pack = _options.battVoltageReportsOnePack;
+    out.battery_packs = _battery.packs;
+    switch (_battery.packsSource) {
+    case QxPacksSource::Detected: out.packs_source = "detected"; break;
+    case QxPacksSource::Custom: out.packs_source = "custom"; break;
+    case QxPacksSource::Ups: out.packs_source = "ups"; break;
+    default: out.packs_source = "none"; break;
+    }
+    out.volt_nominal = _battery.voltNom;
+    out.volt_low = _battery.voltLow;
+    out.volt_high = _battery.voltHigh;
+    out.battery_custom.clear();
+    if (_battery.packsSource == QxPacksSource::Custom) out.battery_custom.push_back("battery.packs");
+    if (_battery.customNom) out.battery_custom.push_back("battery.voltage.nominal");
+    if (_battery.customLow) out.battery_custom.push_back("battery.voltage.low");
+    if (_battery.customHigh) out.battery_custom.push_back("battery.voltage.high");
     // Issue #91
     if (const uint16_t fix = _transport->langidFix()) {
         char hex[8];

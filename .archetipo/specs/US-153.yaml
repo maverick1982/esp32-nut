@@ -1,44 +1,81 @@
 schema: archetipo/spec/v2
 code: US-153
-title: battery_voltage_reports_one_pack in Board Settings e battery.packs dalle variabili personalizzate per gli UPS Q* che riportano la tensione di una cella (#165)
+title: 'battery_voltage_reports_one_pack in Board Settings e valori della batteria (battery.packs, battery.voltage.nominal/low/high) dalle variabili personalizzate per il driver Q* (#165, #184)'
 epic:
   code: EP-007
   title: Supporto UPS Q* (nutdrv_qx)
 priority: MEDIUM
-points: 3
-status: TODO
+points: 5
+status: DONE
 body: |-
-  #### US-153: battery_voltage_reports_one_pack in Board Settings e battery.packs dalle variabili personalizzate per gli UPS Q* che riportano la tensione di una cella (#165)
+  #### US-153: battery_voltage_reports_one_pack in Board Settings e valori della batteria (battery.packs, battery.voltage.nominal/low/high) dalle variabili personalizzate per il driver Q* (#165, #184)
 
-  **Epic:** EP-007 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Epic:** EP-007 | **Priorità:** MEDIUM | **Punti:** 5 | **Stato:** TODO
   **Bloccato da:** -
 
   **User Story**
-  Come utente con un UPS Q* che nella risposta Q1 riporta la tensione di una sola cella (come mortalme2 con l'LA-ON-3K-SH di #165: `2.27` con 6 batterie da 12 V e `battery.voltage.nominal` 72),
-  voglio attivare `battery_voltage_reports_one_pack` in Board Settings e, se serve, impostare il numero di pacchi con la variabile personalizzata `battery.packs` in NUT Server,
+  Come utente con un UPS Q* che non dà la carica giusta:
+  - perché nella risposta Q1 riporta la tensione di una sola cella (mortalme2 con l'LA-ON-3K-SH di #165: `2.27` con 6 batterie da 12 V e `battery.voltage.nominal` 72);
+  - oppure perché non riporta la tensione nominale (dvdesolve con gli Ippon Back Basic e il protocollo `q1` di #184, che non ha il comando F),
+
+  voglio attivare `battery_voltage_reports_one_pack` in Board Settings e, se serve, impostare `battery.packs`, `battery.voltage.nominal`, `battery.voltage.low` e `battery.voltage.high` come variabili personalizzate in NUT Server, come faccio con `override.*` in `ups.conf`,
   in modo che `battery.voltage` e `battery.charge` siano quelli della batteria intera, come con NUT, e Home Assistant non mostri più 0 % con la batteria carica.
 
   **Dimostrazione**
-  Con il replay dell'LA-ON-3K-SH di #165 (Q1 `(229.6 229.6 229.7 006 50.0 2.27 15.7 00000001`, F con 72 V nominali) e il flag spento, `upsc` dà `battery.voltage: 2.27` e `battery.charge: 0`, come oggi. Si attiva `battery_voltage_reports_one_pack` in Board Settings e si salva: il riconoscimento riparte, il System Log scrive che i pacchi rilevati sono 36, e dal ciclo di poll successivo `upsc` dà `battery.voltage: 81.72`, `battery.packs: 36` e `battery.charge: 100`. Con il valore in batteria `2.03` la carica scende a circa 69. Aggiungendo in NUT Server `battery.packs = 12` e ricollegando l'UPS, il rilevamento automatico viene saltato e `battery.voltage` diventa `27.24`.
+  **Caso #165 (tensione di una cella).** Replay dell'LA-ON-3K-SH: Q1 `(229.6 229.6 229.7 006 50.0 2.27 15.7 00000001`, F con 72 V nominali.
+  1. Flag spento: `upsc` dà `battery.voltage: 2.27` e `battery.charge: 0`, come oggi.
+  2. Si attiva `battery_voltage_reports_one_pack` in Board Settings e si salva. Il riconoscimento riparte e il System Log scrive che i pacchi rilevati sono 36. `upsc` dà `battery.voltage: 81.72` e `battery.charge: 100`. Come in NUT, `battery.packs` rilevati in automatico non vengono pubblicati: il 36 si legge nel System Log e nell'export.
+  3. Con il valore in batteria `2.03` la carica scende a 68.
+  4. Aggiungendo in NUT Server `battery.packs = 12` e ricollegando l'UPS, il rilevamento automatico viene saltato e `battery.voltage` diventa `27.24`.
+
+  **Caso #184 (protocollo senza nominale).** Replay di un Ippon Back Basic 650 con il protocollo `q1` scelto in Board Settings: Q1 con `13.5` come tensione della batteria, nessun comando F.
+  1. Senza variabili personalizzate non c'è `battery.charge`, come in NUT senza override.
+  2. Si aggiungono in NUT Server `battery.voltage.nominal = 12`, `battery.voltage.low = 10.4`, `battery.voltage.high = 13.6` e si ricollega l'UPS. Il System Log scrive che le tensioni della batteria vengono dalle variabili personalizzate, e `upsc` dà `battery.charge: 97`.
+  3. Con la sola `battery.voltage.nominal = 12`, low e high vengono stimati come in NUT (10.40 e 13.00) e la carica è `100`.
 
   **Criteri di Accettazione**
   - [ ] La sezione del driver Q* di Board Settings (US-138) ha la casella `battery_voltage_reports_one_pack`, spenta per default, accanto a `protocol` e `novendor`. Il valore è salvato in NVS, vale dopo un riavvio, e il salvataggio fa ripartire il riconoscimento senza riavviare la scheda, come `novendor`. Il System Log scrive la modifica e chi l'ha fatta.
   - [ ] Con il flag acceso e il numero di pacchi noto, `battery.voltage` pubblicato è il valore dell'UPS moltiplicato per i pacchi, e `battery.charge` stimata usa quella tensione, come `qx_multiply_battvolt()` e `qx_initbattery()` di NUT (`nutdrv_qx.c:246-275` e `:560-584`).
-  - [ ] Con il flag acceso e senza `battery.packs`, i pacchi vengono rilevati in automatico dalla tensione dell'UPS e dalla nominale, con la tabella di NUT: 36 per il caso di #165. Il System Log scrive una riga INFO con i pacchi rilevati, oppure che non è stato possibile rilevarli (testi di NUT: "Autodetected %.0f as number of battery packs" / "Can't autodetect number of battery packs").
-  - [ ] La variabile personalizzata `battery.packs` di NUT Server, con un numero maggiore di zero, entra nello stato del driver Q* prima dell'inizializzazione della batteria, come `override.battery.packs` in `ups.conf`: i pacchi sono noti e il rilevamento automatico viene saltato. Un valore non numerico, zero o negativo viene ignorato (rilevamento automatico) senza errori in Web UI.
-  - [ ] La variabile `battery.packs` si applica alla connessione successiva del driver (riconnessione o ciclo della porta, salvataggio delle impostazioni Q*, riavvio), non al salvataggio in NUT Server. Il testo introduttivo del pannello "Custom variables" lo dice, accanto all'eccezione già scritta per le potenze nominali (US-146).
-  - [ ] Regressione: con il flag spento non cambia nulla, nemmeno con `battery.packs` impostato: tutti i protocolli Q* portati usano già `qx_multiply_battvolt`, quindi la tensione passa invariata come in NUT. Gli UPS HID non leggono `battery.packs` e non cambiano.
-  - [ ] La sezione Q* dell'export diagnostico riporta il flag, i pacchi usati e la loro origine (rilevati, variabile personalizzata, nessuno).
-  - [ ] Test nativi in `test_qx_driver` sul replay di #165: flag spento, flag acceso con rilevamento automatico (36), flag acceso con `battery.packs` personalizzato, valore personalizzato non valido, rilevamento impossibile. e2e della casella in Board Settings (salvataggio e valore ricaricato). Le tre build passano.
-  - [ ] Build di test (zip OTA, ESP32-S3) consegnata a mortalme2 su #165 con le istruzioni (flag da attivare, export diagnostico da allegare); nella issue si scrive "Refs #165".
+  - [ ] Con il flag acceso e senza `battery.packs`, i pacchi vengono rilevati in automatico dalla tensione dell'UPS e dalla nominale, con la tabella di NUT: 36 per il caso di #165. Il System Log scrive una riga INFO con i pacchi rilevati, oppure che non è stato possibile rilevarli (testi di NUT: "Autodetected %.0f as number of battery packs" / "Can't autodetect number of battery packs"). I pacchi rilevati non vengono pubblicati tra i valori dell'UPS, come in NUT.
+  - [ ] Le variabili personalizzate `battery.packs`, `battery.voltage.nominal`, `battery.voltage.low` e `battery.voltage.high` di NUT Server, con un numero maggiore di zero, entrano nel driver Q* prima dell'inizializzazione della batteria, come `override.<var>` in `ups.conf`.
+    - Ognuna vince sul valore riportato dall'UPS per la stessa chiave.
+    - `battery.packs` fa saltare il rilevamento automatico.
+    - La nominale personalizzata vale anche per stimare low/high (104/120 e 130/120) e per il rilevamento dei pacchi.
+    - Un valore non numerico, zero o negativo viene ignorato senza errori in Web UI: vale il valore dell'UPS, oppure il rilevamento automatico.
+    - Con almeno una tensione personalizzata usata, il System Log scrive una riga INFO con le tensioni prese dalle variabili personalizzate.
+  - [ ] Caso #184: con il protocollo `q1`, `battery.voltage` 13.5 e le tre tensioni personalizzate 12 / 10.4 / 13.6, `battery.charge` vale `97`. Con la sola nominale 12 vengono pubblicati `battery.voltage.low` 10.40 e `battery.voltage.high` 13.00, come la stima di NUT, e la carica è `100`. Con `low` maggiore o uguale a `high` la carica non viene stimata, come in NUT.
+  - [ ] Le quattro variabili si applicano alla connessione successiva del driver (riconnessione o ciclo della porta, salvataggio delle impostazioni Q*, riavvio), non al salvataggio in NUT Server. Il testo introduttivo del pannello "Custom variables" lo dice, accanto all'eccezione già scritta per le potenze nominali (US-146).
+  - [ ] Regressione: senza queste variabili personalizzate e con il flag spento non cambia nulla. Con il flag spento, anche `battery.packs` impostato non cambia nulla: tutti i protocolli Q* portati usano già `qx_multiply_battvolt`, quindi la tensione passa invariata come in NUT. Gli UPS HID non leggono queste variabili e non cambiano.
+  - [ ] La sezione Q* dell'export diagnostico riporta:
+    - il flag;
+    - i pacchi usati e la loro origine (rilevati, variabile personalizzata, UPS, nessuno);
+    - le tensioni nominal/low/high usate dal driver e quali vengono dalle variabili personalizzate.
+  - [ ] Test nativi in `test_qx_driver`:
+    - sul replay di #165: flag spento, flag acceso con rilevamento automatico (36), flag acceso con `battery.packs` personalizzato, valore personalizzato non valido, rilevamento impossibile;
+    - sul replay `q1` di #184: senza tensioni personalizzate, con le tre tensioni, con la sola nominale, con `low` ≥ `high`.
+
+    E2E della casella in Board Settings (salvataggio e valore ricaricato). Le build passano.
+  - [ ] Build di test (zip OTA, ESP32-S3) consegnata con le istruzioni (flag o variabili da impostare, export diagnostico da allegare):
+    - a mortalme2 su #165, con "Refs #165";
+    - a dvdesolve su #184, con "Refs #184".
 
   **Assunzioni**
-  - Decisioni prese con l'utente il 2026-11-27: il flag è un'opzione del driver e va in Board Settings come `protocol` e `novendor`; il numero di pacchi non diventa un campo nuovo ma usa le variabili personalizzate, che hanno già la semantica di `override.<var>` di `ups.conf`. È la seconda eccezione alla regola "la logica della scheda usa i valori reali", dopo le potenze nominali di US-146.
+  - Decisioni prese con l'utente il 2026-11-27: il flag è un'opzione del driver e va in Board Settings come `protocol` e `novendor`. Il numero di pacchi non diventa un campo nuovo ma usa le variabili personalizzate, che hanno già la semantica di `override.<var>` di `ups.conf`.
+  - Decisione del 2026-12-03, dopo #184: le tensioni della batteria seguono la stessa strada di `battery.packs`. L'eccezione alla regola "la logica della scheda usa i valori reali" diventa "i valori della batteria che il driver Q* di NUT legge all'avvio (`qx_initbattery`)". È la seconda eccezione, dopo le potenze nominali di US-146 (e il confronto di ignorelb di US-158). Non esiste `default.*`: le variabili personalizzate valgono come `override.*`. Per `q1` è la stessa cosa, perché l'UPS non riporta né la nominale né low/high.
+  - Decisione del 2026-12-03: come NUT, i `battery.packs` rilevati in automatico non si pubblicano; con la variabile personalizzata `upsc` mostra il valore grazie allo strato delle variabili di NUT Server.
   - Niente rilevamento automatico senza flag: NUT non lo fa, e una regola tipo "tensione molto sotto la nominale" scatterebbe anche con la batteria scollegata o guasta.
-  - Comportamento di NUT portato così com'è: subito dopo il rilevamento automatico il primo ciclo stima la carica sulla tensione non ancora moltiplicata; il valore giusto arriva dal ciclo successivo.
-  - La stima della carica resta quella di NUT sulla tensione (`battery.voltage.low`/`high` calcolati dalla nominale, 62.4-78 V nel caso di #165): sotto carico tende a sottostimare. `runtimecal` resta fuori ambito.
+  - La stima della carica resta quella di NUT sulla tensione (`battery.voltage.low`/`high` dati o calcolati dalla nominale): sotto carico tende a sottostimare. `runtimecal` resta fuori ambito.
   - Il caso di #165 viene dal diagnostico allegato alla issue (0665:5161, cypress, megatec, `novendor` acceso, firmware v1.18.0) e dai valori del blackout riportati dal reporter (2.03 all'inizio, 1.97 dopo 64 minuti, 2.36 in carica rapida).
-  - Come far arrivare `battery.packs` dal vettore delle variabili personalizzate al driver Q* (setter in USBHostUPS sullo schema di `setQxSettings()` e `setCustomPowerNominals()`) si decide in pianificazione.
+  - Il caso di #184 viene dalla descrizione della issue (Ippon Back Basic 650/850/1500/2200, 0665:5161, v1.19.0). Con il riconoscimento automatico vince `innovatae`, che legge la nominale da F e dà la carica giusta. Con `q1` scelto a mano la carica sparisce. Il reporter scrive 0 %: dal codice ci si aspetta `battery.charge` assente, mostrato come 0 dal client. Va confermato con l'export diagnostico. Il valore 13.5 del replay è un esempio, non un dato del reporter.
+  - Come far arrivare i valori dal vettore delle variabili personalizzate al driver Q* (setter in USBHostUPS sullo schema di `setQxSettings()` e `setCustomPowerNominals()`) è deciso nel piano.
 history:
   - status: TODO
     at: "2026-11-27T22:47:10Z"
+  - status: PLANNED
+    at: "2026-12-03T17:39:22Z"
+  - status: IN PROGRESS
+    at: "2026-12-03T17:57:37Z"
+  - status: REVIEW
+    at: "2026-12-03T18:35:16Z"
+  - status: DONE
+    at: "2026-12-04T17:21:27Z"

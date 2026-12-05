@@ -3,6 +3,7 @@
 
 #include "ChunkWriter.h"
 #include "UsbDiagSnapshot.h"
+#include "core/mem_diag_data.h"
 
 // Export della diagnostica USB (/api/usb/dump) scritto direttamente sul ChunkWriter, senza
 // JsonDocument (US-096): il picco di heap di un export resta quello dell'istantanea.
@@ -18,10 +19,12 @@
 // valido per ogni byte di controllo, ed esadecimale). L'export HID non cambia.
 // ADR 0014 adds the "serial" object after "qx", only with a serial device claimed: the
 // device, its interfaces and endpoints, the open result and the byte counters.
+// US-156 adds the "memory" object after "serial" and before "scenarios", only when mem is
+// given: heap figures and failed allocations, with the keys of WebApiJson::memDiagJson().
 // Lo verifica test/test_usb_diag_json.
 class UsbDiagJson {
 public:
-    static void write(const UsbDiagSnapshot& s, ChunkWriter& w);
+    static void write(const UsbDiagSnapshot& s, ChunkWriter& w, const MemDiagData* mem = nullptr);
 };
 
 #endif // USB_DIAG_JSON_H

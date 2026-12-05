@@ -237,6 +237,35 @@ void test_power_nominals_empty_list(void) {
     TEST_ASSERT_EQUAL_FLOAT(0.0f, va);
 }
 
+// US-153: the four battery keys for the Q* driver
+void test_battery_overrides_four_keys(void) {
+    std::vector<NutOverride> list = { ov("battery.packs", "12"), ov("BATTERY.VOLTAGE.NOMINAL", "12"),
+                                      ov("battery.voltage.low", " 10.4 "), ov("battery.voltage.high", "13.6") };
+    QxBatteryOverrides b = NutOverrides::batteryOverrides(list);
+    TEST_ASSERT_EQUAL_FLOAT(12.0f, (float)b.packs);
+    TEST_ASSERT_EQUAL_FLOAT(12.0f, (float)b.voltNom);
+    TEST_ASSERT_EQUAL_FLOAT(10.4f, (float)b.voltLow);
+    TEST_ASSERT_EQUAL_FLOAT(13.6f, (float)b.voltHigh);
+}
+
+// US-153: a value that is not a number > 0 is 0 (the UPS value, or the autodetection)
+void test_battery_overrides_invalid_values_are_zero(void) {
+    std::vector<NutOverride> list = { ov("battery.packs", "0"), ov("battery.voltage.nominal", "-3"),
+                                      ov("battery.voltage.low", "abc"), ov("battery.voltage", "13.5") };
+    QxBatteryOverrides b = NutOverrides::batteryOverrides(list);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, (float)b.packs);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, (float)b.voltNom);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, (float)b.voltLow);
+    // battery.voltage is not one of the four keys
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, (float)b.voltHigh);
+    std::vector<NutOverride> empty;
+    b = NutOverrides::batteryOverrides(empty);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, (float)b.packs);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, (float)b.voltNom);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, (float)b.voltLow);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, (float)b.voltHigh);
+}
+
 // US-158: the four keys of ignorelb, found ignoring case, copied as they are
 void test_low_battery_rule_ignore_case(void) {
     std::vector<NutOverride> list = { ov("ups.model", "X"), ov("Battery.Charge.Low", "40"),
@@ -279,6 +308,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_power_nominals_only_va);
     RUN_TEST(test_power_nominals_invalid_value_is_zero);
     RUN_TEST(test_power_nominals_empty_list);
+    RUN_TEST(test_battery_overrides_four_keys);
+    RUN_TEST(test_battery_overrides_invalid_values_are_zero);
     RUN_TEST(test_low_battery_rule_ignore_case);
     RUN_TEST(test_low_battery_rule_absent_keys);
     return UNITY_END();

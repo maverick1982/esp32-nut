@@ -23,6 +23,7 @@
 #include "DiagSweep.h"
 #include "EnumWatchdog.h"
 #include "PortCyclePolicy.h"
+#include "StuckCancelPolicy.h"
 #include "PortPowerOnRetry.h"
 #include "QxDesyncPolicy.h"
 #include "DriverRegistry.h"
@@ -115,14 +116,19 @@ public:
     // Consecutive controlled restarts before this boot (CrashDiag, RTC memory); call before
     // begin(). Above 0, a UPS that does not enumerate gets its port power-cycled (US-121)
     void setAutomaticRestartCount(uint8_t count) { _auto_restart_count = count; }
-    // protocol and novendor of the Q* driver from Board Settings (US-138), any task: protocol
-    // "" for the automatic detection. Applied by the poll task to the bound Q* driver (the
-    // detection starts again, no restart of the board) and to every later Q* attach
-    void setQxSettings(const char* protocol, bool novendor);
+    // protocol, novendor and battery_voltage_reports_one_pack of the Q* driver from Board
+    // Settings (US-138, US-153), any task: protocol "" for the automatic detection. Applied by
+    // the poll task to the bound Q* driver (the detection starts again, no restart of the
+    // board) and to every later Q* attach
+    void setQxSettings(const char* protocol, bool novendor, bool one_pack);
     // Nominal powers of the custom variables of the NUT Server tab for the ups.realpower
     // estimate (US-146, #128), any task: W and VA, 0 for none. Applied by the poll task at
     // the next poll and to every new UPSData (USB reconnection, port power cycle)
     void setCustomPowerNominals(float real_w, float apparent_va);
+    // battery.packs and battery.voltage.{nominal,low,high} of the custom variables for the
+    // Q* driver (US-153, #165 #184, override.* of ups.conf), any task: 0 for none. Read by
+    // the driver at every claim of a protocol, so they apply from the next connection
+    void setCustomBattery(const QxBatteryOverrides& o);
     // ignorelb of the NUT Server tab and the custom values it compares (US-158, #159), any
     // task: applied at once to the data (ups.status changes at the next read) and to every
     // new UPSData (USB reconnection, port power cycle)
@@ -152,6 +158,8 @@ public:
 
     // USB port power cycles since the boot that recovered a stuck control transfer (US-122)
     uint32_t getPortCyclesSinceBoot() const { return _port_cycles.cyclesSinceBoot(); }
+    // Stuck control transfers canceled on EP0 since the boot (US-157)
+    uint32_t getEp0CancelsSinceBoot() const { return _stat_ep0_cancels; }
 
     const std::vector<HIDUsageDef>& getUsages() const override { return _hid_parser.getUsages(); }
     const HIDUsageDef* getUsageDef(uint32_t usage) const override { return _hid_parser.getUsageDef(usage); }
@@ -242,6 +250,10 @@ private:
         void log(const char* level, const char* text) const override { _h.log(level, "%s", text); }
         bool pollingPaused() const override { return _h.isPollingPaused(); }
         void transportResult(int ret) override { _h.onQxTransportResult(ret); }
+        QxBatteryOverrides customBattery() const override {
+            std::lock_guard<std::recursive_mutex> lock(_h._mutex);
+            return _h._custom_battery;
+        }
     private:
         // QX_USB_ERR_* when no control transfer may start now (no device, link back-off,
         // budget over), 0 otherwise
@@ -418,6 +430,7 @@ private:
     // generation, the poll task applies it to the bound driver (applyQxSettings())
     char _qx_protocol[QX_PROTOCOL_NAME_MAX] = "";
     bool _qx_novendor = false;
+    bool _qx_one_pack = false; // US-153
     uint32_t _qx_settings_gen = 0;
     uint32_t _qx_settings_applied = 0;
     // Poll task: a new generation of the settings reaches the Q* driver, with no lock held
@@ -427,6 +440,7 @@ private:
     // generation, the poll task hands them to _ups_data (applyPowerNominals())
     float _custom_real_w = 0.0f;
     float _custom_apparent_va = 0.0f;
+    QxBatteryOverrides _custom_battery; // US-153, under _mutex
     uint32_t _power_nominals_gen = 0;
     uint32_t _power_nominals_applied = 0;
     void applyPowerNominals();
@@ -522,6 +536,16 @@ private:
 
     // Stuck control transfer recovered with a USB port power cycle (US-122): poll task only
     PortCyclePolicy _port_cycles;
+    // First step for a stuck control transfer: cancel it on EP0 (US-157): poll task only.
+    // The claim checks once whether the cancel is available on this device (Ep0Cancel).
+    StuckCancelPolicy _stuck_cancel;
+    uint32_t _stat_ep0_cancels = 0;       // EP0 cancels since the boot (not reset by logStats)
+    uint32_t _stat_ep0_cancels_win = 0;   // EP0 cancels of the traffic summary
+    bool _ep0_cancel_ok = false;
+    usb_device_handle_t _ep0_dev = nullptr;
+    uint8_t _ep0_ep_in = 0;
+    bool _ep0_unavailable_logged = false; // the WARN once per boot
+    void noteEp0CancelUnavailable(const char* why);
     // Power on of the root port after any cycle, retried until accepted (issue #78): poll task only
     PortPowerOnRetry _port_power;
     // Q* replies out of step with the commands (US-141): poll task only. The reset runs at
@@ -529,7 +553,10 @@ private:
     QxDesyncPolicy _qx_desync;
     bool _qx_reset_due = false;
 #if defined(NUT_TEST_STUCK_CYCLE) && NUT_TEST_STUCK_CYCLE
-    static const uint32_t TEST_STUCK_EVERY_MS = 90000;
+#ifndef NUT_TEST_STUCK_EVERY_MS
+#define NUT_TEST_STUCK_EVERY_MS 90000 // -DNUT_TEST_STUCK_EVERY_MS=... for a shorter bench run
+#endif
+    static const uint32_t TEST_STUCK_EVERY_MS = NUT_TEST_STUCK_EVERY_MS;
     uint32_t _test_stuck_at = 0;    // last time the pipe was not proven, or a cycle waited
     bool _test_stuck_active = false; // simulated stuck transfer, until the cycle starts
 #endif
@@ -550,6 +577,20 @@ private:
     static const uint32_t TEST_PORT_OFF_MS = 7000; // NUT_TEST_RECONNECT_BRIDGE=2
     uint32_t _test_bridge_at = 0;   // last time the data was not fresh, or a drop-off ran
     uint32_t _test_port_on_at = 0;  // =2: when the port goes on again, 0 = not off
+#endif
+#if defined(NUT_TEST_EP0_CANCEL) && NUT_TEST_EP0_CANCEL
+    // Test build (US-157): every TEST_EP0_CANCEL_EVERY_MS with the pipe proven, the next
+    // control transfer is canceled on EP0 right after its submit (hid_host test hook)
+#ifndef NUT_TEST_EP0_CANCEL_EVERY_MS
+#define NUT_TEST_EP0_CANCEL_EVERY_MS 90000 // -DNUT_TEST_EP0_CANCEL_EVERY_MS=... for a shorter bench run
+#endif
+    static const uint32_t TEST_EP0_CANCEL_EVERY_MS = NUT_TEST_EP0_CANCEL_EVERY_MS;
+    static USBHostUPS* s_test_ep0_owner;
+    static void testEp0CancelHook(usb_device_handle_t dev);
+    void serviceTestEp0Cancel(uint32_t now);
+    uint32_t _test_ep0_at = 0;            // last time the pipe was not proven, or a cancel ran
+    bool _test_ep0_armed = false;         // hook set, waiting for the next control transfer
+    std::atomic<int> _test_ep0_result{-1}; // Ep0CancelResult of the hook, -1 none yet
 #endif
 
     UPSData _ups_data;

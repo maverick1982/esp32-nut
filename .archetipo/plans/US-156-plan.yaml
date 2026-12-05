@@ -1,0 +1,352 @@
+schema: archetipo/plan/v2
+spec_code: US-156
+body: |-
+  ---
+  type: plan
+  title: "US-156: Allocazioni fallite e heap totale nelle diagnostiche, dati della heap nell'export — Piano di implementazione"
+  description: "Piano di implementazione per US-156 (riscritta il 2026-12-04)"
+  tags: [plan, implementation, US-156]
+  ---
+  # US-156: Allocazioni fallite e heap totale nelle diagnostiche, dati della heap nell'export — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-04 (sostituisce il piano dello stesso giorno con il minimo per operazione, tolto dalla spec)
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 2
+
+  Come sviluppatore del firmware voglio che la scheda registri ogni allocazione fallita e che l'export USB Diagnostics contenga i dati della heap, per capire dal file allegato a una issue se la memoria è finita davvero.
+
+  ---
+
+  ## Stato di partenza (verificato nel codice)
+
+  - `src/core/crash_diag.cpp:244-246` scrive in `diagnostics` di `/api/system-status` solo `heap_free` (`esp_get_free_heap_size`), `heap_min_free` (`esp_get_minimum_free_heap_size`) e `heap_largest_block` (`heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)`). L'export `/api/usb/dump` (`web_config_server.cpp:155-184`, scritto da `UsbDiagJson::write` in `lib/WebApi`) non ha nessun dato della heap.
+  - Framework pioarduino 55.03.312-1 = ESP-IDF 5.5.5. `esp_heap_caps.h` di esp32s3, esp32p4 ed esp32p4_es dichiara `heap_caps_register_failed_alloc_callback(esp_alloc_failed_hook_t)` con firma `void(size_t size, uint32_t caps, const char* function_name)` e `heap_caps_get_total_size(uint32_t caps)`.
+  - `crash_diag.cpp` usa già `RTC_NOINIT_ATTR` con magic per i dati che sopravvivono a un riavvio software, e la regola "azzera su POWERON e BROWNOUT" (riga ~144). Il record della TWDT (`include/core/twdt_task_list.h`) è il precedente per la logica pura che gira in un contesto senza heap.
+  - La Web UI non legge i campi heap: nessuna modifica alla UI.
+
+  ---
+
+  ## Soluzione tecnica
+
+  ### 1. Logica pura (`include/core/alloc_fail_record.h`, testata in nativo)
+
+  Stile di `twdt_task_list.h`: POD, `static inline`, nessuna libreria, commenti in inglese.
+
+  - `#define ALLOC_FAIL_TASK_LEN 16` (= `configMAX_TASK_NAME_LEN`), `#define ALLOC_FAIL_MAGIC 0x4E55414Du` ("NUAM").
+  - `struct AllocFailRecord { uint32_t magic; uint32_t count; uint32_t size; uint32_t caps; uint32_t uptime_s; char task[ALLOC_FAIL_TASK_LEN]; };`
+  - `alloc_fail_note(rec, size, caps, task, uptime_s)`: conta saturando a `UINT32_MAX`, salva i dati dell'ultima, copia il nome a mano con limite e `\0` (`nullptr` → `"?"`). Gira nel callback di ESP-IDF: niente `strncpy`/`snprintf`.
+  - `alloc_fail_boot(rec, keep, prev_out, has_prev)`: all'avvio, se `keep` (reset diverso da POWERON e BROWNOUT), magic valido e `count > 0`, copia il record in `prev_out` forzando il `\0` del nome (dopo un'accensione l'RTC contiene spazzatura); poi azzera sempre il record e scrive il magic.
+  - `struct MemWarnLimiter { uint32_t logged_count; uint32_t last_ms; bool any; }` e `mem_warn_due(l, count, now_ms, &not_logged)`: vero se ci sono fallite nuove e (nessuna riga ancora, oppure `now_ms - last_ms >= 60000` con aritmetica senza segno che regge il giro di `millis()`); `not_logged = count - logged_count - 1`.
+
+  ### 2. Istantanea comune (`include/core/mem_diag_data.h`)
+
+  `struct MemDiagData { uint32_t heap_free = 0, heap_min_free = 0, heap_largest_block = 0, heap_total = 0; AllocFailRecord current{}; bool has_previous = false; AllocFailRecord previous{}; };` — la leggono i due scrittori JSON, così system-status ed export non possono divergere.
+
+  ### 3. Formato JSON (uguale nei due scrittori)
+
+  ```json
+  "heap_free": 129900, "heap_min_free": 118200, "heap_largest_block": 65524, "heap_total": 302000,
+  "alloc_failed": {
+    "count": 2,
+    "last": {"size": 8388608, "caps": "0x00001800", "task": "loopTask", "uptime_s": 70},
+    "previous_boot": {"count": 6, "last": {"size": 8388608, "caps": "0x00001800", "task": "loopTask", "uptime_s": 110}}
+  }
+  ```
+
+  Regole: `last` solo con `count > 0`; `previous_boot` solo con `has_previous` (e allora ha sempre `last`); `caps` come stringa esadecimale a 8 cifre (`"0x%08lX"`), leggibile contro le costanti `MALLOC_CAP_*`.
+
+  - **`WebApiJson::memDiagJson(JsonObject out, const MemDiagData&)`** (`lib/WebApi`, nativo) scrive le chiavi sopra dentro `out`. In `/api/system-status` `out` è `diagnostics`: le tre righe heap di `CrashDiag::fillJson` (`crash_diag.cpp:243-246`) passano qui, una sola fonte. Cambia solo l'ordine delle chiavi in `diagnostics` (nessun client ne dipende).
+  - **Export:** `UsbDiagJson::write(const UsbDiagSnapshot&, ChunkWriter&, const MemDiagData* mem = nullptr)`. Con `mem` aggiunge in coda, dopo l'ultima sezione e prima della `}` finale, l'oggetto `"memory"` con le stesse chiavi e lo stesso ordine, scritto con gli helper esistenti (`key`, `num`, `str`, `raw`, `newline`: rientro e CRLF di ArduinoJson). Con `nullptr` l'uscita resta byte per byte quella di oggi, quindi i test storici di `test_usb_diag_json` non cambiano. `UsbDiagSnapshot` non cambia: la libreria USBHostUPS non dipende da MemDiag.
+
+  ### 4. Modulo firmware `MemDiag` (`include/core/mem_diag.h`, `src/core/mem_diag.cpp`)
+
+  - **Dati:** `static RTC_NOINIT_ATTR AllocFailRecord s_alloc;` in RTC; in DRAM `s_prev`, `s_has_prev`, `s_limiter`, `portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED`.
+  - **`MemDiag::begin()`**, in `setup()` subito dopo `CrashDiag::begin()` (`main.cpp:151`): `esp_reset_reason_t r = esp_reset_reason(); bool keep = r != ESP_RST_POWERON && r != ESP_RST_BROWNOUT;` (stessa regola del contatore dei riavvii), `alloc_fail_boot(&s_alloc, keep, &s_prev, &s_has_prev)`, poi `heap_caps_register_failed_alloc_callback(onAllocFailed)`. Un crash (PANIC, TASK_WDT) rientra in `keep`: è il caso che interessa, un'allocazione fallita che fa abortire.
+  - **Callback** `static void IRAM_ATTR onAllocFailed(size_t size, uint32_t caps, const char*)`: `portENTER_CRITICAL_SAFE(&s_lock)`, `alloc_fail_note(&s_alloc, size, caps, pcTaskGetName(NULL), (uint32_t)(esp_timer_get_time() / 1000000))`, `portEXIT_CRITICAL_SAFE(&s_lock)`. Nient'altro: niente log, niente heap. `pcTaskGetName(NULL)` restituisce il nome nel TCB senza allocare; `esp_timer_get_time()` è sicura anche da ISR. Due core che falliscono insieme sono serializzati dallo spinlock.
+  - **`MemDiag::logBootInfo()`**, subito dopo `CrashDiag::logBootInfo()` (`main.cpp:164`): con `s_has_prev`, `WARN [MEM] Before the restart: %u allocations failed, last %u B, caps 0x%08lx, task '%s', uptime %u s`.
+  - **`MemDiag::loop(uint32_t now_ms)`**, nel `loop()` di `main.cpp`: copia sotto lock `count` e dati dell'ultima; se `mem_warn_due(...)` → `AppLogger::log("WARN", "[MEM] Allocation failed: %u B, caps 0x%08lx, task '%s', uptime %u s")` con in coda ` (%u not logged)` solo se `not_logged > 0`. Il log alloca, per questo sta qui e mai nel callback.
+  - **`MemDiag::snapshot(MemDiagData&)`**: `esp_get_free_heap_size()`, `esp_get_minimum_free_heap_size()`, `heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)`, `heap_caps_get_total_size(MALLOC_CAP_8BIT)`, copie dei record sotto lock. Le capacità di `heap_free` e `heap_min_free` restano quelle di oggi (MALLOC_CAP_DEFAULT) per non spostare i numeri confrontati con le prove precedenti; `heap_total` usa MALLOC_CAP_8BIT come chiede il criterio 1.
+  - **Build di prova** `MEM_DIAG_FAIL_TEST` (in nessun ambiente di `platformio.ini`, si accende con `PLATFORMIO_BUILD_FLAGS=-DMEM_DIAG_FAIL_TEST`): in `MemDiag::loop()`, da 60 s di uptime, ogni 10 s per 6 volte `void* p = heap_caps_malloc(8 * 1024 * 1024, MALLOC_CAP_8BIT); free(p);`. Zero byte nelle build normali; il codice resta per ripetere la prova.
+  - **Collegamento:** `handleSystemStatus()` (`web_config_server.cpp:922`), dopo `CrashDiag::fillJson(...)`: `MemDiagData m; MemDiag::snapshot(m); WebApiJson::memDiagJson(doc["diagnostics"].as<JsonObject>(), m);`. Export: dopo `snapshotUSBDiagnostics(snap)`, `MemDiagData mem; MemDiag::snapshot(mem);` e `UsbDiagJson::write(snap, writer, &mem)`.
+
+  ### Alternative scartate
+
+  - Minimo per operazione con `heap_caps_monitor_local_minimum_free_size_*`: tolto dalla spec il 2026-12-04 (vedi Assunzioni della spec), da riprendere con il log MQTT (#69).
+  - Scrivere il log dal callback: `AppLogger` alloca stringhe, e il callback arriva proprio quando la memoria manca.
+  - Salvare il record in NVS: scrittura in flash nel momento sbagliato; l'RTC basta per i riavvii software e i crash, che sono i casi da vedere.
+
+  ---
+
+  ## Strategia di test
+
+  - **Nativi (Unity, `env:native`).** Nuova suite `test/test_mem_diag`: registrazione (conteggio, saturazione, nome lungo troncato e terminato con canary, `task == nullptr`), passaggio al boot (magic valido + reset software → avvio precedente; POWERON, magic sbagliato o count 0 → niente; spazzatura RTC → copia sicura), limitatore (prima riga subito, seconda entro 60 s trattenuta, riga dopo 60 s con il numero delle non scritte, giro di `millis()`, nessuna riga senza fallite nuove). In `test/test_web_api`: `memDiagJson` vuoto e completo. In `test/test_usb_diag_json`: export con `memory` per ogni dimensione di buffer (JSON valido, `memory` ultima chiave, valori uguali a `memDiagJson`), export senza `mem` invariato.
+  - **Build:** tutti gli ambienti firmware e la build di prova (solo S3).
+  - **E2E (Playwright, regressione).** La UI non cambia: suite completa `npx playwright test` verde, nessuno scenario nuovo, nessun mock da aggiornare. La Dimostrazione è JSON più una prova sul campo, non un incremento filmabile: nessun video dimostrativo previsto.
+  - **Sul campo (Eaton 3S, solo dopo il sì esplicito dell'utente, installazione via OTA dal browser).** (1) build normale: `heap_total` e `alloc_failed.count` 0 in system-status; export con oggetto `memory`. (2) build di prova: dopo circa 2 min `count` 6, `last.size` 8388608, task `loopTask`; nel System Log righe `WARN [MEM] Allocation failed` a distanza di almeno 60 s, con il numero delle non scritte; stesso dato nell'export; Restart dalla Web UI → `alloc_failed.previous_boot` e riga `[MEM] Before the restart` al boot. (3) di nuovo build normale, `count` 0 a riposo. Numeri nella spec (criterio 7) e in `docs/test-results/US-156/` (solo locale).
+
+  ---
+
+  ## Note
+
+  - **Rischio — fallimenti attesi:** un componente che chiede capacità che la scheda non ha (es. `MALLOC_CAP_SPIRAM` su un S3 senza PSRAM) e poi ripiega farebbe salire il contatore senza un vero problema. `heap_caps_malloc_prefer` chiama il callback solo al fallimento finale, ma una chiamata diretta lo farebbe scattare. Le `caps` registrate permettono di riconoscerlo; se `count` non è 0 a riposo sull'Eaton si riporta all'utente prima di filtrare.
+  - **Un solo callback:** ESP-IDF tiene un solo hook, la registrazione sostituisce. Nel firmware nessun altro lo registra (grep su `src`, `lib`, `include`).
+  - **Fuori ambito:** minimo per operazione, build di profilazione con `custom_sdkconfig`, permesso unico tra le operazioni pesanti, ADR del budget di memoria, Web UI. Manuale utente fuori dal piano.
+tasks:
+  - id: TASK-01
+    title: Record delle allocazioni fallite e limitatore delle righe (include/core/alloc_fail_record.h)
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** logica pura, header-only, del record delle allocazioni fallite (scritto dal callback di ESP-IDF e tenuto in RTC) e del limite di una riga WARN ogni 60 s.
+
+      **Leggi:** `include/core/twdt_task_list.h` (stile: POD, `static inline`, copia a mano senza libreria); sezione 1 del piano.
+
+      **Modifica:** crea `include/core/alloc_fail_record.h` con:
+      - `#define ALLOC_FAIL_TASK_LEN 16`, `#define ALLOC_FAIL_MAGIC 0x4E55414Du`, `#define MEM_WARN_INTERVAL_MS 60000u`
+      - `struct AllocFailRecord { uint32_t magic; uint32_t count; uint32_t size; uint32_t caps; uint32_t uptime_s; char task[ALLOC_FAIL_TASK_LEN]; };`
+      - `static inline void alloc_fail_note(AllocFailRecord* r, uint32_t size, uint32_t caps, const char* task, uint32_t uptime_s)`: `r == nullptr` → return; `if (r->count < UINT32_MAX) r->count++`; salva size, caps, uptime; copia `task` (o `"?"`) con un ciclo fino a `ALLOC_FAIL_TASK_LEN - 1` caratteri e `\0` finale.
+      - `static inline void alloc_fail_boot(AllocFailRecord* rec, bool keep, AllocFailRecord* prev_out, bool* has_prev)`: `ok = keep && rec->magic == ALLOC_FAIL_MAGIC && rec->count > 0`; se `ok` copia i campi in `prev_out` e forza `prev_out->task[ALLOC_FAIL_TASK_LEN - 1] = '\0'`; `*has_prev = ok`; poi azzera `rec` campo per campo e `rec->magic = ALLOC_FAIL_MAGIC`. Puntatori nulli gestiti.
+      - `struct MemWarnLimiter { uint32_t logged_count; uint32_t last_ms; bool any; };`
+      - `static inline bool mem_warn_due(MemWarnLimiter* l, uint32_t count, uint32_t now_ms, uint32_t* not_logged)`: falso se `count <= l->logged_count`; falso se `l->any && (uint32_t)(now_ms - l->last_ms) < MEM_WARN_INTERVAL_MS`; altrimenti `*not_logged = count - l->logged_count - 1`, aggiorna `logged_count`, `last_ms`, `any = true` e restituisce vero.
+      - Commento in testa (US-156): perché RTC, perché niente heap né log nel callback, regola del boot.
+
+      **Passi:** 1) scrivi l'header; 2) compila con la suite di TASK-02.
+
+      **Verifica:** `pio test -e native -f test_mem_diag` (dopo TASK-02).
+
+      **Fatto quando:** l'header compila in nativo e nel firmware senza dipendenze.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - include/core/alloc_fail_record.h — nuovo, logica pura
+
+      ## Criteri di Completamento
+      - [ ] `alloc_fail_note` non usa librerie, non scrive oltre `task` e termina sempre il nome
+      - [ ] `alloc_fail_boot` conserva il record solo con `keep`, magic valido e count > 0, e lo riarma sempre
+      - [ ] `mem_warn_due` regge il giro di `millis()` e conta le righe non scritte
+      - [ ] Nessuna dipendenza da FreeRTOS, Arduino o heap
+    ref: TASK-01
+  - id: TASK-02
+    title: Test nativi del record e del limitatore (test/test_mem_diag)
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire `alloc_fail_note`, `alloc_fail_boot` e `mem_warn_due` (criterio 6).
+
+      **Leggi:** `test/test_twdt_task_list/test_main.cpp`, `test/test_task_stacks/test_main.cpp` (struttura, canary); `include/core/alloc_fail_record.h`.
+
+      **Modifica:** crea `test/test_mem_diag/test_main.cpp` con almeno:
+      - note: count 0→1→2 con i dati dell'ultima aggiornati; count `UINT32_MAX` resta tale; nome di 30 caratteri troncato a 15 + `\0`, con un canary dopo il record (struct contenitore) intatto; `task = nullptr` → `"?"`;
+      - boot: magic valido + `keep` + count 3 → `has_prev` vero, valori copiati, record azzerato con il magic; `keep = false` → `has_prev` falso e record riarmato; magic sbagliato → falso; count 0 → falso; record di spazzatura (`memset` 0xA5 e magic valido) → nome di `prev` terminato;
+      - limiter: prima fallita a 1000 ms → vero, not_logged 0; seconda a 11000 → falso; terza a 61001 → vero, not_logged 1; nessuna fallita nuova a 200000 → falso; giro di millis (`last_ms = 0xFFFFF000`, now `0x0000F000`, intervallo > 60 s) → vero.
+
+      **Passi:** 1) scrivi la suite; 2) esegui con `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native -f test_mem_diag`.
+
+      **Verifica:** suite verde.
+
+      **Fatto quando:** tutti i casi passano.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_mem_diag/test_main.cpp — nuova suite
+
+      ## Criteri di Completamento
+      - [ ] Casi di note, boot e limiter presenti e verdi
+      - [ ] Canary che dimostra l'assenza di overflow sul nome
+    ref: TASK-02
+  - id: TASK-03
+    title: Istantanea comune e scrittori JSON (memDiagJson, oggetto memory dell'export)
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** un solo formato JSON per heap e allocazioni fallite, scritto in `/api/system-status` (ArduinoJson) e nell'export (ChunkWriter, senza JsonDocument).
+
+      **Leggi:** sezioni 2 e 3 del piano (forma esatta e regole); `lib/WebApi/src/WebApiJson.h:242` e l'implementazione di `taskStacksJson` (precedente); `lib/WebApi/src/UsbDiagJson.h` e `.cpp` (helper in testa al file, `write()` dalla riga ~300, sezione `serial`).
+
+      **Modifica:**
+      - crea `include/core/mem_diag_data.h`: include `core/alloc_fail_record.h` e definisce `struct MemDiagData` come nel piano.
+      - `lib/WebApi/src/WebApiJson.h/.cpp`: `#include "core/mem_diag_data.h"`; `static void memDiagJson(JsonObject out, const MemDiagData& m);` che scrive `heap_free`, `heap_min_free`, `heap_largest_block`, `heap_total`, poi `alloc_failed` con `count`, `last` (solo con count > 0: `size`, `caps` come `"0x%08lX"`, `task`, `uptime_s`) e `previous_boot` (solo con `has_previous`: `count` e `last`).
+      - `lib/WebApi/src/UsbDiagJson.h/.cpp`: firma `static void write(const UsbDiagSnapshot& s, ChunkWriter& w, const MemDiagData* mem = nullptr);`; con `mem` aggiungi `key(w, 1, "memory", false)` dopo l'ultima sezione e prima della `}` finale, stesse chiavi e stesso ordine di `memDiagJson`. Aggiorna il commento in testa all'header (US-156). Con `nullptr` nessun byte cambia.
+
+      **Passi:** 1) header dati; 2) `memDiagJson`; 3) oggetto `memory`; 4) compila con TASK-04.
+
+      **Verifica:** `pio test -e native -f test_web_api -f test_usb_diag_json` (dopo TASK-04).
+
+      **Fatto quando:** i due scrittori producono lo stesso albero JSON.
+
+      **Blocchi:** se `test_usb_diag_json` non linka `WebApiJson.cpp`, il confronto di TASK-04 usa valori attesi scritti a mano.
+
+      ## File Coinvolti
+      - include/core/mem_diag_data.h — nuovo, istantanea comune
+      - lib/WebApi/src/WebApiJson.h — dichiarazione `memDiagJson`
+      - lib/WebApi/src/WebApiJson.cpp — implementazione
+      - lib/WebApi/src/UsbDiagJson.h — firma con `mem` opzionale, commento
+      - lib/WebApi/src/UsbDiagJson.cpp — oggetto `memory`
+
+      ## Criteri di Completamento
+      - [ ] Forma JSON del piano in entrambi gli scrittori
+      - [ ] Export senza `mem` identico byte per byte a oggi
+      - [ ] Nessun JsonDocument nell'export
+    ref: TASK-03
+  - id: TASK-04
+    title: Test nativi dei due scrittori JSON
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare la forma JSON e la coerenza tra system-status ed export (criterio 5).
+
+      **Leggi:** `test/test_web_api/test_main.cpp` (casi di `taskStacksJson`); `test/test_usb_diag_json/test_main.cpp` (`BUFFER_SIZES`, lettura dell'uscita).
+
+      **Modifica:**
+      - `test/test_web_api/test_main.cpp`: `memDiagJson` con (a) nessuna fallita: `alloc_failed` = `{"count": 0}`, niente `last` né `previous_boot`, quattro valori heap presenti; (b) count 2 con ultima e avvio precedente: `caps` = `"0x00001800"`, nome del task, `previous_boot.count` e `previous_boot.last`.
+      - `test/test_usb_diag_json/test_main.cpp`: con il `MemDiagData` di (b), per ogni dimensione di `BUFFER_SIZES`: uscita JSON valida, `memory` è l'ultima chiave, valori uguali all'oggetto di `memDiagJson` (o ai valori attesi a mano, vedi Blocchi di TASK-03). I test storici senza `mem` restano invariati e verdi.
+
+      **Passi:** 1) aggiungi i casi; 2) esegui le due suite.
+
+      **Verifica:** `pio test -e native -f test_web_api -f test_usb_diag_json` verde.
+
+      **Fatto quando:** le due suite passano.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_web_api/test_main.cpp — casi di `memDiagJson`
+      - test/test_usb_diag_json/test_main.cpp — export con oggetto `memory`
+
+      ## Criteri di Completamento
+      - [ ] Casi senza e con fallite di `memDiagJson` verdi
+      - [ ] Export con `memory` valido per tutte le dimensioni di buffer
+      - [ ] Test storici dell'export invariati
+    ref: TASK-04
+  - id: TASK-05
+    title: Modulo firmware MemDiag e collegamento a system-status ed export
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** registrare il callback delle allocazioni fallite, tenere il record in RTC, scrivere le righe `[MEM]` ed esporre i dati in `/api/system-status` e nell'export.
+
+      **Leggi:** sezione 4 del piano (contratto completo); `src/core/crash_diag.cpp` (RTC_NOINIT, regola POWERON/BROWNOUT a riga ~144, `fillJson` righe 234-266); `src/core/main.cpp:151-165` e il `loop()` da riga 361; `src/network/web_config_server.cpp:155-184` e `:910-930`.
+
+      **Modifica:**
+      - crea `include/core/mem_diag.h`: namespace `MemDiag` con `void begin();`, `void logBootInfo();`, `void loop(uint32_t now_ms);`, `void snapshot(MemDiagData& out);`.
+      - crea `src/core/mem_diag.cpp`: `static RTC_NOINIT_ATTR AllocFailRecord s_alloc;`, `s_prev`, `s_has_prev`, `s_limiter`, `portMUX_TYPE s_lock`; callback `static void IRAM_ATTR onAllocFailed(size_t, uint32_t, const char*)` con solo `portENTER_CRITICAL_SAFE` / `alloc_fail_note(..., pcTaskGetName(NULL), esp_timer_get_time() / 1000000)` / `portEXIT_CRITICAL_SAFE`; `begin()` con `esp_reset_reason()`, regola keep, `alloc_fail_boot`, `heap_caps_register_failed_alloc_callback`; `logBootInfo()` con la riga `WARN [MEM] Before the restart: ...`; `loop()` con `mem_warn_due` e la riga `WARN [MEM] Allocation failed: ... (N not logged)`; `snapshot()`; blocco `#ifdef MEM_DIAG_FAIL_TEST` in `loop()` (da 60 s, ogni 10 s, 6 volte `heap_caps_malloc(8 * 1024 * 1024, MALLOC_CAP_8BIT)` + `free`). Testi esatti nel piano.
+      - `src/core/main.cpp`: `MemDiag::begin()` subito dopo `CrashDiag::begin()`, `MemDiag::logBootInfo()` subito dopo `CrashDiag::logBootInfo()`, `MemDiag::loop(now)` nel `loop()`.
+      - `src/core/crash_diag.cpp`: togli le righe heap da `fillJson` (commento "review S6" compreso, che va spostato in `memDiagJson` o in `mem_diag.cpp`) e l'include di `esp_heap_caps.h` se resta inutile.
+      - `src/network/web_config_server.cpp`: `#include "core/mem_diag.h"`; in `handleSystemStatus()` dopo `CrashDiag::fillJson(...)` `MemDiagData m; MemDiag::snapshot(m); WebApiJson::memDiagJson(doc["diagnostics"].as<JsonObject>(), m);` (stesso oggetto di CrashDiag, non un `to<>()` che lo sostituirebbe); nell'export dopo `snapshotUSBDiagnostics(snap)` `MemDiagData mem; MemDiag::snapshot(mem);` e `UsbDiagJson::write(snap, writer, &mem)`.
+
+      **Passi:** 1) header e cpp; 2) collegamenti; 3) `~/.platformio/penv/Scripts/pio.exe run -e esp32-s3-standard`; 4) stessa build con `PLATFORMIO_BUILD_FLAGS=-DMEM_DIAG_FAIL_TEST`.
+
+      **Verifica:** le due build S3 compilano; `pio test -e native` verde.
+
+      **Fatto quando:** il firmware compila, il callback non chiama log né heap, `diagnostics` ed export portano i nuovi campi.
+
+      **Blocchi:** se `pcTaskGetName` o `portENTER_CRITICAL_SAFE` non sono disponibili con questo core, fermarsi e riportare (non sostituirli con chiamate che allocano).
+
+      ## File Coinvolti
+      - include/core/mem_diag.h — nuovo, API del modulo
+      - src/core/mem_diag.cpp — nuovo, collegamento con ESP-IDF
+      - src/core/main.cpp — begin, logBootInfo, loop
+      - src/core/crash_diag.cpp — via le righe heap da fillJson
+      - src/network/web_config_server.cpp — system-status ed export
+
+      ## Criteri di Completamento
+      - [ ] Callback in IRAM senza log, heap né lock bloccanti
+      - [ ] Record in RTC: sopravvive a riavvio software e crash, azzerato a POWERON e BROWNOUT
+      - [ ] Riga WARN al boot con l'avvio precedente e al massimo una riga `Allocation failed` ogni 60 s
+      - [ ] `diagnostics` ed export con heap_total e alloc_failed
+      - [ ] Build normale e build di prova compilano
+    ref: TASK-05
+  - id: TASK-06
+    title: 'Regressione completa: nativi, build, Playwright'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-04
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** criterio 6 della spec: tutto verde prima della prova sul campo.
+
+      **Leggi:** memoria di progetto sui test nativi (toolchain MinGW nel PATH, gruppi in parallelo).
+
+      **Modifica:** nessuna, salvo correzioni dei fallimenti dovuti a US-156.
+
+      **Passi:**
+      1. `PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH" ~/.platformio/penv/Scripts/pio.exe test -e native` e `-e native-arduino-nano-esp32`.
+      2. Build di tutti gli ambienti firmware di `platformio.ini` (S3, Nano, P4) e della build di prova su S3.
+      3. `npx playwright test` (suite completa).
+
+      **Verifica:** tre passi verdi; numeri (test passati, dimensioni delle immagini) annotati per la spec.
+
+      **Fatto quando:** nessun fallimento.
+
+      **Blocchi:** un fallimento non legato a US-156 si riporta all'utente invece di correggerlo di propria iniziativa.
+
+      ## File Coinvolti
+      - test/ — esecuzione di tutte le suite native
+      - e2e/ — esecuzione della suite Playwright
+
+      ## Criteri di Completamento
+      - [ ] Nativi verdi in entrambi gli ambienti
+      - [ ] Tutte le immagini compilano, build di prova inclusa
+      - [ ] Playwright verde
+    ref: TASK-06
+  - id: TASK-07
+    title: Prova sull'Eaton 3S e numeri nella spec
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-06
+    body: |-
+      ## Descrizione
+      **Obiettivo:** criterio 7 della spec, con i valori reali.
+
+      **Leggi:** "Sul campo" nella Strategia di test del piano; memorie: sì esplicito prima delle prove sull'UPS reale, credenziali OTA (mai stamparle), installazione via OTA dal browser.
+
+      **Modifica:** corpo della spec US-156 (`.archetipo/specs/US-156.yaml`, con `archetipo spec update`) con i numeri; `docs/test-results/US-156/field.md` (solo locale).
+
+      **Passi:**
+      1. Chiedere il sì esplicito all'utente; senza, fermarsi.
+      2. Build normale via OTA: `/api/system-status` con `heap_total` e `alloc_failed.count` 0; export dalla Web UI con oggetto `memory`.
+      3. Build `MEM_DIAG_FAIL_TEST` via OTA: dopo circa 2 min `count` 6, `last.size` 8388608, task `loopTask`; nel System Log righe `WARN [MEM] Allocation failed` distanziate di almeno 60 s con il numero delle non scritte; stessi dati nell'export. Restart dalla Web UI → `alloc_failed.previous_boot` e riga `[MEM] Before the restart` al boot.
+      4. Di nuovo build normale via OTA; `count` 0 a riposo (se non lo è, riportare le `caps` all'utente prima di filtrare).
+      5. Scrivere i numeri nella spec e nel file dei risultati.
+
+      **Verifica:** valori presenti in system-status ed export; contatore e righe come attese; scheda sulla build normale.
+
+      **Fatto quando:** numeri riportati nella spec, scheda sulla build normale.
+
+      **Blocchi:** niente sì dell'utente → nessuna prova; riavvio inatteso o `reset_reason` di crash → fermarsi e riportare.
+
+      ## File Coinvolti
+      - .archetipo/specs/US-156.yaml — numeri della prova nel corpo della spec
+      - docs/test-results/US-156/field.md — risultati (solo locale)
+
+      ## Criteri di Completamento
+      - [ ] Sì esplicito dell'utente prima di toccare la scheda
+      - [ ] Build di prova: contatore, righe WARN, export e avvio precedente verificati
+      - [ ] Scheda di nuovo sulla build normale
+    ref: TASK-07

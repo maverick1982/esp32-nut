@@ -10,6 +10,7 @@
 #include "ChunkWriter.h"
 #include "UsbDiagJson.h"
 #include "UsbDiagSnapshot.h"
+#include "WebApiJson.h"
 
 // Export senza JsonDocument (US-096): UsbDiagJson::write() deve produrre gli stessi byte di
 // serializeJsonPretty del documento che costruiva USBHostUPS::buildUSBDiagnostics()
@@ -65,6 +66,7 @@ static void buildReferenceDoc(const UsbDiagSnapshot& s, JsonDocument& doc, bool 
     link["input_watchdog"] = s.input_watchdog;
     link["port_cycles"] = s.port_cycles;
     link["port_off_refused"] = s.port_off_refused;
+    link["ep0_cancels"] = s.ep0_cancels; // US-157, after port_off_refused
     link["incomplete_input_reports"] = s.incomplete_input_reports;
     link["ep_in_mps"] = s.ep_in_mps;
 
@@ -274,8 +276,21 @@ void test_numeric_limits(void) {
     s.input_recoveries = UINT8_MAX;
     s.port_cycles = UINT32_MAX;
     s.port_off_refused = UINT32_MAX;
+    s.ep0_cancels = UINT32_MAX;
     s.incomplete_input_reports = UINT32_MAX;
     s.ep_in_mps = UINT16_MAX;
+    assertSameAsReference(s);
+}
+
+// US-157: the EP0 cancels since the boot, after the refused port power offs (US-159)
+void test_ep0_cancels_follow_port_off_refused(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    s.port_cycles = 3;
+    s.port_off_refused = 2;
+    s.ep0_cancels = 40;
+    std::string got = writeChunked(s, 64);
+    TEST_ASSERT_TRUE(got.find("\"port_cycles\": 3,\r\n    \"port_off_refused\": 2,\r\n    \"ep0_cancels\": 40,\r\n")
+                     != std::string::npos);
     assertSameAsReference(s);
 }
 
@@ -457,12 +472,52 @@ void test_qx_without_driver(void) {
     TEST_ASSERT_TRUE(got.find("\"failed\": 0\r\n  },\r\n  \"qx\": {\r\n    \"transport\": \"krauler\",\r\n"
                               "    \"protocol\": \"\",\r\n    \"probe\": \"\",\r\n    \"tries\": 0,\r\n"
                               "    \"failed_cycles\": 0,\r\n    \"retry_ms\": 0,\r\n    \"forced_protocol\": \"\",\r\n"
-                              "    \"novendor\": false,\r\n    \"langid_fix\": \"\",\r\n"
+                              "    \"novendor\": false,\r\n"
+                              "    \"battery_voltage_reports_one_pack\": false,\r\n    \"battery_packs\": 1,\r\n"
+                              "    \"battery_packs_source\": \"none\",\r\n    \"battery_voltage_nominal\": null,\r\n"
+                              "    \"battery_voltage_low\": null,\r\n    \"battery_voltage_high\": null,\r\n"
+                              "    \"battery_custom\": [],\r\n    \"langid_fix\": \"\",\r\n"
                               "    \"exchanges\": []\r\n  },\r\n  \"scenarios\": [") != std::string::npos);
     JsonDocument doc;
     TEST_ASSERT_TRUE(deserializeJson(doc, got) == DeserializationError::Ok);
     TEST_ASSERT_EQUAL_STRING("krauler", doc["qx"]["transport"]);
     TEST_ASSERT_EQUAL(0, (int)doc["qx"]["exchanges"].size());
+    // US-153: unknown voltages as null, no custom key
+    TEST_ASSERT_TRUE(doc["qx"]["battery_voltage_nominal"].isNull());
+    TEST_ASSERT_EQUAL(0, (int)doc["qx"]["battery_custom"].size());
+}
+
+// US-153: the flag, the packs with their source, the voltages used and the custom keys
+void test_qx_battery_values(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    s.qx.present = true;
+    s.qx.transport = "cypress";
+    s.qx.novendor = true;
+    s.qx.one_pack = true;
+    s.qx.battery_packs = 36;
+    s.qx.packs_source = "detected";
+    s.qx.volt_nominal = 12;
+    s.qx.volt_low = 10.4;
+    s.qx.volt_high = 13.6;
+    s.qx.battery_custom.push_back("battery.voltage.nominal");
+    s.qx.battery_custom.push_back("battery.voltage.low");
+    std::string got = writeChunked(s, 1);
+    TEST_ASSERT_TRUE(got.find("    \"novendor\": true,\r\n    \"battery_voltage_reports_one_pack\": true,\r\n"
+                              "    \"battery_packs\": 36,\r\n    \"battery_packs_source\": \"detected\",\r\n"
+                              "    \"battery_voltage_nominal\": 12,\r\n    \"battery_voltage_low\": 10.4,\r\n"
+                              "    \"battery_voltage_high\": 13.6,\r\n"
+                              "    \"battery_custom\": [\"battery.voltage.nominal\", \"battery.voltage.low\"],\r\n"
+                              "    \"langid_fix\"") != std::string::npos);
+    for (size_t cap : BUFFER_SIZES) TEST_ASSERT_TRUE(writeChunked(s, cap) == got);
+    JsonDocument doc;
+    TEST_ASSERT_TRUE(deserializeJson(doc, got) == DeserializationError::Ok);
+    JsonObject q = doc["qx"];
+    TEST_ASSERT_TRUE(q["battery_voltage_reports_one_pack"].as<bool>());
+    TEST_ASSERT_EQUAL(36, q["battery_packs"].as<int>());
+    TEST_ASSERT_EQUAL_STRING("detected", q["battery_packs_source"]);
+    TEST_ASSERT_EQUAL_FLOAT(10.4f, q["battery_voltage_low"].as<float>());
+    TEST_ASSERT_EQUAL(2, (int)q["battery_custom"].size());
+    TEST_ASSERT_EQUAL_STRING("battery.voltage.low", q["battery_custom"][1]);
 }
 
 // Uno scambio riuscito e uno in timeout: escape di \r, esadecimale maiuscolo separato da
@@ -559,7 +614,11 @@ void test_qx_langid_fix_and_string_failure(void) {
     s.qx.sf_answer_length = -9;
 
     std::string got = writeChunked(s, 7);
-    TEST_ASSERT_TRUE(got.find("    \"novendor\": false,\r\n    \"langid_fix\": \"0x0409\",\r\n"
+    TEST_ASSERT_TRUE(got.find("    \"novendor\": false,\r\n"
+                              "    \"battery_voltage_reports_one_pack\": false,\r\n    \"battery_packs\": 1,\r\n"
+                              "    \"battery_packs_source\": \"none\",\r\n    \"battery_voltage_nominal\": null,\r\n"
+                              "    \"battery_voltage_low\": null,\r\n    \"battery_voltage_high\": null,\r\n"
+                              "    \"battery_custom\": [],\r\n    \"langid_fix\": \"0x0409\",\r\n"
                               "    \"string_failure\": {\r\n      \"index\": 3,\r\n      \"result\": -1,\r\n"
                               "      \"langids_length\": 4,\r\n      \"langids_hex\": \"04 03 00 00\",\r\n"
                               "      \"answer_length\": -9,\r\n      \"answer_hex\": \"\"\r\n    },\r\n"
@@ -676,8 +735,78 @@ void test_serial_after_qx(void) {
     TEST_ASSERT_TRUE(deserializeJson(doc, got) == DeserializationError::Ok);
 }
 
+// US-156: the "memory" object, only when the caller passes the heap figures
+static MemDiagData memData() {
+    MemDiagData m;
+    m.heap_free = 129900;
+    m.heap_min_free = 118200;
+    m.heap_largest_block = 65524;
+    m.heap_total = 302000;
+    alloc_fail_note(&m.current, 8388608, 0x1800, "loopTask", 70);
+    alloc_fail_note(&m.current, 8388608, 0x1800, "loopTask", 80);
+    m.has_previous = true;
+    alloc_fail_note(&m.previous, 4096, 0x0804, "ups_poll", 110);
+    return m;
+}
+
+static std::string writeChunkedWithMemory(const UsbDiagSnapshot& s, size_t cap, const MemDiagData& m) {
+    std::string out;
+    std::vector<char> buf(cap);
+    ChunkWriter w(buf.data(), cap, [&out](const char* data, size_t n) { out.append(data, n); });
+    UsbDiagJson::write(s, w, &m);
+    w.flush();
+    return out;
+}
+
+void test_memory_absent_keeps_the_export(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    TEST_ASSERT_TRUE(writeChunked(s, 64).find("\"memory\"") == std::string::npos);
+    assertSameAsReference(s);
+}
+
+void test_memory_section_same_keys_as_system_status(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    s.serial = serialSection();
+    s.serial.interfaces.clear();
+    const MemDiagData m = memData();
+    JsonDocument ref;
+    WebApiJson::memDiagJson(ref.to<JsonObject>(), m);
+    std::string expected;
+    serializeJson(ref, expected);
+    for (size_t cap : BUFFER_SIZES) {
+        std::string got = writeChunkedWithMemory(s, cap, m);
+        JsonDocument doc;
+        TEST_ASSERT_TRUE(deserializeJson(doc, got) == DeserializationError::Ok);
+        std::string memory;
+        serializeJson(doc["memory"], memory);
+        TEST_ASSERT_EQUAL_STRING(expected.c_str(), memory.c_str());
+        TEST_ASSERT_EQUAL_STRING("0x00001800", doc["memory"]["alloc_failed"]["last"]["caps"]);
+        // Between the optional sections and the scenarios
+        const size_t serial = got.find("\"serial\": {");
+        const size_t memory_at = got.find("\"memory\": {");
+        const size_t scenarios = got.find("\"scenarios\": [");
+        TEST_ASSERT_TRUE(serial < memory_at && memory_at < scenarios);
+    }
+}
+
+void test_memory_section_layout(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    MemDiagData m = memData();
+    m.current = AllocFailRecord{};
+    m.has_previous = false;
+    std::string got = writeChunkedWithMemory(s, 7, m);
+    TEST_ASSERT_TRUE_MESSAGE(got.find(
+        "  \"memory\": {\r\n    \"heap_free\": 129900,\r\n    \"heap_min_free\": 118200,\r\n"
+        "    \"heap_largest_block\": 65524,\r\n    \"heap_total\": 302000,\r\n"
+        "    \"alloc_failed\": {\r\n      \"count\": 0\r\n    }\r\n  },\r\n  \"scenarios\"") != std::string::npos,
+        "memory object layout without failures");
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
+    RUN_TEST(test_memory_absent_keeps_the_export);
+    RUN_TEST(test_memory_section_same_keys_as_system_status);
+    RUN_TEST(test_memory_section_layout);
     RUN_TEST(test_eaton_fixture_same_bytes);
     RUN_TEST(test_empty_snapshot_same_bytes);
     RUN_TEST(test_escaped_strings_same_bytes);
@@ -687,6 +816,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_odd_descriptor_and_line_breaks);
     RUN_TEST(test_reports_edge_cases);
     RUN_TEST(test_numeric_limits);
+    RUN_TEST(test_ep0_cancels_follow_port_off_refused);
     RUN_TEST(test_without_read_only_export_read_is_added);
     RUN_TEST(test_on_demand_report);
     RUN_TEST(test_empty_on_demand_report);
@@ -696,6 +826,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_low_battery_absent_when_off);
     RUN_TEST(test_low_battery_when_on);
     RUN_TEST(test_qx_without_driver);
+    RUN_TEST(test_qx_battery_values);
     RUN_TEST(test_qx_two_exchanges);
     RUN_TEST(test_qx_control_bytes_and_truncated);
     RUN_TEST(test_qx_langid_fix_and_string_failure);

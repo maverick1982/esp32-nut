@@ -3,6 +3,7 @@
 #include "network/web_config_server.h"
 #include "core/app_logger.h"
 #include "core/crash_diag.h"
+#include "core/mem_diag.h"
 #include "core/task_stack_probe.h"
 #include "core/driver_var_store.h"
 #include <Preferences.h>
@@ -149,6 +150,8 @@ LedState computeSystemState(bool wifiConnected, bool upsConnected) {
 void setup() {
     // Prima di tutto: protegge il panic handler se manca la partizione coredump
     CrashDiag::begin();
+    // US-156: failed allocations counted from here on, the previous boot handed over
+    MemDiag::begin();
 
     // Log queue before the first line: the boot log reaches the remote outputs once the
     // network is up (US-116). The task starts later, when the outputs are configured.
@@ -162,6 +165,7 @@ void setup() {
     delay(1000); // Piccolo delay per stabilizzare la connessione seriale
     AppLogger::log("INFO", "\n--- ESP32 NUT Server Initialized ---");
     CrashDiag::logBootInfo();
+    MemDiag::logBootInfo();
     restart_policy = RestartPolicy(CrashDiag::consecutiveRestarts());
 
     // Inizializzazione del LED diagnostico (pin dal profilo della scheda, US-090)
@@ -317,13 +321,16 @@ void setup() {
     }
 
     usb_ups.setPeripheralMap(board().usb.ports[board_settings.usb_port].peripheral_map);
-    usb_ups.setQxSettings(board_settings.qx_protocol, board_settings.qx_novendor); // US-138
+    usb_ups.setQxSettings(board_settings.qx_protocol, board_settings.qx_novendor,
+                          board_settings.qx_one_pack); // US-138, US-153
     {
         // US-146: the custom nominal powers give the ups.realpower estimate
         float real_w = 0.0f, apparent_va = 0.0f;
         NutOverrides::powerNominals(nut_overrides, real_w, apparent_va);
         usb_ups.setCustomPowerNominals(real_w, apparent_va);
     }
+    // US-153: the battery values of the custom variables for the Q* driver
+    usb_ups.setCustomBattery(NutOverrides::batteryOverrides(nut_overrides));
     // US-158: ignorelb and the custom values it compares, before the first connection
     usb_ups.setLowBatteryRule(NutOverrides::lowBatteryRule(nut_overrides, nut_ignorelb));
     usb_ups.setAutomaticRestartCount(CrashDiag::consecutiveRestarts()); // US-121
@@ -365,6 +372,7 @@ void loop() {
 
     web_server.loop();
     network_mgr.loop();
+    MemDiag::loop(now);
     ntp_clock.poll(now);
 
     // Before the early return for an invalid config (the timer is disabled there anyway)

@@ -1,0 +1,364 @@
+schema: archetipo/plan/v2
+spec_code: US-153
+body: "## Soluzione Tecnica\n\nQuasi tutta la logica di NUT è già nel motore Q*: `QxEngine::qxMultiplyBattvolt()`, `battery()` e `initBattery()` (stima di low/high dalla nominale, rilevamento dei pacchi con la tabella 120…0.5) sono portati. Mancano due cose:\n\n- il flag `_battVoltageReportsOnePack` è fisso a `false` e il blocco `testvar(\"battery_voltage_reports_one_pack\")` di `qx_initbattery()` (`nutdrv_qx.c:560-584`) non c'è;\n- `initBattery()` legge nominale, low, high e pacchi solo dai dati dell'UPS. In NUT ci arrivano anche gli `override.*` di `ups.conf`, che servono a #184 (protocollo `q1` senza nominale) e a #165 (`battery.packs`).\n\nLa storia accende il flag da Board Settings, fa arrivare al motore quattro variabili personalizzate (`battery.packs`, `battery.voltage.nominal`, `battery.voltage.low`, `battery.voltage.high`) e aggiunge log ed export. Non si scrive logica nuova della batteria.\n\n- **Motore (`QxTypes.h`, `QxEngine.h/.cpp`)**\n  - `QxOptions` prende `bool battVoltageReportsOnePack = false` accanto a `novendor`. `reset()` lo copia in `_battVoltageReportsOnePack`. Equivale al `testvar()` upstream: durante il walk INIT `batt.packs` vale 1, quindi `qxMultiplyBattvolt` lascia passare la tensione così com'è.\n  - `struct QxBatteryOverrides { double packs = 0; double voltNom = 0; double voltLow = 0; double voltHigh = 0; }` in `QxTypes.h`: gli `override.battery.*` di `ups.conf`, dove 0 vuol dire assente.\n  - `setCustomBattery(const QxBatteryOverrides&)`: ogni valore non finito o ≤ 0 diventa 0. `reset()` li azzera. Non passano dallo shadow: lo shadow sopravvive a `setup()`, e una variabile tolta resterebbe attiva.\n  - In `initBattery()` ognuna delle tre tensioni prende il valore personalizzato se è > 0, altrimenti quello dell'UPS (`getinfo` come oggi). La stima upstream di low/high parte quando la nominale c'è e manca low o high; scrive tutti e due i valori, e upstream li pubblica (`setinfo`). Va portata così com'è: con il solo `high` personalizzato e la nominale, anche `high` viene ricalcolato, come in NUT. I valori personalizzati non si scrivono nello shadow: ai client arrivano dallo strato delle variabili di NUT Server.\n  - Pacchi: quelli personalizzati (> 0), oppure `getinfo(\"battery.packs\")`. Poi il blocco del flag di upstream: se il flag è acceso, la tensione è già passata da `qxMultiplyBattvolt` e i pacchi sono noti e > 1, allora `battery.voltage` = valore × pacchi, scritto con `%.2f`. Poi il rilevamento come oggi, compreso il ramo `else` upstream (\"Can't autodetect\" se `battery()` fallisce o se la nominale manca). La nominale personalizzata vale anche qui.\n  - L'esito resta in `QxBatteryInfo` (pacchi, origine dei pacchi None/Ups/Custom/Detected, `autodetectFailed`, voltNom/voltLow/voltHigh/voltAct, `customNom`/`customLow`/`customHigh`), letto con `batteryInfo()`. Il motore resta senza log (\"Pure logic: no log\").\n- **Driver (`QxDriver`, `IQxHostPort`)**\n  - `IQxHostPort::customBattery()` (default: tutto 0). Il driver lo passa al motore subito dopo `_prober.takeEngine()` e prima di `initUps()`, quindi a ogni claim: attacco, riavvio della scala di recupero, ciclo della porta, salvataggio delle impostazioni Q*. È \"la connessione successiva del driver\" del criterio.\n  - Dopo `initInfoStep() == Ok` il driver scrive nel System Log (INFO):\n    - se almeno una tensione viene dalle variabili, sempre: `[Q*] Battery voltages from the custom variables: battery.voltage.nominal = 12, battery.voltage.low = 10.4, battery.voltage.high = 13.6` (solo le chiavi usate, `%g`);\n    - solo con il flag acceso, le righe dei pacchi di NUT: `[Q*] Autodetected %.0f as number of battery packs [%.0f/%.2f]`, `[Q*] Can't autodetect number of battery packs [%.0f/%.2f]`, `[Q*] battery.packs = %g from the custom variables: autodetection skipped`, `[Q*] battery.packs = %g reported by the UPS`.\n    \n    Con il flag spento le righe dei pacchi non si scrivono, anche se upstream le righe di rilevamento le scrive sempre. Altrimenti ogni UPS Q* scriverebbe \"Autodetected 1\" a ogni attacco.\n  - Una copia di `QxBatteryInfo` sta nel driver, scritta sotto il lock dell'host dopo l'init e azzerata in `setup()`/`configure()`. `fillDiagnostics()` legge la copia, perché `_engine` cambia nel task di poll senza lock.\n  - Anche la riga di `configure()` (\"Settings changed …\") cita il flag.\n- **Pubblicazione**: come NUT, il driver non pubblica `battery.packs` quando li rileva da solo, né i valori personalizzati (decisione dell'utente del 2026-12-03). Pubblica invece low/high stimati dalla nominale, come `qx_initbattery()`. I valori personalizzati arrivano a `upsc` dallo strato delle variabili di NUT Server (US-115).\n- **Board Settings**\n  - `BoardSettings::qx_one_pack` (spento per default), chiave NVS `qx_onepack`.\n  - `GET /api/board`: `qx.battery_voltage_reports_one_pack`. `POST`: `qx_battery_voltage_reports_one_pack` booleano, altrimenti 400.\n  - Il web server lo considera nel calcolo di `qx_changed` e lo scrive nella riga `[BOARD] Q* driver settings: …, battery_voltage_reports_one_pack on|off (by '<utente>')`.\n  - `USBHostUPS::setQxSettings(protocol, novendor, one_pack)` lo passa in `QxOptions` all'attacco e in `applyQxSettings()`. Il resto non cambia: salvataggio, riconoscimento che riparte, nessun riavvio.\n- **Variabili personalizzate**\n  - `NutOverrides::batteryOverrides(list)` (`NutOverrides.h` include già `UPSData.h` di USBHostUPS, e ora anche `QxTypes.h`) cerca le quattro chiavi con `find()`, senza distinguere maiuscole e minuscole, e usa `parsePositiveNumber` (US-146). Un valore non valido dà 0, senza errori in Web UI.\n  - `USBHostUPS::setCustomBattery(const QxBatteryOverrides&)` conserva i valori sotto `_mutex` (nessuna generazione: si applicano alla connessione successiva), e `QxUsbPort::customBattery()` li legge.\n  - Il setter si chiama al boot in `main.cpp`, accanto a `setCustomPowerNominals`, e dopo il salvataggio in `handleSetNutOverrides()`.\n  - Gli UPS HID non li leggono.\n- **Export (`UsbDiagQx`, `UsbDiagJson`)**: nella sezione `qx`, dopo `novendor`:\n  - `battery_voltage_reports_one_pack` (bool);\n  - `battery_packs` (`%g`) e `battery_packs_source` (`detected`, `custom`, `ups`, `none`);\n  - `battery_voltage_nominal`, `battery_voltage_low`, `battery_voltage_high` (numeri `%g`, `null` se sconosciuti);\n  - `battery_custom`: array delle chiavi prese dalle variabili personalizzate.\n  \n  Sono i valori veri del motore, anche col flag spento.\n- **Pagina**\n  - In Board, nella sezione \"Q* UPS driver\", una riga `battery_voltage_reports_one_pack` con interruttore e stato On/Off, uguale a quella di `novendor`. Non serve un mockup: è un campo in più in un form che c'è già.\n  - Il testo della sezione cita la terza opzione.\n  - Il testo introduttivo di \"Custom variables\" aggiunge un'eccezione: `battery.packs`, `battery.voltage.nominal`, `battery.voltage.low` e `battery.voltage.high` arrivano anche al driver Q* (la stima della carica, e i pacchi con `battery_voltage_reports_one_pack`), dalla connessione successiva dell'UPS.\n  - Poi `python scripts/embed_web.py`.\n\n**Conti del caso #165** (nominale 72 → low 62.40, high 78.00):\n\n| Caso | Tensione | `battery.charge` |\n|---|---|---|\n| Flag spento | `2.27` | `0` |\n| Flag acceso, 36 pacchi rilevati | `81.72` | `100` |\n| Valore in batteria `2.03` | `73.08` | `68` |\n| `battery.packs` = 12 | `27.24` | `0` |\n\n**Conti del caso #184** (`q1`, tensione 13.5):\n\n| Variabili personalizzate | `battery.charge` |\n|---|---|\n| Nessuna | assente |\n| 12 / 10.4 / 13.6 | `97` (96,875 con `%.0f`) |\n| Solo la nominale 12 | `100`, con low `10.40` e high `13.00` pubblicati |\n| low 13.6 e high 10.4 | assente (`high > low` richiesto da `battery()`) |\n\nLa carica è già giusta alla fine del primo walk, perché il primo FULL_UPDATE parte subito dopo l'init e la scheda serve i dati solo da lì.\n\n**Decisioni prese in pianificazione**\n- I valori personalizzati non passano dallo shadow ma da un setter del motore, così una variabile tolta non resta attiva dopo un riavvio del driver.\n- La riga delle tensioni personalizzate si scrive sempre; le righe dei pacchi solo con il flag acceso.\n- Pacchi rilevati e valori personalizzati non pubblicati dal driver, come NUT (scelta dell'utente).\n- Lettura delle variabili a ogni claim: vale anche dopo un riavvio della scala di recupero, che per il driver è una nuova connessione.\n- Stima di low/high portata così com'è, anche quando ricalcola un `high` o un `low` personalizzato dato da solo.\n\n**Fuori ambito**: `default.*` (le variabili personalizzate valgono come `override.*`), `runtimecal`, la stima della carica sotto carico, gli UPS HID, il manuale utente, le note di rilascio (si scrivono prima della release e citano #165 e #184).\n\n---\n\n## Strategia di Test\n\nLa logica sta tutta nel motore e nel driver, già compilati in nativo. I due casi diventano tabelle testing nel `test_qx_driver`, sullo schema di `MEGATEC_TESTING`:\n\n- LA-ON-3K-SH (#165), protocollo Megatec con `novendor`, con `setTable()` per la scarica;\n- Ippon con `q1` scelto (#184): solo Q1, senza F.\n\nIl passacarte dell'host lo coprono le build e la prova dei due reporter.\n\n- **Nativi `test_qx_driver`, replay #165**: Q1 `(229.6 229.6 229.7 006 50.0 2.27 15.7 00000001`, F `#230.0 013 072.0 50.0`.\n  - Flag spento: `2.27`, carica `0`, nessuna riga sui pacchi.\n  - Flag spento con `packs = 12`: invariato.\n  - Flag acceso con rilevamento: riga \"Autodetected 36 … [72/2.27]\", `81.72`, `100`, `battery.packs` assente.\n  - Scarica a `2.03`: `73.08` e `68`.\n  - `packs = 12`: `27.24` e riga \"from the custom variables\".\n  - `packs = 0` (valore non valido): rilevamento.\n  - Q1 con `0.40`: riga \"Can't autodetect\".\n  - `configure()` che accende il flag a driver avviato: il riconoscimento riparte e arrivano i valori moltiplicati.\n  - `setup()` dopo un cambio dei pacchi: vale il valore nuovo.\n- **Nativi `test_qx_driver`, replay #184**: Q1 `(229.6 229.6 229.7 012 50.0 13.5 30.0 00000000`, protocollo `q1`.\n  - Senza valori: niente `battery.charge`.\n  - 12 / 10.4 / 13.6: `97`, riga \"Battery voltages from the custom variables\", low/high non pubblicati dal driver.\n  - Solo la nominale: `10.40`, `13.00`, `100`.\n  - low ≥ high: niente carica.\n  - Nominale personalizzata 12 sul replay Megatec (F 24.0): vince la personalizzata.\n- **`fillDiagnostics()`**: flag, pacchi e origine, tensioni e `battery_custom`.\n- **Nativi `test_qx_engine`**: `setCustomBattery` con NaN, 0 e negativi (diventa 0); `reset()` li azzera.\n- **Nativi `test_nut_overrides`**: `batteryOverrides` con le quattro chiavi, maiuscole diverse, valori non validi e lista vuota.\n- **Nativi `test_board_settings`, `test_web_api`, `test_usb_diag_json`**: campo nuovo, GET e POST, chiavi nuove dell'export, export HID invariato.\n- **Regressione**: suite nativa completa in 4 gruppi paralleli, con `test_qx_protocols`, `test_qx_probe` e `test_record_replay` invariati; e2e esistenti invariati.\n- **Build**: `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`.\n- **Sul campo**: non c'è un UPS Q* in casa. La prova la fanno mortalme2 (#165) e dvdesolve (#184) con la build di test. L'Eaton 3S (HID) non tocca questo codice, quindi niente prova sull'Eaton se l'utente non la chiede.\n\n### Test E2E — Simulazione Utente\n\n**Framework:** Playwright (`playwright.config.ts`, `e2e/support/webui.ts`, API simulate con `page.route` come in `e2e/board-qx.spec.ts`)\n**Video demo:** in parte. L'incremento visibile in pagina è la casella in Board Settings; l'effetto vero (`upsc`) si vede nei replay nativi e nelle prove dei reporter. La decisione finale spetta ad `archetipo-review`.\n\n| Scenario | Flusso utente |\n|---|---|\n| Attivazione del flag | Con un UPS Q* collegato (mock `qx` con `battery_voltage_reports_one_pack: false`), l'utente apre Board e trova la riga `battery_voltage_reports_one_pack` spenta con stato \"Off\". La accende (lo stato diventa \"On\" e Save si abilita) e salva. Il POST contiene `qx_protocol`, `qx_novendor` e `qx_battery_voltage_reports_one_pack: true`, e compare \"Saved · detecting the protocol again\". |\n| Valore ricaricato | Ricaricata la pagina (il mock risponde con il flag acceso), la casella è accesa; spenta senza salvare, Save si abilita; riaccesa, Save torna disabilitato. |\n| Errore del salvataggio | Con il POST che risponde 400, la casella torna al valore salvato e compare il messaggio di errore. |\n| Testo delle variabili | In NUT Server il testo introduttivo di \"Custom variables\" cita `battery.packs`, `battery.voltage.nominal`, `battery_voltage_reports_one_pack` e \"next connection\". |\n"
+tasks:
+  - id: TASK-01
+    title: 'QxEngine: flag one_pack da QxOptions, valori della batteria personalizzati e blocco del flag in initBattery'
+    type: Impl
+    status: DONE
+    body: "## Descrizione\n**Obiettivo:** il motore Q* applica `battery_voltage_reports_one_pack` e gli override di `battery.packs`, `battery.voltage.nominal`, `battery.voltage.low` e `battery.voltage.high` come `qx_initbattery()` di NUT, e ricorda da dove vengono i valori usati.\n\n**Leggere:** `lib/USBHostUPS/src/QxTypes.h` (`QxOptions` ~116-121), `lib/USBHostUPS/src/QxEngine.h` (pubblici ~60-175, `Batt` ~245-255), `lib/USBHostUPS/src/QxEngine.cpp` (`reset` ~120-153, `qxMultiplyBattvolt` ~591-606, `battery` ~625-644, `initBattery` ~646-696), `nut_repo/drivers/nutdrv_qx.c:501-630`.\n\n**Modifiche:**\n1. `QxTypes.h`:\n   - in `QxOptions`, `bool battVoltageReportsOnePack = false;` con commento (battery_voltage_reports_one_pack di ups.conf, impostazione della scheda con US-153);\n   - `struct QxBatteryOverrides { double packs = 0; double voltNom = 0; double voltLow = 0; double voltHigh = 0; };` con commento: override.battery.packs / battery.voltage.{nominal,low,high} di ups.conf, dalle variabili personalizzate (US-153, #165 #184), 0 = assente.\n2. `QxEngine.h`, fuori dalla classe:\n   - `enum class QxPacksSource : uint8_t { None, Ups, Custom, Detected };`\n   - `struct QxBatteryInfo { double packs = 1; QxPacksSource packsSource = QxPacksSource::None; bool autodetectFailed = false; double voltNom = -1; double voltLow = -1; double voltHigh = -1; double voltAct = -1; bool customNom = false; bool customLow = false; bool customHigh = false; };`\n   \n   Membri pubblici: `void setCustomBattery(const QxBatteryOverrides& o);` (ogni campo non finito o ≤ 0 diventa 0) e `const QxBatteryInfo& batteryInfo() const`. Privati: `QxBatteryOverrides _custom; QxBatteryInfo _battInfo;`. Commento di `_battVoltageReportsOnePack`: \"from QxOptions (US-153)\".\n3. `reset()`: `_battVoltageReportsOnePack = options.battVoltageReportsOnePack; _custom = QxBatteryOverrides(); _battInfo = QxBatteryInfo();`.\n4. `initBattery()`:\n   - per high, low e nominale: se il campo di `_custom` è > 0, usarlo e mettere a true il `custom*` corrispondente; altrimenti il `getinfo()` di oggi. La stima di low/high dalla nominale resta com'è (scrive e pubblica tutti e due), anche quando sovrascrive un low o high personalizzato dato da solo;\n   - pacchi: se `_custom.packs > 0`, `_batt.packs = _custom.packs; battPacksKnown = true; packsSource = Custom;`. Altrimenti il `getinfo(\"battery.packs\")` di oggi, e se va a buon fine `packsSource = Ups`;\n   - blocco upstream: `if (_battVoltageReportsOnePack && _battVoltageReportsOnePackConsidered) { val = getinfo(\"battery.voltage\"); if (val && battPacksKnown && _batt.packs > 1) { _batt.voltAct = strtod(val, nullptr) * _batt.packs; snprintf(buf, sizeof(buf), \"%.2f\", _batt.voltAct); setinfo(\"battery.voltage\", buf); } }`;\n   - rilevamento: nel ramo che trova i pacchi, `packsSource = Detected`. Nel `break` \"Can't autodetect\" e nel nuovo ramo `else` (quando `battery()` fallisce o `voltNom == -1`, come upstream), `autodetectFailed = true`;\n   - alla fine copiare in `_battInfo` pacchi e tensioni di `_batt`.\n5. Commento sopra `initBattery()`: togliere \"battery_voltage_reports_one_pack\" dai \"Not ported\" (resta `runtimecal`). Le righe LOG_INFO le scrive il driver da `batteryInfo()`.\n\n**Verifica:** `pio test -e native -f test_qx_engine -f test_qx_protocols -f test_qx_driver` (PATH con `toolchain-gccmingw32/bin`): tutti verdi, nessun test cambiato.\n\n**Fatto:** senza valori personalizzati e col flag spento il comportamento resta identico.\n\n**Blocchi:** nessuno.\n\n## File Coinvolti\n- lib/USBHostUPS/src/QxTypes.h — `battVoltageReportsOnePack` in `QxOptions`, `QxBatteryOverrides`\n- lib/USBHostUPS/src/QxEngine.h — `QxPacksSource`, `QxBatteryInfo`, `setCustomBattery`, `batteryInfo`\n- lib/USBHostUPS/src/QxEngine.cpp — `reset`, `setCustomBattery`, `initBattery`\n\n## Criteri di Completamento\n- [ ] `initBattery()` segue `nutdrv_qx.c:521-628`, con gli override al posto di `dstate` e il ramo `else` \"Can't autodetect\"\n- [ ] Ogni valore personalizzato vince sul valore dell'UPS; `battery.packs` salta il rilevamento\n- [ ] `batteryInfo()` riporta pacchi, origine, esito del rilevamento, tensioni e quali sono personalizzate\n- [ ] Suite Q* native esistenti verdi senza modifiche"
+    ref: TASK-01
+  - id: TASK-02
+    title: 'QxDriver: valori della batteria dall''host a ogni claim, righe del System Log e copia per l''export'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: "## Descrizione\n**Obiettivo:** il driver passa al motore i valori della batteria delle variabili personalizzate a ogni claim, scrive le righe sui valori usati e tiene l'esito per l'export.\n\n**Leggere:** `lib/USBHostUPS/src/IQxHostPort.h`, `lib/USBHostUPS/src/QxDriver.h`, `lib/USBHostUPS/src/QxDriver.cpp` (`setup` ~98-118, `poll` Probing/Init ~120-160, `configure` ~220-250), `test/mocks/FakeQxHostPort.h`.\n\n**Modifiche:**\n1. `IQxHostPort`: `#include \"QxTypes.h\"` e `virtual QxBatteryOverrides customBattery() const { return QxBatteryOverrides(); }`, con commento: battery.packs / battery.voltage.{nominal,low,high} delle variabili personalizzate (US-153), 0 se assenti o non validi, letti a ogni claim.\n2. `FakeQxHostPort`: `QxBatteryOverrides battery;` e override che lo ritorna.\n3. `QxDriver::poll`, ramo Probing: dopo `_engine = _prober.takeEngine();` e dentro `if (_engine)`, prima di `initUps()`, chiamare `_engine->setCustomBattery(_host.customBattery());`.\n4. Ramo Init con `Phase::Ok`: sotto `HostLock` copiare `_engine->batteryInfo()` in un nuovo membro `QxBatteryInfo _battery`, poi chiamare `logBattery()` (privata, fuori dal lock), che scrive in INFO:\n   - se almeno un `custom*` è vero, sempre: `[Q*] Battery voltages from the custom variables: ` seguito dalle sole chiavi usate, separate da \", \", nella forma `battery.voltage.nominal = %g` (ordine: nominal, low, high);\n   - se `_options.battVoltageReportsOnePack` è acceso, secondo l'origine dei pacchi:\n     - `Detected`: `[Q*] Autodetected %.0f as number of battery packs [%.0f/%.2f]` (packs, voltNom, voltAct);\n     - `autodetectFailed`: `[Q*] Can't autodetect number of battery packs [%.0f/%.2f]`;\n     - `Custom`: `[Q*] battery.packs = %g from the custom variables: autodetection skipped`;\n     - `Ups`: `[Q*] battery.packs = %g reported by the UPS`;\n     - `None` senza fallimento: niente.\n   \n   Buffer locale di 192 byte.\n5. `setup()` e `configure()` (nel ramo `_started`): `_battery = QxBatteryInfo()` sotto `HostLock`.\n6. Riga di `configure()`: `[Q*] Settings changed (protocol: %s, novendor: %s, battery_voltage_reports_one_pack: %s): detecting the protocol again`. Controllare con `grep -rn \"Settings changed\" test e2e` se qualche test cerca la riga intera, e aggiornarlo.\n7. Commento di `configure()` in `QxDriver.h`: cita il flag.\n\n**Verifica:** `pio test -e native -f test_qx_driver -f test_qx_probe` verdi.\n\n**Fatto:** senza valori personalizzati e col flag spento nessuna riga nuova nel System Log.\n\n**Blocchi:** TASK-01.\n\n## File Coinvolti\n- lib/USBHostUPS/src/IQxHostPort.h — `customBattery()`\n- lib/USBHostUPS/src/QxDriver.h — membro `_battery`, `logBattery()`, commenti\n- lib/USBHostUPS/src/QxDriver.cpp — valori al motore prima di `initUps()`, log dopo l'init, azzeramenti, riga di `configure()`\n- test/mocks/FakeQxHostPort.h — campo `battery`\n\n## Criteri di Completamento\n- [ ] Valori letti a ogni claim (attacco, `setup()`, `configure()`)\n- [ ] Riga delle tensioni personalizzate quando ce ne sono; righe dei pacchi con i testi di NUT solo col flag acceso\n- [ ] `_battery` scritto e azzerato sotto il lock dell'host\n- [ ] Test Q* esistenti verdi"
+    ref: TASK-02
+  - id: TASK-03
+    title: Test nativi dei replay LA-ON-3K-SH (#165) e Ippon q1 (#184) in test_qx_driver
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare il comportamento dei due casi su tutto il driver.
+
+      **Leggere:** `test/test_qx_driver/test_main.cpp` (struct `Rig` ~26-80, test ~144-165 e ~432-500), `test/mocks/QxTestingTables.h` (`MEGATEC_TESTING`, `Q1_TESTING`), `test/mocks/QxTestingTransport.h` (`setTable`), `test/test_qx_engine/test_main.cpp`.
+
+      **Modifiche:**
+      1. Tabelle locali con lo schema di `MEGATEC_TESTING`:
+         - `LAON_TESTING`: Q1 `(229.6 229.6 229.7 006 50.0 2.27 15.7 00000001\r`, F `#230.0 013 072.0 50.0\r`, le altre righe come Megatec;
+         - `LAON_203_TESTING` (`2.03`) e `LAON_DEAD_TESTING` (`0.40`);
+         - `IPPON_Q1_TESTING`: come `Q1_TESTING`, con Q1 `(229.6 229.6 229.7 012 50.0 13.5 30.0 00000000\r` e senza F.
+      2. Un costruttore di `Rig` con la tabella e il nome del protocollo dei `rejected`, oppure `usb.device.setTable` prima del primo step. Helper `QxOptions laon(bool onePack)` con `novendor = true`. `driver.configure(protocol, opt)` prima del primo `step()`: `""` per #165, `"q1"` per #184.
+      3. Test #165:
+         - flag spento: `battery.voltage` `2.27`, `battery.charge` `0`, `host.count("battery packs") == 0`;
+         - flag spento con `host.battery.packs = 12`: stessi valori;
+         - flag acceso: dopo `runUntilFirstData()`, `81.72` e `100`, una riga `Autodetected 36 as number of battery packs [72/2.27]`, `battery.packs` assente da `r.data`;
+         - scarica: `setTable(LAON_203_TESTING, ...)`, `runFor(31000)` → `73.08` e `68`;
+         - `packs = 12` col flag: `27.24`, carica `0`, riga "from the custom variables", nessuna "Autodetected";
+         - `packs = 0`: rilevamento (36);
+         - `LAON_DEAD_TESTING` col flag: riga `Can't autodetect number of battery packs [72/0.40]`, tensione `0.40`;
+         - `configure("", laon(true))` dopo il primo walk col flag spento: riga "Settings changed" col flag, poi `81.72`;
+         - `packs = 12` e primo walk, poi `packs = 0` e `driver.setup()`: dopo il nuovo walk `81.72`.
+      4. Test #184 (protocollo `q1`, flag spento):
+         - senza valori: `battery.charge` assente, `battery.voltage` `13.5` (o come lo formatta la riga);
+         - nominal 12, low 10.4, high 13.6: `battery.charge` `97`, una riga `Battery voltages from the custom variables: battery.voltage.nominal = 12, battery.voltage.low = 10.4, battery.voltage.high = 13.6`, `battery.voltage.low/high` assenti da `r.data`;
+         - solo nominal 12: `battery.voltage.low` `10.40`, `battery.voltage.high` `13.00`, `battery.charge` `100`;
+         - low 13.6 e high 10.4: `battery.charge` assente;
+         - sul replay `MEGATEC_TESTING` (F 24.0, Q1 22.7) con nominal 12: low `10.40`, high `13.00` (vince la personalizzata).
+      5. In `test_qx_engine`: `setCustomBattery` con NaN, 0 e -1 non rende noti né pacchi né tensioni; `reset()` li azzera (si osserva con `batteryInfo()` dopo un init).
+
+      **Verifica:** `pio test -e native -f test_qx_driver -f test_qx_engine`. Come controprova, rimettere per un momento il `getinfo` solo dall'UPS per la nominale: il test delle tre tensioni deve fallire. Poi ripristinare.
+
+      **Blocchi:** TASK-02.
+
+      ## File Coinvolti
+      - test/test_qx_driver/test_main.cpp — tabelle, helper e test dei due replay
+      - test/test_qx_engine/test_main.cpp — test del setter
+
+      ## Criteri di Completamento
+      - [ ] Casi #165: flag spento, rilevamento (36), `battery.packs` personalizzato, valore non valido, rilevamento impossibile
+      - [ ] Casi #184: senza valori, tre tensioni (97), sola nominale (100 con 10.40/13.00), low ≥ high
+      - [ ] Righe del System Log verificate con `host.count`
+      - [ ] La controprova fallisce come previsto
+    ref: TASK-03
+  - id: TASK-04
+    title: 'Export diagnostico: flag, pacchi, tensioni e valori personalizzati nella sezione qx'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** la sezione `qx` di `usb_diagnostics.json` riporta il flag, i pacchi con la loro origine, le tensioni usate e quali vengono dalle variabili personalizzate.
+
+      **Leggere:** `lib/USBHostUPS/src/UsbDiagSnapshot.h` (`UsbDiagQx` ~40-60), `lib/WebApi/src/UsbDiagJson.cpp` (`qxSection` ~130-160, helper `num`/`raw`/`str`), `lib/USBHostUPS/src/QxDriver.cpp` (`fillDiagnostics`), `test/test_usb_diag_json/test_main.cpp` (~400-520).
+
+      **Modifiche:**
+      1. `UsbDiagQx` (commento US-153):
+         - `bool one_pack = false; double battery_packs = 1; String packs_source;` ("detected", "custom", "ups", "none");
+         - `double volt_nominal = -1; double volt_low = -1; double volt_high = -1;`
+         - `std::vector<String> battery_custom;` (chiavi prese dalle variabili personalizzate).
+      2. `QxDriver::fillDiagnostics` li riempie da `_options` e `_battery`. `battery_custom` in ordine: `battery.packs` (se l'origine è Custom), `battery.voltage.nominal`, `battery.voltage.low`, `battery.voltage.high`.
+      3. `qxSection`, dopo `novendor`:
+         - `battery_voltage_reports_one_pack` (bool);
+         - `battery_packs` (`%g` in un buffer, poi `raw`) e `battery_packs_source`;
+         - `battery_voltage_nominal`, `battery_voltage_low`, `battery_voltage_high` (`%g`, `null` se < 0);
+         - `battery_custom` come array di stringhe.
+      4. `test_usb_diag_json`: le chiavi nuove nel test della sezione qx (~511), compresi `null` e l'array vuoto. `test_qx_absent_keeps_hid_export` resta invariato byte per byte.
+      5. `test_qx_driver`: `fillDiagnostics()` (sotto `host.lock()`):
+         - dopo il rilevamento: `one_pack` true, 36, "detected", tensioni 72 / 62.4 / 78, `battery_custom` vuoto;
+         - col caso #184 a tre tensioni: "none" e `battery_custom` con le tre chiavi;
+         - prima del claim: "none", 1 e tensioni -1.
+
+      **Verifica:** `pio test -e native -f test_usb_diag_json -f test_qx_driver` verdi.
+
+      **Blocchi:** TASK-02.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/UsbDiagSnapshot.h — campi nuovi in `UsbDiagQx`
+      - lib/USBHostUPS/src/QxDriver.cpp — `fillDiagnostics` da `_battery`
+      - lib/WebApi/src/UsbDiagJson.cpp — chiavi nuove nella sezione `qx`
+      - test/test_usb_diag_json/test_main.cpp — attese aggiornate
+      - test/test_qx_driver/test_main.cpp — test di `fillDiagnostics`
+
+      ## Criteri di Completamento
+      - [ ] Sezione `qx` con flag, pacchi e origine, tre tensioni e `battery_custom`
+      - [ ] Export HID invariato byte per byte
+      - [ ] Valori corretti nei casi detected, custom e prima del claim
+    ref: TASK-04
+  - id: TASK-05
+    title: 'Board Settings: campo qx_one_pack in NVS, API, web server e host'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** `battery_voltage_reports_one_pack` diventa un'impostazione della scheda come `novendor`: salvata in NVS, esposta dall'API e applicata senza riavvio.
+
+      **Leggere:** `include/board/board_settings.h` (~11-60), `src/core/board_settings_store.cpp/.h`, `lib/WebApi/src/WebApiJson.cpp` (`generateBoard` ~514-526, `checkBoardSettingsBody` ~584-603), `lib/WebApi/src/WebApiJson.h` (~149-156), `src/network/web_config_server.cpp` (~325-345), `lib/USBHostUPS/src/USBHostUPS.h` (~118-121, ~417-425), `lib/USBHostUPS/src/USBHostUPS.cpp` (attacco Q* ~1093-1098, `setQxSettings` ~1151, `applyQxSettings` ~1223), `src/core/main.cpp:320`.
+
+      **Modifiche:**
+      1. `BoardSettings`: `bool qx_one_pack;` (commento US-153, battery_voltage_reports_one_pack di ups.conf, spento per default), `false` nei default. Aggiornare il commento in testa.
+      2. Store: `static const char* kKeyQxOnePack = "qx_onepack";` (meno di 15 caratteri), con `getBool`/`putBool` come `qx_novendor`, compresa la condizione di esito del salvataggio. Commento dell'header.
+      3. `generateBoard`: `q["battery_voltage_reports_one_pack"] = settings.qx_one_pack;` dopo `novendor`. `checkBoardSettingsBody`: `qx_battery_voltage_reports_one_pack`; se presente e non booleano, `sendError(response, 400, "Invalid request")`; altrimenti `next.qx_one_pack`. Commenti in `WebApiJson.h`.
+      4. `web_config_server.cpp`:
+         - `qx_changed` include `next.qx_one_pack != board_settings.qx_one_pack`;
+         - riga: `[BOARD] Q* driver settings: protocol %s, novendor %s, battery_voltage_reports_one_pack %s (by '%s')`;
+         - chiamata: `usb_ups->setQxSettings(next.qx_protocol, next.qx_novendor, next.qx_one_pack)`.
+      5. `USBHostUPS`:
+         - `setQxSettings(const char* protocol, bool novendor, bool one_pack)` e `bool _qx_one_pack = false;` sotto `_mutex`;
+         - `opt.battVoltageReportsOnePack = _qx_one_pack;` all'attacco Q* e in `applyQxSettings()`;
+         - commenti.
+      6. `main.cpp:320`: passa `board_settings.qx_one_pack`.
+      7. `grep -rn "setQxSettings\|Q\* driver settings" src lib test e2e`: aggiornare ogni altro chiamante o test.
+
+      **Verifica:** `pio run -e esp32-s3-standard` compila; `pio test -e native -f test_board_settings -f test_web_api` verdi (i test nuovi in TASK-06).
+
+      **Blocchi:** TASK-01 (campo in `QxOptions`).
+
+      ## File Coinvolti
+      - include/board/board_settings.h — campo e default
+      - src/core/board_settings_store.cpp — chiave NVS `qx_onepack`
+      - src/core/board_settings_store.h — commento
+      - lib/WebApi/src/WebApiJson.cpp — GET e POST
+      - lib/WebApi/src/WebApiJson.h — commenti
+      - src/network/web_config_server.cpp — `qx_changed`, riga del System Log, setter
+      - lib/USBHostUPS/src/USBHostUPS.h — firma di `setQxSettings`, campo `_qx_one_pack`
+      - lib/USBHostUPS/src/USBHostUPS.cpp — flag in `QxOptions` all'attacco e in `applyQxSettings`
+      - src/core/main.cpp — chiamata al boot
+
+      ## Criteri di Completamento
+      - [ ] Valore salvato in NVS e riletto al boot
+      - [ ] Il salvataggio fa ripartire il riconoscimento senza riavvio (stesso percorso di `novendor`)
+      - [ ] System Log con la modifica e l'utente
+      - [ ] Build S3 ok
+    ref: TASK-05
+  - id: TASK-06
+    title: Test nativi di Board Settings e API per il flag
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire default, sanitize, GET e POST del campo nuovo.
+
+      **Leggere:** `test/test_board_settings/test_main.cpp` (~70-95), `test/test_web_api/test_main.cpp` (~1270-1340, `test_board_body_qx_novendor`).
+
+      **Modifiche:**
+      1. `test_board_settings`: `qx_one_pack` falso nei default; un valore vero resta vero dopo `sanitize`.
+      2. `test_web_api`:
+         - GET con un Q* collegato: `doc["qx"]["battery_voltage_reports_one_pack"]` falso per default e vero quando impostato;
+         - senza Q*, niente sezione `qx` (test esistente invariato);
+         - POST `{"qx_battery_voltage_reports_one_pack":true}` → 0 e `next.qx_one_pack` vero;
+         - POST con `"yes"` o `1` → 400;
+         - POST senza il campo → `next.qx_one_pack` resta quello corrente.
+
+      **Verifica:** `pio test -e native -f test_board_settings -f test_web_api` verdi.
+
+      **Blocchi:** TASK-05.
+
+      ## File Coinvolti
+      - test/test_board_settings/test_main.cpp — default e sanitize
+      - test/test_web_api/test_main.cpp — GET e POST del flag
+
+      ## Criteri di Completamento
+      - [ ] Default, valore vero, non booleano (400) e campo assente coperti
+      - [ ] Test esistenti invariati e verdi
+    ref: TASK-06
+  - id: TASK-07
+    title: Valori della batteria dalle variabili personalizzate all'host (NutOverrides, USBHostUPS, main, web server)
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** le variabili personalizzate `battery.packs`, `battery.voltage.nominal`, `battery.voltage.low` e `battery.voltage.high` arrivano al driver Q* alla connessione successiva, come gli `override.*` di `ups.conf`.
+
+      **Leggere:** `lib/NUTServer/src/NutOverrides.h` (~184-215, `parsePositiveNumber`, `powerNominals`, `lowBatteryRule`), `lib/USBHostUPS/src/USBHostUPS.h` (`QxUsbPort` ~229-252, ~125, ~426-432), `lib/USBHostUPS/src/USBHostUPS.cpp` (`setCustomPowerNominals` ~1158), `src/core/main.cpp` (~320-327), `src/network/web_config_server.cpp` (~430-450), `test/test_nut_overrides/test_main.cpp`.
+
+      **Modifiche:**
+      1. `NutOverrides.h`: `#include "QxTypes.h"` e `inline QxBatteryOverrides batteryOverrides(const std::vector<NutOverride>& list)`. Per ognuna delle quattro chiavi, `find()` come in `powerNominals` e `parsePositiveNumber`; un valore che manca o non è valido resta 0. Commento: override.battery.* per il driver Q* (US-153, #165 #184), accanto a `powerNominals` e `lowBatteryRule` tra le eccezioni a "la logica della scheda usa i valori reali". La validazione del salvataggio non cambia.
+      2. `USBHostUPS`:
+         - `void setCustomBattery(const QxBatteryOverrides& o);` (qualunque task, sotto `_mutex`) e `QxBatteryOverrides _custom_battery;`, senza generazione: il driver li legge al claim;
+         - in `QxUsbPort`: `QxBatteryOverrides customBattery() const override`, che prende `_h._mutex` e ritorna una copia di `_h._custom_battery`.
+      3. `main.cpp`: dopo `setCustomPowerNominals`, `usb_ups.setCustomBattery(NutOverrides::batteryOverrides(nut_overrides));` con commento US-153.
+      4. `handleSetNutOverrides()`: dentro `if (usb_ups)`, dopo le nominali, la stessa chiamata con commento: si applica alla connessione successiva del driver Q*. Nessuna riga in più nel System Log al salvataggio: la scrive il driver all'init.
+      5. `test_nut_overrides`:
+         - le quattro chiavi valide → i quattro campi;
+         - "BATTERY.VOLTAGE.NOMINAL" → trovata;
+         - " 12 " → 12;
+         - "0", "-3", "abc" → 0;
+         - lista vuota → tutto 0;
+         - una chiave diversa (`battery.voltage`) non conta.
+
+      **Verifica:** `pio test -e native -f test_nut_overrides` verde; `pio run -e esp32-s3-standard` compila.
+
+      **Blocchi:** TASK-02 (`IQxHostPort::customBattery`).
+
+      ## File Coinvolti
+      - lib/NUTServer/src/NutOverrides.h — `batteryOverrides()`
+      - lib/USBHostUPS/src/USBHostUPS.h — setter, campo, override in `QxUsbPort`
+      - lib/USBHostUPS/src/USBHostUPS.cpp — setter
+      - src/core/main.cpp — valori al boot
+      - src/network/web_config_server.cpp — valori dopo il salvataggio delle variabili
+      - test/test_nut_overrides/test_main.cpp — test di `batteryOverrides`
+
+      ## Criteri di Completamento
+      - [ ] Un valore > 0 arriva al driver alla connessione successiva; un valore non valido dà 0 (vale quello dell'UPS) senza errori in Web UI
+      - [ ] Il salvataggio in NUT Server non riavvia il driver
+      - [ ] Gli UPS HID non leggono i valori
+      - [ ] Test e build verdi
+    ref: TASK-07
+  - id: TASK-08
+    title: 'Pagina: riga battery_voltage_reports_one_pack in Board e testo delle variabili personalizzate'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** l'utente accende il flag dalla sezione "Q* UPS driver" di Board, e il pannello "Custom variables" spiega che le variabili della batteria arrivano al driver Q*.
+
+      **Leggere:** `data/www/index.html` (sezione Q* ~868-915, testo `cv-lead` ~596-604), `data/www/bundle.js` (US-138 ~4085-4245), `scripts/embed_web.py`.
+
+      **Modifiche:**
+      1. `index.html`, dopo la riga `novendor`, una riga uguale:
+         - nome `battery_voltage_reports_one_pack`;
+         - suggerimento: "The UPS reports the voltage of one battery pack: multiply it by battery.packs (custom variable in NUT Server, or detected from the nominal voltage), as battery_voltage_reports_one_pack in ups.conf.";
+         - `input#qx-onepack` con `aria-label="battery_voltage_reports_one_pack"` e `span#qx-onepack-state` "Off".
+         Testo della sezione: "as protocol, novendor and battery_voltage_reports_one_pack in ups.conf". Il nome lungo deve andare a capo senza scroll orizzontale a 375 px (`overflow-wrap:anywhere` sul `.board-name` della riga, se serve).
+      2. `cv-lead`: aggiungere tra le eccezioni "for a Q* UPS, <code>battery.packs</code>, <code>battery.voltage.nominal</code>, <code>battery.voltage.low</code> and <code>battery.voltage.high</code> also reach the driver, as in ups.conf (battery charge estimate, and battery packs with battery_voltage_reports_one_pack on in the Board tab), from the next connection of the UPS".
+      3. `bundle.js`:
+         - `const qxOnePack = B('qx-onepack');`;
+         - `qxState()` con `onePack: q.battery_voltage_reports_one_pack === true`;
+         - `qxDirty()` confronta anche `qxOnePack.checked`;
+         - `refreshQxControls()` aggiorna `qx-onepack-state` e `disabled`;
+         - `renderQx()` imposta `checked`;
+         - listener `change` come `qxSwitch`;
+         - payload con `qx_battery_voltage_reports_one_pack: qxOnePack.checked`;
+         - dopo un salvataggio riuscito, aggiornare `board.qx.battery_voltage_reports_one_pack`.
+      4. `python scripts/embed_web.py` per rigenerare gli asset incorporati, e `index_inlined.html` se lo script lo prevede.
+
+      **Verifica:** `npx playwright test e2e/board-qx.spec.ts e2e/nut-overrides.spec.ts` verde (test esistenti); `pio run -e esp32-s3-standard` compila con gli asset nuovi.
+
+      **Blocchi:** TASK-05 (chiavi dell'API).
+
+      ## File Coinvolti
+      - data/www/index.html — riga nuova, testo della sezione Q*, testo di Custom variables
+      - data/www/bundle.js — stato, dirty, render, payload
+      - data/www/index_inlined.html — rigenerato
+      - (asset incorporati generati da `scripts/embed_web.py`)
+
+      ## Criteri di Completamento
+      - [ ] Casella spenta per default, stato On/Off, Save abilitato solo con modifiche
+      - [ ] Il POST contiene `qx_battery_voltage_reports_one_pack`
+      - [ ] Testo di Custom variables con le quattro chiavi e "next connection"
+      - [ ] Asset rigenerati e build ok
+    ref: TASK-08
+  - id: TASK-09
+    title: E2E Playwright della casella in Board Settings e del testo delle variabili
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-08
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire gli scenari utente del piano con API simulate.
+
+      **Leggere:** `e2e/board-qx.spec.ts` (mock `qx` ~11-50, gestione del POST ~85-95, test ~115-220), `e2e/nut-overrides.spec.ts`, `e2e/support/webui.ts`.
+
+      **Modifiche:**
+      1. `board-qx.spec.ts`:
+         - tipo e default del mock con `battery_voltage_reports_one_pack: false`;
+         - il POST lo aggiorna se è booleano;
+         - le attese esistenti sul corpo del POST (`toEqual`) prendono la chiave nuova.
+      2. Test nuovi:
+         - **attivazione**: casella spenta e "Off", poi accesa → "On" e Save abilitato; salvataggio → corpo `{qx_protocol:'', qx_novendor:false, qx_battery_voltage_reports_one_pack:true}` e messaggio "Saved · detecting the protocol again";
+         - **valore ricaricato**: mock con il flag acceso → casella accesa; spenta → Save abilitato; riaccesa → Save disabilitato;
+         - **errore**: POST con 400 → casella al valore salvato e `#qx-error` visibile;
+         - 375 px: la riga nuova senza scroll orizzontale.
+      3. `nut-overrides.spec.ts`: il testo `.cv-lead` contiene `battery.packs`, `battery.voltage.nominal`, `battery_voltage_reports_one_pack` e `next connection`.
+
+      **Verifica:** `npx playwright test e2e/board-qx.spec.ts e2e/nut-overrides.spec.ts` verde, poi la suite e2e completa.
+
+      **Blocchi:** TASK-08.
+
+      ## File Coinvolti
+      - e2e/board-qx.spec.ts — mock e test della casella
+      - e2e/nut-overrides.spec.ts — testo introduttivo
+
+      ## Criteri di Completamento
+      - [ ] Scenari attivazione, valore ricaricato ed errore verdi
+      - [ ] Testo delle variabili verificato
+      - [ ] Suite e2e completa verde
+    ref: TASK-09
+  - id: TASK-10
+    title: 'Regressione completa: suite nativa in 4 gruppi, e2e e quattro build'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-03
+      - TASK-04
+      - TASK-06
+      - TASK-07
+      - TASK-09
+    body: |-
+      ## Descrizione
+      **Obiettivo:** dimostrare che senza valori personalizzati e col flag spento non cambia niente, e che tutte le build passano.
+
+      **Leggere:** memoria del progetto sulla velocità dei test nativi (4 gruppi paralleli), `platformio.ini` (env).
+
+      **Passi:**
+      1. Suite nativa completa in 4 gruppi paralleli (`pio test -e native` con filtri, PATH con `toolchain-gccmingw32/bin`). In particolare `test_qx_protocols`, `test_qx_probe` e `test_record_replay` devono passare con i golden invariati.
+      2. `npx playwright test` (suite completa).
+      3. Build: `pio run -e esp32-s3-standard`, `-e arduino-nano-esp32`, `-e esp32-p4-eth`, `-e esp32-p4-eth-v1`.
+      4. Se un golden o un test esistente cambia, fermarsi e spiegare la differenza prima di aggiornarlo.
+
+      **Verifica:** tutti i comandi escono con 0. Annotare il numero di test nativi passati.
+
+      **Blocchi:** TASK-03, TASK-04, TASK-06, TASK-07, TASK-09.
+
+      ## File Coinvolti
+      - nessun file modificato (solo esecuzione)
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa verde, golden invariati
+      - [ ] Suite e2e verde
+      - [ ] Quattro build ok
+    ref: TASK-10
+  - id: TASK-11
+    title: 'Build di test one-pack-v1 (ESP32-S3) e commenti su #165 e #184'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-10
+    body: "## Descrizione\n**Obiettivo:** consegnare la build di test a mortalme2 (#165) e a dvdesolve (#184).\n\n**Leggere:** `esp32-nut-ignorelb-v1.zip` (nella root: struttura e `README.txt` di una build di test), `scripts/release_package.py`, memoria `project_issue165_one_pack.md`, la issue #184.\n\n**Passi:**\n1. Costruire `esp32-nut-one-pack-v1.zip` per `esp32-s3-standard` con FIRMWARE_VERSION `one-pack-v1`, con la stessa procedura degli zip di test precedenti (`release_package.py package`). Va nella root, non tracciato.\n2. `README.txt` da build di test sul modello di ignorelb-v1. Deve dire:\n   - cosa aggiunge: la casella in Board > Q* UPS driver e le quattro variabili della batteria in NUT Server, che arrivano al driver;\n   - due esempi: tensione per cella con `battery_voltage_reports_one_pack` (#165), e `q1` con nominal/low/high (#184);\n   - che le variabili valgono dalla connessione successiva;\n   - come tornare alla v1.19.0.\n3. Preparare due commenti in inglese:\n   - **#165**: installare via OTA, accendere `battery_voltage_reports_one_pack` e salvare, allegare `usb_diagnostics.json` e la riga \"Autodetected … battery packs\". Se i pacchi rilevati non sono giusti, impostare `battery.packs` e ricollegare l'UPS. Scrivere \"Refs #165\".\n   - **#184**: spiegare la causa (con `q1` non c'è il comando F e quindi nemmeno la nominale; le variabili personalizzate finora non arrivavano al driver). Dire che con il riconoscimento automatico `innovatae` resta la scelta giusta e coincide con l'ordine di NUT. Con la build: impostare in NUT Server `battery.voltage.nominal`, `battery.voltage.low` e `battery.voltage.high` (senza i prefissi `default.`/`override.`), ricollegare l'UPS, controllare la carica e allegare `usb_diagnostics.json`. Chiedere anche se con la v1.19.0 e `q1` `battery.charge` era assente o davvero 0. Citare `battery_voltage_reports_one_pack` per l'Innova TAE 1000. Scrivere \"Refs #184\".\n   \n   In tutti e due, \"attached\" per lo zip: lo allega l'utente modificando il commento.\n4. Pubblicare i commenti solo dopo l'ok dell'utente, via MCP GitHub. Aggiornare la memoria (#165, e una nuova per #184) con i link.\n\n**Verifica:** lo zip contiene `firmware.bin` con la stringa `one-pack-v1`; i commenti sono pubblicati e i loro id annotati.\n\n**Blocchi:** TASK-10; ok dell'utente per la pubblicazione.\n\n## File Coinvolti\n- esp32-nut-one-pack-v1.zip — build di test (root, non tracciato)\n\n## Criteri di Completamento\n- [ ] Zip OTA S3 con README da build di test\n- [ ] Commenti su #165 e #184 con istruzioni, richiesta dell'export e \"Refs\"\n- [ ] Memoria aggiornata"
+    ref: TASK-11

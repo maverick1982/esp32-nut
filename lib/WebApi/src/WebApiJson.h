@@ -8,6 +8,7 @@
 #include "board/eth_spi_settings.h"
 #include "core/auto_shutdown.h"
 #include "core/task_stacks.h"
+#include "core/mem_diag_data.h"
 #include "NetLinkInfo.h"
 #include "NutOverrides.h"
 #include "NUTServer.h"
@@ -147,13 +148,15 @@ public:
     // "usb":{"ports":[{id,label}],"port"},"auto_shutdown":{on,available,reason}}; "led"
     // absent on a board without LED. US-114: reason "no_ups" / "no_command", absent when
     // available. US-138: "qx":{"protocol","novendor","protocols":[names in probing order],
-    // "detected"} only with qx (a Q* driver bound); protocol "" = automatic
+    // "detected"} only with qx (a Q* driver bound); protocol "" = automatic. US-153:
+    // "battery_voltage_reports_one_pack" in "qx"
     static String boardSettingsJson(const BoardConfig& board, const BoardSettings& settings,
                                     AutoShutdownAvailability auto_shutdown, const BoardQxInfo* qx = nullptr);
     // POST /api/board: optional led_on (bool), led_level (integer 1-5), usb_port (port id),
     // auto_shutdown (bool, US-114: false always, true only when available), qx_protocol
     // ("" or a protocol name, case-insensitive, saved lower case) and qx_novendor (bool)
-    // (US-138, accepted also without a Q* UPS, never a restart).
+    // (US-138), qx_battery_voltage_reports_one_pack (bool, US-153); the Q* ones are accepted
+    // also without a Q* UPS, never a restart.
     // 0 with next filled and restart true when the USB port changes; otherwise 400
     // {"error"}: "Invalid request", "Invalid LED level", "Invalid USB port",
     // "No status LED on this board", "UPS not connected", "The UPS offers no shutdown command",
@@ -238,6 +241,11 @@ public:
     // "task_stack_free" of the diagnostics of /api/system-status (US-152): {"<task>": bytes},
     // minimum free stack since the task started; a task that does not exist is left out
     static void taskStacksJson(JsonObject out, const TaskStackReading* r, size_t n);
+    // Heap figures and failed allocations (US-156), written into the "diagnostics" object of
+    // /api/system-status: heap_free, heap_min_free, heap_largest_block, heap_total and
+    // "alloc_failed" {count, last?, previous_boot?}. Same keys as the "memory" object of the
+    // USB export (UsbDiagJson)
+    static void memDiagJson(JsonObject out, const MemDiagData& m);
     // POST /api/update/settings {"auto_check":bool}: 0, or 400 with {"error"}
     static int checkUpdateSettingsBody(JsonVariantConst body, bool& auto_check, String& response);
     // POST /api/system/restart (US-142): nullptr when the board can restart now, otherwise

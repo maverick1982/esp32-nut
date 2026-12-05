@@ -18,9 +18,9 @@
  * If a timed-out control transfer is still held by the USB stack (ctrlStuck), an
  * interface recovery cannot free EP0: stuckRestartMs after the first failure the monitor
  * asks for the restart directly (issue #60, APC Back-UPS BX). 3 s, before the data turns
- * stale (staleAfterMs). For a RESTART with ctrlStuck the owner first power-cycles the
- * root port, which hands the stuck URB back, and restarts only if that did not help
- * (PortCyclePolicy, US-122).
+ * stale (staleAfterMs). For a RESTART with ctrlStuck the owner first cancels the stuck URB
+ * on EP0 (StuckCancelPolicy, US-157), then power-cycles the root port, which hands the
+ * stuck URB back, and restarts only if that did not help either (PortCyclePolicy, US-122).
  * Devices that only stream INPUT reports never issue control requests, so they
  * never accumulate failures and are never reset.
  */
@@ -82,8 +82,8 @@ public:
 
     Action tick(uint32_t now, bool ctrlStuck = false) {
         if (_failures == 0) return Action::NONE;
-        // An interface restart cannot give EP0 back: the owner power-cycles the root port,
-        // or restarts (US-122, ADR 0008)
+        // An interface restart cannot give EP0 back: the owner cancels the URB on EP0
+        // (US-157), power-cycles the root port, or restarts (US-122, ADR 0008)
         if (ctrlStuck && (now - _firstFailureMs) >= _cfg.stuckRestartMs) return Action::RESTART;
         if ((now - _windowStartMs) < _cfg.linkTimeoutMs) return Action::NONE;
         if (_recoveries >= _cfg.maxRecoveries) return Action::RESTART;
