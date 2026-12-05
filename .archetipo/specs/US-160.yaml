@@ -1,0 +1,46 @@
+schema: archetipo/spec/v2
+code: US-160
+title: Sorgenti NUT scaricati in automatico al primo pio test -e native
+epic:
+  code: EP-004
+  title: CI/CD e Automazione
+priority: MEDIUM
+points: 3
+status: IN PROGRESS
+body: |
+  #### US-160: Sorgenti NUT scaricati in automatico al primo `pio test -e native`
+
+  **Epic:** EP-004 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come contributore che clona il progetto su Linux, macOS o Windows,
+  voglio che il primo `pio test -e native` scarichi da solo i sorgenti NUT al commit di riferimento,
+  in modo da avere la suite nativa verde subito, senza un passo manuale che oggi fa fallire 11 test di `test_nut_table` a chi non lo conosce (#185).
+
+  **Dimostrazione**
+  In un clone nuovo senza `nut_repo/`, `pio test -e native` stampa una riga che annuncia lo scaricamento di NUT al commit della prima riga di `nut_repo.commit`. Poi passano tutte le suite, compresa `test_nut_table`. Un secondo `pio test -e native` non stampa la riga e non usa la rete. Con la rete staccata, in un clone nuovo, compare un messaggio con i comandi da eseguire a mano: i test proseguono, falliscono solo i casi di `test_nut_table` legati a `nut_repo`, con il messaggio di oggi. In CI lo step "Fetch the pinned NUT sources" non c'è più e i job `native-tests` restano verdi su Ubuntu, macOS e Windows.
+
+  **Criteri di Accettazione**
+  - [ ] Con `nut_repo/` assente, `pio test -e native` scarica da `networkupstools/nut` solo il commit della prima riga di `nut_repo.commit`, senza la storia, e lo mette in `nut_repo/` prima di compilare i test. Vale anche per `native-arduino-nano-esp32`, che eredita l'env.
+  - [ ] Un `nut_repo/` esistente non viene mai modificato, neanche se è su un altro commit. Lo segnala già `test_nut_repo_matches_reference_commit`, e lo spostamento resta la procedura di US-143.
+  - [ ] Senza rete, senza `git` o con il download fallito: un messaggio dice cosa è andato storto e riporta i comandi manuali (clone e checkout del commit), la build e i test proseguono, e non resta un `nut_repo/` parziale. All'esecuzione successiva lo scaricamento riparte.
+  - [ ] Se la prima riga di `nut_repo.commit` non è un hash di 40 caratteri, non si scarica nulla e il messaggio lo dice.
+  - [ ] La CI usa lo stesso meccanismo al posto dello step "Fetch the pinned NUT sources", così la logica sta in un posto solo. I job `native-tests` restano verdi sui 3 sistemi.
+  - [ ] La logica di decisione (scaricare o no, comandi da eseguire, pulizia dopo un errore) ha test Python scritti prima del codice, eseguiti in CI.
+  - [ ] Regressione: la suite nativa completa passa su Windows (MSYS2 UCRT64) e in CI.
+  - [ ] README, README.it e AGENTS.md: il clone a mano di `nut_repo` serve solo senza rete. In un worktree il collegamento al checkout principale diventa facoltativo: senza collegamento si scarica una copia.
+
+  **Assunzioni**
+  - **Origine:** promessa a pygoubet nella PR #185 (commento 7440732838, 2026-12-05). Nella sua prova su Debian 13 e macOS 27, i soli 11 casi falliti venivano tutti da `nut_repo` mancante.
+  - **ADR:** rispetta l'ADR 0003 (`nut_repo` resta la fonte di verità, non versionata) e l'ADR 0011 (`nut_repo.commit` resta l'unico riferimento del commit). Nessuna dipendenza nuova: servono solo `git` e la libreria standard di Python, già necessari.
+  - **Worktree:** si scarica una copia (decisione del 2026-12-05). Nessun collegamento automatico al checkout principale.
+  - **IDE:** l'estensione PlatformIO di VS Code esegue gli script dell'env anche quando rigenera l'IntelliSense, quindi lo scaricamento può partire anche da lì. Succede una volta sola.
+  - **Fuori perimetro:** spostare `nut_repo` su un altro commit (`scripts/nut_line_map.py`, US-143) e le build del firmware, che non usano `nut_repo`.
+history:
+  - status: TODO
+    at: "2026-12-05T15:59:59Z"
+  - status: PLANNED
+    at: "2026-12-05T16:11:38Z"
+  - status: IN PROGRESS
+    at: "2026-12-05T16:15:17Z"

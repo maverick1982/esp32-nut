@@ -25,6 +25,7 @@ protocol, with a web UI. C++ on Arduino (pioarduino, precompiled ESP-IDF core) b
   recognized"; add it to the session first:
   - PowerShell: `$env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH`
   - Bash: `export PATH="/c/msys64/ucrt64/bin:$PATH"`
+- Python tests of the helper scripts: `python -m unittest discover -s scripts/tests`.
 - E2E tests of the web UI: `npm run e2e` (Playwright).
 - After changing anything in `data/www/`, run `python scripts/embed_web.py` by hand: the
   PlatformIO pre-script does not regenerate the embedded pages.
@@ -34,13 +35,15 @@ protocol, with a web UI. C++ on Arduino (pioarduino, precompiled ESP-IDF core) b
 
 - The upstream NUT repository is the source of truth for drivers, tables and protocol behaviour
   (ADR 0003). Read it locally in `nut_repo/` instead of searching the web.
-- `nut_repo/` is not versioned. Clone it at the commit pinned in the first line of
-  `nut_repo.commit`:
+- `nut_repo/` is not versioned. When it is missing, the first `pio test -e native` downloads
+  the commit pinned in the first line of `nut_repo.commit` (`scripts/native_nut_repo.py`); an
+  existing `nut_repo/` is never modified. Several native tests (e.g. `test_nut_table`) fail
+  without it or on another commit.
+- Without network access, clone it by hand:
   `git clone https://github.com/networkupstools/nut nut_repo` then
   `git -C nut_repo checkout <hash from nut_repo.commit>`.
-  Several native tests (e.g. `test_nut_table`) fail without it or on another commit.
-- In a git worktree, link `nut_repo/` from the main checkout (on Windows a junction) before
-  running the native tests.
+- In a git worktree, linking `nut_repo/` from the main checkout (on Windows a junction) is
+  optional: without the link, the native tests download a copy.
 
 ## Architecture decisions (ADR)
 

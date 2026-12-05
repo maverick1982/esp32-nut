@@ -1,0 +1,325 @@
+schema: archetipo/plan/v2
+spec_code: US-160
+body: |
+  ---
+  type: plan
+  title: "US-160: Sorgenti NUT scaricati in automatico al primo pio test -e native — Piano di implementazione"
+  description: "Piano di implementazione per US-160"
+  tags: [plan, implementation, US-160]
+  ---
+  # US-160: Sorgenti NUT scaricati in automatico al primo `pio test -e native` — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-05
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-004 — CI/CD e Automazione
+  **Priorità:** MEDIUM | **Punti:** 3
+
+  Come contributore che clona il progetto su Linux, macOS o Windows, voglio che il primo `pio test -e native` scarichi da solo i sorgenti NUT al commit di riferimento, in modo da avere la suite nativa verde subito (#185).
+
+  **Criteri di Accettazione** (sintesi): scaricamento del solo commit di `nut_repo.commit` se `nut_repo/` manca, anche per `native-arduino-nano-esp32`; un `nut_repo/` esistente non si tocca mai; senza rete o senza git messaggio con i comandi manuali, build che prosegue, nessun `nut_repo/` parziale; hash non valido = niente download; CI con lo stesso meccanismo al posto dello step "Fetch the pinned NUT sources"; test Python scritti prima ed eseguiti in CI; suite nativa verde; README, README.it e AGENTS.md aggiornati.
+
+  ---
+
+  ## Stato di partenza (verificato)
+
+  - `nut_repo/` è in `.gitignore` (riga 18). `nut_repo.commit`: prima riga = hash di 40 caratteri, poi righe di commento `#`.
+  - `test/test_nut_table/test_main.cpp:1146-1207`: `nutRepoGitDir()` accetta `nut_repo/.git` come cartella o come file `gitdir:` (worktree); `test_nut_repo_matches_reference_commit` fallisce con "nut_repo missing: clone networkupstools/nut into nut_repo and check out <hash>". Un repo creato con `git init` + fetch shallow + checkout di `FETCH_HEAD` ha HEAD staccato sul commit giusto: il test lo accetta (è ciò che fa oggi la CI).
+  - `.github/workflows/ci.yml`, job `native-tests` (ubuntu, macos, windows): step "Fetch the pinned NUT sources" in bash con `git init`, `fetch --depth 1`, `checkout FETCH_HEAD`; poi `pio test -e native` e `pio test -e native-arduino-nano-esp32`.
+  - `platformio.ini` `[env:native]`: `extra_scripts = post:scripts/native_static_link.py`; `[env:native-arduino-nano-esp32]` fa `extends = env:native` e quindi eredita `extra_scripts`.
+  - PlatformIO Core (`platformio/builder/main.py`): gli script `pre:` girano prima del controllo `IsCleanTarget()` e anche durante il dump dell'IntelliSense (`IsIntegrationDump()`, target `__idedata`/`idedata`). Entrambi i metodi esistono nell'env SCons (`builder/tools/piointegration.py`). `pio test` costruisce ogni suite separatamente: lo script `pre:` gira una volta per suite.
+  - Nel progetto non ci sono test unitari Python (solo `scripts/load_test.py` e `test/integration/test_ha_emulator.py`, che non sono test unitari). PlatformIO usa il suo Python 3.11; la CI usa Python 3.11; in locale c'è anche Python 3.14; git 2.53.
+  - `README.md:277` e `README.it.md:277` descrivono il clone a mano; `AGENTS.md`, sezione "NUT reference sources", anche.
+
+  ---
+
+  ## Soluzione tecnica
+
+  Logica in un modulo Python puro e testabile, adattatore PlatformIO di poche righe (ADR 0010: decisioni in unità senza dipendenze dall'ambiente, chiamate esterne in un adattatore sottile).
+
+  ### 1. Modulo `scripts/nut_repo_fetch.py` (logica, solo libreria standard)
+
+  Costanti: `NUT_URL = "https://github.com/networkupstools/nut"`, `REPO_DIR = "nut_repo"`, `COMMIT_FILE = "nut_repo.commit"`, `PARTIAL_DIR = os.path.join(".pio", "nut_repo-download")` (in `.pio/`, già ignorata da git e sullo stesso volume del progetto, così lo spostamento finale è un `os.rename`).
+
+  Funzioni:
+  - `pinned_commit(text) -> str | None`: prima parola della prima riga, accettata solo se è un hash esadecimale di 40 caratteri; restituita in minuscolo. Altrimenti `None`.
+  - `fetch_commands(commit, target) -> list[list[str]]`: `["git", "init", "-q", target]`, `["git", "-C", target, "fetch", "-q", "--depth", "1", NUT_URL, commit]`, `["git", "-C", target, "checkout", "-q", "FETCH_HEAD"]`.
+  - `manual_commands(commit) -> list[str]`: `git clone https://github.com/networkupstools/nut nut_repo` e `git -C nut_repo checkout <commit>` (gli stessi del README).
+  - `remove_tree(path)`: rende scrivibili tutti i file (`os.chmod(..., stat.S_IWRITE \| stat.S_IREAD)`) e poi `shutil.rmtree`; necessario su Windows, dove git crea in sola lettura i file di `objects/`. Niente `onexc` (solo da Python 3.12) né `onerror` (deprecato).
+  - `run_git(cmd) -> int`: `subprocess.run(cmd, timeout=600).returncode`; l'output di git resta visibile.
+  - `ensure_nut_repo(project_dir, run=run_git, log=print) -> bool`, vero se alla fine `nut_repo/` c'è:
+    1. `os.path.lexists(project_dir/nut_repo)` (cartella, file, junction o link, anche rotto) → `True` senza log né rete: un `nut_repo` esistente non si tocca mai.
+    2. Legge `nut_repo.commit`; file mancante o `pinned_commit` `None` → log "first line of nut_repo.commit is not a 40-character commit hash: nut_repo not downloaded" (o "cannot read nut_repo.commit") + comandi manuali → `False`, nessuna chiamata a `run`.
+    3. Log `[nut_repo] nut_repo/ missing: downloading networkupstools/nut at <commit> (once, shallow fetch)`.
+    4. Se la cartella parziale esiste (download interrotto in precedenza) la rimuove con `remove_tree`; crea `.pio/` se manca.
+    5. Esegue `fetch_commands` con `run`. `FileNotFoundError` → motivo "git not found in PATH"; codice diverso da 0 → "git <init|fetch|checkout> failed (exit N)"; `subprocess.TimeoutExpired` → "git timed out".
+    6. Successo: `os.rename(partial, nut_repo)`, log "nut_repo ready at <commit>" → `True`.
+    7. Errore (anche `OSError` sul rename): `remove_tree(partial)` se esiste, log con il motivo, i comandi manuali e la frase "the build goes on; the nut_repo checks of test_nut_table fail until nut_repo is there" → `False`. Non solleva eccezioni verso il chiamante.
+
+  Tutti i messaggi in inglese con prefisso `[nut_repo]`. Nessun CLI: nessuno lo usa (la CI passa da PlatformIO), si aggiunge solo se servirà.
+
+  ### 2. Adattatore `scripts/native_nut_repo.py` (script `pre:` di PlatformIO)
+
+  ```python
+  Import("env")  # SCons global
+  if not (env.IsCleanTarget() or env.IsIntegrationDump()):
+      project_dir = env.subst("$PROJECT_DIR")
+      sys.path.insert(0, os.path.join(project_dir, "scripts"))
+      from nut_repo_fetch import ensure_nut_repo
+      ensure_nut_repo(project_dir)
+  ```
+  Docstring come `native_static_link.py`: perché esiste (US-160, #185), quando non fa nulla (clean e IntelliSense, così l'apertura del progetto nell'IDE non va in rete), che il risultato non ferma mai la build. Lo scaricamento quindi parte solo da `pio test`/`pio run` sugli env nativi: è più stretto dell'assunzione "IDE" della spec, che lo accettava anche dall'IntelliSense.
+
+  `platformio.ini` `[env:native]`:
+  ```ini
+  extra_scripts =
+      pre:scripts/native_nut_repo.py
+      post:scripts/native_static_link.py
+  ```
+  con un commento di una riga (US-160). `native-arduino-nano-esp32` lo eredita: i suoi test non usano `nut_repo`, ma in un clone nuovo il primo env lanciato scarica comunque una volta sola.
+
+  ### 3. CI
+
+  Nel job `native-tests`: via lo step "Fetch the pinned NUT sources" e il suo commento; nuovo step "Python helper tests" (`python -m unittest discover -s scripts/tests -v`) prima di "Native unit tests". Lo scaricamento lo fa lo script `pre:` del primo `pio test -e native`, quindi la CI prova sui 3 sistemi proprio il percorso dei contributori. Se la rete del runner manca, `test_nut_table` fallisce con il suo messaggio e il job resta rosso.
+
+  ### 4. Documentazione
+
+  - README.md / README.it.md, paragrafo "Native unit tests" / "Test unitari nativi": il primo `pio test -e native` scarica i sorgenti NUT in `nut_repo/` al commit di `nut_repo.commit` (serve `git`); senza rete i comandi manuali restano quelli di oggi.
+  - AGENTS.md, "NUT reference sources": `nut_repo/` scaricato in automatico dal primo `pio test -e native` se manca, mai modificato se c'è; clone a mano solo senza rete; nel worktree il collegamento al checkout principale diventa facoltativo (senza, si scarica una copia). "Build and test": aggiungere i test Python degli script (`python -m unittest discover -s scripts/tests`).
+
+  ### ADR
+
+  - **Rispetta** ADR 0003 (`nut_repo` resta la fonte di verità, non versionata) e ADR 0011 (`nut_repo.commit` unico riferimento del commit, letto e non scritto).
+  - **Rispetta** ADR 0010: logica separata dall'adattatore, dipendenze (`run`, `log`) iniettate.
+  - Nessun ADR nuovo; nessuna dipendenza nuova (git e libreria standard di Python).
+
+  ---
+
+  ## Strategia di test
+
+  TDD sul modulo Python, poi verifica reale con PlatformIO; nessuna UI, quindi niente e2e né mockup.
+
+  - **Unit test (`scripts/tests/test_nut_repo_fetch.py`, `unittest`)**: scritti prima del modulo, falliscono con `ModuleNotFoundError`. Ogni caso lavora in una `tempfile.TemporaryDirectory` con un runner finto che registra i comandi (e, sul comando `init`, crea la cartella di destinazione come farebbe git). Casi: `pinned_commit` (contenuto reale di `nut_repo.commit` con le righe di commento, maiuscole, hash corto, non esadecimale, testo vuoto); `fetch_commands` esatti; `nut_repo` esistente come cartella e come file → runner mai chiamato, `True`; download riuscito → `nut_repo/` presente, parziale sparito, log col commit; fetch con exit 128 → `False`, nessun `nut_repo/` né parziale, log con i comandi manuali e il commit; `FileNotFoundError` → messaggio "git not found"; `TimeoutExpired`; `nut_repo.commit` mancante o non valido → runner mai chiamato; cartella parziale rimasta da prima con un file in sola lettura → rimossa e download ripetuto.
+  - **CI**: i test Python girano sui 3 sistemi (percorsi e permessi diversi); lo scaricamento reale lo prova il primo `pio test -e native` di ogni job.
+  - **Verifica reale in locale (Windows, MSYS2)** in un worktree nello scratchpad **senza** junction a `nut_repo`: primo `pio test -e native -f test_nut_table` con la riga di download e la suite verde; seconda esecuzione senza riga di download; poi, cancellato il `nut_repo` del worktree (è la copia appena scaricata, non quella del checkout principale), un'esecuzione con `HTTPS_PROXY=http://127.0.0.1:9` per simulare l'assenza di rete: messaggio con i comandi manuali, build che prosegue, solo i casi `nut_repo` di `test_nut_table` falliti, nessuna cartella in `.pio/nut_repo-download`. `pio run -e native -t clean` non scarica nulla.
+  - **Regressione**: `pio test -e native` e `pio test -e native-arduino-nano-esp32` completi nel checkout principale (con il `nut_repo` esistente, che non deve cambiare: `git -C nut_repo rev-parse HEAD` prima e dopo uguale a `nut_repo.commit`).
+
+  ---
+
+  ## Note di esecuzione
+
+  - Branch `feature/us-160-nut-repo-fetch` da `main`, dopo il commit del backlog di US-160.
+  - Un commit `feat(US-160): ...` per test e codice (sono un unico cambiamento di comportamento) e uno `docs(US-160): ...` per README, README.it e AGENTS.md, oppure un solo commit: niente refactoring da separare.
+  - Nel worktree della verifica il download pesa qualche decina di MB e richiede rete; il worktree va rimosso alla fine.
+
+  _Piano generato con ARchetipo Planning — 2026-12-05_
+tasks:
+  - id: TASK-01
+    title: Test unitari Python di nut_repo_fetch (prima del codice)
+    type: Test
+    status: DONE
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** descrivere con test `unittest` il comportamento di `scripts/nut_repo_fetch.py` prima di scriverlo.
+
+      **Da leggere:** il piano, sezione "Soluzione tecnica" punto 1 (API e passi di `ensure_nut_repo`); `nut_repo.commit` (formato reale); `test/test_nut_table/test_main.cpp:1192-1207` (messaggio del test che deve restare coerente).
+
+      **Passi:**
+      1. Creare `scripts/tests/test_nut_repo_fetch.py`: in testa `sys.path.insert(0, <cartella scripts>)` calcolata da `__file__`, poi `import nut_repo_fetch`.
+      2. Runner finto: classe che registra ogni comando in una lista; sul comando `git init -q <target>` crea `<target>` (e un file dentro, così il rename sposta qualcosa); configurabile per restituire un codice diverso da 0 su un sottocomando (`fetch`), per sollevare `FileNotFoundError` o `subprocess.TimeoutExpired`.
+      3. Log finto: lista di stringhe.
+      4. Casi (ognuno in `tempfile.TemporaryDirectory`, con un `nut_repo.commit` scritto dal test):
+         - `pinned_commit`: contenuto reale con righe di commento → hash; hash maiuscolo → minuscolo; 39 caratteri, caratteri non esadecimali, testo vuoto → `None`.
+         - `fetch_commands(commit, target)` uguale alla lista attesa (init, fetch `--depth 1` di `NUT_URL` e commit, checkout `FETCH_HEAD`).
+         - `nut_repo` esistente come cartella e come file → runner senza comandi, risultato `True`, log vuoto.
+         - Download riuscito → `True`, `nut_repo/` esiste, `.pio/nut_repo-download` non esiste, un messaggio del log contiene il commit.
+         - Fetch con exit 128 → `False`, né `nut_repo/` né la cartella parziale, il log contiene `git clone https://github.com/networkupstools/nut nut_repo` e `git -C nut_repo checkout <commit>`.
+         - `FileNotFoundError` → `False`, il log contiene "git not found" e i comandi manuali.
+         - `TimeoutExpired` → `False`, nessuna cartella rimasta.
+         - `nut_repo.commit` assente o con prima riga non valida → `False`, runner senza comandi, log che lo spiega.
+         - Cartella parziale lasciata da un tentativo precedente, con dentro un file in sola lettura (`os.chmod(f, stat.S_IREAD)`) → rimossa, download eseguito, `True`.
+      5. Eseguire `python -m unittest discover -s scripts/tests -v`: deve fallire con `ModuleNotFoundError: No module named 'nut_repo_fetch'` (motivo atteso).
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+
+      - `scripts/tests/test_nut_repo_fetch.py` — nuovo, test `unittest` (solo libreria standard).
+
+      ## Criteri di Completamento
+
+      - [ ] Il file copre tutti i casi elencati, senza rete né git reale.
+      - [ ] `python -m unittest discover -s scripts/tests -v` fallisce solo perché il modulo non esiste.
+      - [ ] Commenti in inglese, terminazioni LF.
+    ref: TASK-01
+  - id: TASK-02
+    title: Modulo scripts/nut_repo_fetch.py
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** scrivere il minimo codice che fa passare i test di TASK-01.
+
+      **Da leggere:** il piano, "Soluzione tecnica" punto 1; `scripts/tests/test_nut_repo_fetch.py`; `scripts/native_static_link.py` (stile della docstring).
+
+      **Passi:**
+      1. Docstring del modulo: scopo (US-160, #185), cosa non fa (non tocca mai un `nut_repo` esistente, non sposta il commit: quello è US-143 con `nut_line_map.py`), ADR 0003 e 0011.
+      2. Costanti `NUT_URL`, `REPO_DIR`, `COMMIT_FILE`, `PARTIAL_DIR`.
+      3. Funzioni `pinned_commit`, `fetch_commands`, `manual_commands`, `remove_tree` (chmod di scrittura su tutti i file con `os.walk`, poi `shutil.rmtree`; niente `onexc`/`onerror`), `run_git` (`subprocess.run(cmd, timeout=600).returncode`), `ensure_nut_repo(project_dir, run=run_git, log=print)` con i 7 passi del piano.
+      4. Messaggi in inglese con prefisso `[nut_repo]`; quello d'errore dice il motivo, i due comandi manuali e che la build prosegue mentre i controlli `nut_repo` di `test_nut_table` falliranno.
+      5. Compatibile con Python 3.11 (PlatformIO e CI) e 3.14: niente sintassi o API più recenti di 3.11.
+      6. `python -m unittest discover -s scripts/tests -v` verde, anche con `py -3.11` se disponibile.
+
+      **Blocchi:** TASK-01.
+
+      ## File Coinvolti
+
+      - `scripts/nut_repo_fetch.py` — nuovo modulo, solo libreria standard.
+
+      ## Criteri di Completamento
+
+      - [ ] Tutti i test di TASK-01 passano.
+      - [ ] `ensure_nut_repo` non solleva eccezioni verso il chiamante e non chiama mai `run` quando `nut_repo` esiste (`os.path.lexists`).
+      - [ ] Nessuna funzione morta (niente CLI), commenti in inglese, LF.
+    ref: TASK-02
+  - id: TASK-03
+    title: 'Script pre: di PlatformIO e platformio.ini'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** collegare il modulo agli env nativi senza mettere logica nello script SCons.
+
+      **Da leggere:** il piano, "Soluzione tecnica" punto 2; `platformio.ini` righe 100-170; `scripts/native_static_link.py`; in PlatformIO Core `platformio/builder/main.py` (ordine di `pre:`, `IsCleanTarget`, `IsIntegrationDump`).
+
+      **Passi:**
+      1. Creare `scripts/native_nut_repo.py`: docstring (US-160; non fa nulla con il target clean e durante il dump dell'IntelliSense; il risultato non ferma la build); `Import("env")  # noqa: F821`; se non `env.IsCleanTarget()` né `env.IsIntegrationDump()`: `project_dir = env.subst("$PROJECT_DIR")`, `sys.path.insert(0, os.path.join(project_dir, "scripts"))`, import di `ensure_nut_repo`, chiamata.
+      2. In `[env:native]` sostituire `extra_scripts = post:scripts/native_static_link.py` con la forma su più righe `pre:scripts/native_nut_repo.py` + `post:scripts/native_static_link.py`; aggiungere sopra un commento di una riga ("nut_repo/ downloaded at nut_repo.commit when missing (US-160)") lasciando quello esistente del link statico.
+      3. Non toccare `[env:native-arduino-nano-esp32]`: eredita `extra_scripts`.
+      4. Controllo rapido nel checkout principale (con `nut_repo` presente): `pio test -e native -f test_nut_table` verde e nessuna riga `[nut_repo]` nell'output; `git -C nut_repo rev-parse HEAD` invariato.
+
+      **Blocchi:** TASK-02.
+
+      ## File Coinvolti
+
+      - `scripts/native_nut_repo.py` — nuovo adattatore SCons.
+      - `platformio.ini` — `extra_scripts` di `[env:native]`.
+
+      ## Criteri di Completamento
+
+      - [ ] Con `nut_repo` presente, nessun messaggio `[nut_repo]` e nessuna chiamata a git.
+      - [ ] Lo script esce subito con il target clean e con `__idedata`.
+      - [ ] `native-arduino-nano-esp32` usa lo stesso script senza righe proprie.
+    ref: TASK-03
+  - id: TASK-04
+    title: Verifica reale in un worktree pulito e suite nativa completa
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** provare con PlatformIO il percorso di un contributore nuovo, il caso senza rete e la regressione.
+
+      **Da leggere:** il piano, "Strategia di test"; AGENTS.md (PATH di MSYS2, worktree).
+
+      **Passi:**
+      1. `git worktree add <scratchpad>/us160 feature/us-160-nut-repo-fetch` (o un commit del branch) **senza** creare la junction `nut_repo`.
+      2. Nel worktree: `pio test -e native -f test_nut_table` → riga `[nut_repo] ... downloading ... 1c4ab78...`, poi `nut_repo ready`, suite verde.
+      3. Seconda esecuzione dello stesso comando → nessuna riga `[nut_repo]`.
+      4. `pio run -e native -t clean` → nessuna riga `[nut_repo]`.
+      5. Rimuovere `nut_repo` **del worktree** (copia appena scaricata nello scratchpad; mai quella del checkout principale) togliendo i permessi di sola lettura; poi `HTTPS_PROXY=http://127.0.0.1:9 pio test -e native -f test_nut_table` → messaggio d'errore con i comandi manuali, compilazione che prosegue, falliscono solo i casi `nut_repo` di `test_nut_table` con il messaggio di oggi, `.pio/nut_repo-download` assente.
+      6. Nel checkout principale: `pio test -e native` e `pio test -e native-arduino-nano-esp32` completi e verdi; `git -C nut_repo rev-parse HEAD` uguale alla prima riga di `nut_repo.commit` prima e dopo.
+      7. Rimuovere il worktree (`git worktree remove --force`) e annotare i risultati (tempi, dimensione del download) nel file di tracking della US.
+
+      **Blocchi:** TASK-03; serve la rete per i passi 2-3.
+
+      ## File Coinvolti
+
+      - Nessun file del repository: solo verifica (risultati in `docs/tracking/specs/US-160.md`, non versionato).
+
+      ## Criteri di Completamento
+
+      - [ ] Primo download riuscito e suite `test_nut_table` verde nel worktree pulito.
+      - [ ] Seconda esecuzione e clean senza righe `[nut_repo]`.
+      - [ ] Con il proxy finto: messaggio con i comandi manuali, build proseguita, nessuna cartella parziale.
+      - [ ] Suite nativa completa e profilo Nano verdi nel checkout principale, `nut_repo` invariato.
+    ref: TASK-04
+  - id: TASK-05
+    title: 'CI: test Python e scaricamento tramite PlatformIO'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-03
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** la CI usa lo stesso meccanismo dei contributori ed esegue i test Python sui 3 sistemi.
+
+      **Da leggere:** `.github/workflows/ci.yml`, job `native-tests` (righe ~75-127).
+
+      **Passi:**
+      1. Togliere lo step "Fetch the pinned NUT sources" e il commento che lo precede.
+      2. Aggiungere prima di "Native unit tests" lo step `- name: Python helper tests` con `run: python -m unittest discover -s scripts/tests -v`.
+      3. Aggiungere sopra "Native unit tests" un commento di una riga: il primo `pio test -e native` scarica `nut_repo/` al commit di `nut_repo.commit` (scripts/native_nut_repo.py, ADR 0003, ADR 0011).
+      4. Controllare la sintassi YAML (indentazione come gli altri step).
+      5. Dopo il push del branch (con conferma dell'utente), verificare che `native-tests` sia verde su ubuntu, macos e windows e che nel log del primo `pio test` compaia la riga `[nut_repo] ... downloading`.
+
+      **Blocchi:** TASK-03.
+
+      ## File Coinvolti
+
+      - `.github/workflows/ci.yml` — job `native-tests`.
+
+      ## Criteri di Completamento
+
+      - [ ] Nessuno step che scarica NUT a mano in CI.
+      - [ ] Step dei test Python presente e verde sui 3 sistemi.
+      - [ ] `native-tests` verde su ubuntu, macos e windows con lo scaricamento fatto dallo script `pre:`.
+    ref: TASK-05
+  - id: TASK-06
+    title: README, README.it e AGENTS.md
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** la documentazione dice che `nut_repo` si scarica da solo e quando serve ancora il clone a mano.
+
+      **Da leggere:** `README.md:271-277`, `README.it.md:271-277`, `AGENTS.md` sezioni "Build and test" e "NUT reference sources"; regola dei README paralleli in AGENTS.md.
+
+      **Passi:**
+      1. README.md, paragrafo dopo l'elenco dei compilatori: i test confrontano le tabelle con i sorgenti NUT; il primo `pio test -e native` li scarica in `nut_repo/` al commit della prima riga di `nut_repo.commit` (serve `git` nel `PATH`); senza rete, a mano: `git clone https://github.com/networkupstools/nut nut_repo`, poi `git -C nut_repo checkout <commit>`. Tono formale.
+      2. README.it.md: stesso contenuto tradotto, stessa posizione.
+      3. AGENTS.md "NUT reference sources": `nut_repo/` non versionato, scaricato dal primo `pio test -e native` quando manca, mai modificato quando c'è (spostarlo su un altro commit resta la procedura di `nut_repo.commit`); clone a mano solo senza rete; in un worktree il collegamento (junction su Windows) al checkout principale è facoltativo, senza si scarica una copia.
+      4. AGENTS.md "Build and test": nuova voce "Python helper tests: `python -m unittest discover -s scripts/tests`".
+      5. Controllare che nessun altro documento descriva il clone a mano come obbligatorio (`grep -rn "clone https://github.com/networkupstools/nut" docs README* AGENTS.md`).
+
+      **Blocchi:** TASK-03.
+
+      ## File Coinvolti
+
+      - `README.md` — paragrafo "Native unit tests".
+      - `README.it.md` — paragrafo "Test unitari nativi".
+      - `AGENTS.md` — "Build and test" e "NUT reference sources".
+
+      ## Criteri di Completamento
+
+      - [ ] README e README.it allineati, sezione per sezione.
+      - [ ] AGENTS.md descrive scaricamento automatico, caso senza rete, worktree e comando dei test Python.
+      - [ ] Terminazioni LF, `git diff --check` pulito.
+    ref: TASK-06
