@@ -133,6 +133,7 @@ void test_megatec_command_strings(void) {
 }
 
 void test_command_without_preprocess_ignores_the_value(void) {
+    // megatec_testing answers "" to Q, C, TL, T, CT (the commands with no reply)
     Run r(QX_MEGATEC, MEGATEC_TESTING);
     TEST_ASSERT_TRUE(r.start());
     r.t.override("S00R0000\r", "");
@@ -507,6 +508,7 @@ static std::string joined(const std::vector<std::string>& v) {
 }
 
 static const QxTesting* testingOf(const QxSubdriver* sub) {
+    if (sub == &QX_VOLTRONIC_QS_HEX) return VOLTRONIC_QS_HEX_TESTING;
     if (sub == &QX_MUSTEK) return MUSTEK_TESTING;
     if (sub == &QX_MEGATEC_OLD) return MEGATEC_OLD_TESTING;
     if (sub == &QX_MEGATEC) return MEGATEC_TESTING;
@@ -519,20 +521,23 @@ static const QxTesting* testingOf(const QxSubdriver* sub) {
 
 void test_commands_of_every_ported_protocol(void) {
     // The ten blazer-common commands of every ported table plus shutdown.default, in the order
-    // of the UpsCommands.h catalog
-    const char* expected = "beeper.toggle,test.battery.start,test.battery.start.quick,test.battery.start.deep,"
-                           "test.battery.stop,load.off,load.on,shutdown.return,shutdown.stayoff,shutdown.stop,"
-                           "shutdown.default";
+    // of the UpsCommands.h catalog. Voltronic-QS-Hex has no test.battery.* rows or ups.delay.*
+    // rows, so QxControl offers its six instant commands.
+    const char* expectedCommon = "beeper.toggle,test.battery.start,test.battery.start.quick,test.battery.start.deep,"
+                                 "test.battery.stop,load.off,load.on,shutdown.return,shutdown.stayoff,shutdown.stop,"
+                                 "shutdown.default";
+    const char* expectedHex = "beeper.toggle,load.off,load.on,shutdown.return,shutdown.stayoff,shutdown.stop";
     int n = 0;
     for (const QxSubdriver* const* s = QX_SUBDRIVER_LIST; *s; s++, n++) {
         const QxTesting* table = testingOf(*s);
         TEST_ASSERT_NOT_NULL_MESSAGE(table, (*s)->name);
+        const char* expected = (*s == &QX_VOLTRONIC_QS_HEX) ? expectedHex : expectedCommon;
         Ctl c(**s, table);
         TEST_ASSERT_TRUE_MESSAGE(c.start(), (*s)->name);
         TEST_ASSERT_EQUAL_STRING_MESSAGE(expected, joined(c.names()).c_str(), (*s)->name);
         c.checkNoHid();
     }
-    TEST_ASSERT_EQUAL(7, n);
+    TEST_ASSERT_EQUAL(8, n);
 }
 
 void test_commands_of_the_fallbacks(void) {

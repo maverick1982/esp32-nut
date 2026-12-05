@@ -351,8 +351,8 @@ void test_innovatae_nak_rejected(void) {
 
 // subdriver_list[] of nutdrv_qx.c:95-117 restricted to the ported protocols
 void test_subdriver_list_order(void) {
-    const char* expected[] = { "Mustek 0.08", "Megatec/old 0.08", "Megatec 0.10", "Zinto 0.07",
-                               "Hunnox 0.03", "INNOVATAE 0.01", "Q1 0.08" };
+    const char* expected[] = { "Voltronic-QS-Hex 0.10", "Mustek 0.08", "Megatec/old 0.08", "Megatec 0.10",
+                               "Zinto 0.07", "Hunnox 0.03", "INNOVATAE 0.01", "Q1 0.08" };
     size_t n = sizeof(expected) / sizeof(expected[0]);
     for (size_t i = 0; i < n; i++) {
         TEST_ASSERT_NOT_NULL(QX_SUBDRIVER_LIST[i]);
@@ -387,7 +387,8 @@ void test_protocol_name_match(void) {
 
 // US-138: the names of Board Settings, in the order of the list
 void test_protocol_names_in_list_order(void) {
-    const char* expected[] = { "mustek", "megatec/old", "megatec", "zinto", "hunnox", "innovatae", "q1" };
+    const char* expected[] = { "voltronic-qs-he", "mustek", "megatec/old", "megatec", "zinto",
+                               "hunnox", "innovatae", "q1" };
     char name[QX_PROTOCOL_NAME_MAX];
     size_t i = 0;
     for (const QxSubdriver* const* s = QX_SUBDRIVER_LIST; *s; s++, i++) {
