@@ -19,10 +19,12 @@ protocol, with a web UI. C++ on Arduino (pioarduino, precompiled ESP-IDF core) b
 
 - Firmware: `pio run -e esp32-s3-standard` (other boards: `arduino-nano-esp32`, `esp32-p4-eth`,
   `esp32-p4-eth-v1`). If `pio` is not in the PATH, use `~/.platformio/penv/Scripts/pio`.
-- Native unit tests: `pio test -e native`. On Windows put MinGW in the PATH first, or the build
-  fails with "g++ not recognized":
-  - PowerShell: `$env:PATH = "$HOME\.platformio\packages\toolchain-gccmingw32\bin;" + $env:PATH`
-  - Bash: `export PATH="$HOME/.platformio/packages/toolchain-gccmingw32/bin:$PATH"`
+- Native unit tests: `pio test -e native`, with the host compiler in the PATH: GCC on Linux,
+  Apple Clang on macOS, MSYS2 UCRT64 GCC on Windows (README, "Native unit tests"). On Windows,
+  when `C:\msys64\ucrt64\bin` is not in the system PATH, the build fails with "g++ not
+  recognized"; add it to the session first:
+  - PowerShell: `$env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH`
+  - Bash: `export PATH="/c/msys64/ucrt64/bin:$PATH"`
 - E2E tests of the web UI: `npm run e2e` (Playwright).
 - After changing anything in `data/www/`, run `python scripts/embed_web.py` by hand: the
   PlatformIO pre-script does not regenerate the embedded pages.

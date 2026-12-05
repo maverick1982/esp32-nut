@@ -72,10 +72,16 @@ jobs:
           python scripts/release_package.py manifests --version v0.0.0 --out manifests
           python scripts/check_release_manifests.py --out manifests --version v0.0.0
 
-  # The native environment uses the MinGW toolchain (platform_packages), as on
-  # the development PCs: the board profile tests run on Windows
-  board-profile-tests:
-    runs-on: windows-latest
+  # The whole native suite with the host compiler of each OS (#185): GCC on
+  # Linux, Apple Clang on macOS, MSYS2 UCRT64 GCC on Windows, as on the
+  # development PCs (README, "Native unit tests")
+  native-tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -88,11 +94,34 @@ jobs:
       - name: Install PlatformIO
         run: pip install platformio
 
-      # As on the development PCs: the native tests need the MinGW toolchain of
-      # platform_packages in PATH, not the g++ preinstalled on the runner
-      - name: Use the PlatformIO MinGW toolchain
+      - name: Install the MSYS2 UCRT64 GCC
+        if: runner.os == 'Windows'
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      # Ahead of any other g++ the runner has in PATH
+      - name: Put the MSYS2 GCC in PATH
+        if: runner.os == 'Windows'
         shell: pwsh
-        run: echo "$env:USERPROFILE\.platformio\packages\toolchain-gccmingw32\bin" >> $env:GITHUB_PATH
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: echo "$env:MSYS2_LOCATION\ucrt64\bin" >> $env:GITHUB_PATH
+
+      # test_nut_table and the citation checks read nut_repo/ at the commit on
+      # the first line of nut_repo.commit (ADR 0003, ADR 0011)
+      - name: Fetch the pinned NUT sources
+        shell: bash
+        run: |
+          commit=$(head -n 1 nut_repo.commit)
+          git init -q nut_repo
+          git -C nut_repo fetch -q --depth 1 https://github.com/networkupstools/nut "$commit"
+          git -C nut_repo checkout -q FETCH_HEAD
+
+      - name: Native unit tests
+        run: pio test -e native
 
       - name: Test Arduino Nano ESP32 profile
         run: pio test -e native-arduino-nano-esp32

@@ -268,6 +268,14 @@ Se l'installer trova la scheda ma si ferma con "Failed to initialize", la scheda
 
 Gli ambienti PlatformIO sono `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth` (ESP32-P4 v3.1 o successive) ed `esp32-p4-eth-v1` (ESP32-P4 prima della v3). Per il Nano entra in modalità ROM download (B1 a GND durante il reset) e carica l'immagine completa; il normale upload Arduino DFU non è supportato da questo firmware.
 
+**Test unitari nativi**
+I test unitari girano sul PC con `pio test -e native` e usano il compilatore C++ presente nel `PATH`:
+- **Linux**: GCC (per esempio `build-essential` su Debian e Ubuntu).
+- **macOS**: Apple Clang (`xcode-select --install`).
+- **Windows**: il GCC di [MSYS2](https://www.msys2.org/), ambiente UCRT64. Installa MSYS2, esegui `pacman -S mingw-w64-ucrt-x86_64-gcc` nella shell *MSYS2 UCRT64* e aggiungi `C:\msys64\ucrt64\bin` al `PATH`.
+
+Diversi test confrontano le tabelle dei driver con i sorgenti di NUT, che devono trovarsi in `nut_repo/` al commit indicato nella prima riga di `nut_repo.commit`: `git clone https://github.com/networkupstools/nut nut_repo`, poi `git -C nut_repo checkout <commit>`.
+
 **Pacchetti delle release**
 Ogni [release](https://github.com/maverick1982/esp32-nut/releases) ha uno zip per scheda: `esp32-nut-vX.Y.Z.zip` (ESP32-S3), `esp32-nut-vX.Y.Z-arduino-nano-esp32.zip` (Arduino Nano ESP32), `esp32-nut-vX.Y.Z-esp32-p4-eth.zip` (ESP32-P4 v3.1 o successive) ed `esp32-nut-vX.Y.Z-esp32-p4-eth-v1.zip` (ESP32-P4 prima della v3). Dentro, `firmware.factory.bin` è l'immagine completa da scrivere a `0x0` (per esempio `esptool write-flash 0x0 firmware.factory.bin`, oppure `esptool.py write_flash 0x0 firmware.factory.bin` con esptool v4) e `README.txt` spiega gli altri file. Per un aggiornamento OTA carica lo zip o il suo `firmware.bin`.
 
