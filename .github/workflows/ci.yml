@@ -110,16 +110,11 @@ jobs:
           MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
         run: echo "$env:MSYS2_LOCATION\ucrt64\bin" >> $env:GITHUB_PATH
 
-      # test_nut_table and the citation checks read nut_repo/ at the commit on
-      # the first line of nut_repo.commit (ADR 0003, ADR 0011)
-      - name: Fetch the pinned NUT sources
-        shell: bash
-        run: |
-          commit=$(head -n 1 nut_repo.commit)
-          git init -q nut_repo
-          git -C nut_repo fetch -q --depth 1 https://github.com/networkupstools/nut "$commit"
-          git -C nut_repo checkout -q FETCH_HEAD
+      - name: Python helper tests
+        run: python -m unittest discover -s scripts/tests -v
 
+      # The first pio test downloads nut_repo/ at the commit of nut_repo.commit
+      # (scripts/native_nut_repo.py, ADR 0003, ADR 0011), as for contributors
       - name: Native unit tests
         run: pio test -e native
 
