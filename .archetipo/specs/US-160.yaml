@@ -6,7 +6,7 @@ epic:
   title: CI/CD e Automazione
 priority: MEDIUM
 points: 3
-status: IN PROGRESS
+status: DONE
 body: |
   #### US-160: Sorgenti NUT scaricati in automatico al primo `pio test -e native`
 
@@ -44,3 +44,7 @@ history:
     at: "2026-12-05T16:11:38Z"
   - status: IN PROGRESS
     at: "2026-12-05T16:15:17Z"
+  - status: REVIEW
+    at: "2026-12-05T16:34:29Z"
+  - status: DONE
+    at: "2026-12-05T16:37:03Z"

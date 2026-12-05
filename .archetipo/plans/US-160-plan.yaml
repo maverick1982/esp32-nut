@@ -260,7 +260,7 @@ tasks:
   - id: TASK-05
     title: 'CI: test Python e scaricamento tramite PlatformIO'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
     body: |
