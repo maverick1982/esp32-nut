@@ -1,0 +1,57 @@
+schema: archetipo/spec/v2
+code: US-161
+title: Risposte di controllo più lunghe del richiesto senza crash dello stack USB, lunghezza delle richieste di NUT per le Back-UPS CS ed ES 525 (#188)
+epic:
+  code: EP-001
+  title: Gestione USB Host
+priority: HIGH
+points: 3
+status: REVIEW
+body: |-
+  #### US-161: Risposte di controllo più lunghe del richiesto senza crash dello stack USB, lunghezza delle richieste di NUT per le Back-UPS CS ed ES 525 (#188)
+
+  **Epic:** EP-001 | **Priorità:** HIGH | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente di una APC Back-UPS CS 500 (Ballie-NL nella #188, due schede ESP32-S3 con v1.20.0),
+  voglio che la scheda legga l'UPS anche quando risponde a una richiesta con più byte di quelli dichiarati nel report descriptor,
+  in modo che collegarlo non mandi più la scheda in crash e in riavvio continuo (`assert failed: _buffer_parse_ctrl hcd_dwc.c:2388`).
+
+  **Dimostrazione**
+  - **Test nativi:** la dimensione del buffer di una richiesta di controllo IN è 8 + wLength arrotondato al multiplo superiore di `bMaxPacketSize0`, con wLength invariato nel setup packet; le richieste OUT restano esatte. Una risposta più lunga di wLength, entro il buffer, arriva al chiamante troncata a wLength. Con il prodotto `Back-UPS CS 500 FW:808.q10 ...` o `Back-UPS ES 525 ...`, `APCDriver::requestLength()` restituisce 256 per ogni report; per le altre APC il valore non cambia (8 minimo per la BX).
+  - **Replay:** le fixture APC CS (`apc_backups_cs500_vid051d_pid0002_issue18`, `apc_backups_cs750rs_vid051d_pid0002_issue48`) chiedono i report con wLength 256 e servono le stesse variabili NUT di prima; le altre fixture non cambiano richieste né valori.
+  - **Sulla scheda (Eaton 3S):** con la build della spec l'UPS si collega, i valori serviti e l'export USB Diagnostics sono quelli di prima, senza errori nuovi nel System Log.
+  - **Dal reporter:** con un firmware di prova (`test_fix_issue_188_v1.zip`) la Back-UPS CS 500 si collega senza assert e serve `ups.status`, `battery.charge` e `input.voltage`.
+
+  **Criteri di Accettazione**
+  - [ ] Nel `hid_host.c` vendorizzato, ogni richiesta di controllo con data stage IN (GET_DESCRIPTOR, GET_REPORT, ecc.) prepara un buffer di 8 + wLength arrotondato al multiplo superiore di `bMaxPacketSize0` del dispositivo, come fa IDF per le sue richieste (`usb_host.c`, `usb_round_up_to_mps`). Il wLength del setup packet resta quello chiesto dal chiamante. La modifica è marcata come deviazione `[esp32-nut, issue 188]`.
+  - [ ] Le richieste con data stage OUT o senza data stage restano lunghe esattamente 8 + wLength, come richiede IDF.
+  - [ ] Se il buffer di controllo è più piccolo della dimensione arrotondata, la richiesta non parte mai con un buffer non arrotondato: il buffer viene ingrandito oppure la richiesta fallisce con un errore, senza toccare una richiesta in volo (ADR 0008).
+  - [ ] Una risposta più lunga di wLength (padding APC, Liebert report 30) arriva al chiamante troncata a wLength, con una riga DEBUG; il chiamante non riceve mai più di wLength byte né byte oltre la risposta.
+  - [ ] `APCDriver` replica `general_apc_check()` di `apc-hid.c`: se il modello inizia con `Back-UPS ES 525` o `Back-UPS CS` (confronto di prefisso come `strncmp` di NUT), ogni GET_REPORT chiede 256 byte (`MAX_REPORT_ALLOC` di `libhid.c`). La lunghezza vale ovunque passi da `requestLength()`: poll, lettura su richiesta dell'export, lettura prima di una SET VAR.
+  - [ ] I valori estratti non cambiano per la risposta più lunga: il parser legge i campi dichiarati e ignora i byte in più.
+  - [ ] La Back-UPS BX mantiene il suo minimo di 8 byte e le altre APC (Smart-UPS, Back-UPS Pro, BR, ES 700/725) chiedono la lunghezza di oggi.
+  - [ ] Il commento di testa di `APCDriver.cpp` non elenca più `general_apc_check()` tra le parti non replicate.
+  - [ ] Test scritti prima del codice: funzione pura per la dimensione del buffer (MPS 8 e 64, wLength 0, multipli esatti, IN e OUT), troncamento della risposta, `requestLength()` per CS, ES 525, BX e una APC qualunque; replay delle fixture CS con wLength 256.
+  - [ ] Regressione: suite nativa completa ed e2e verdi; fixture di record/replay senza differenze nei valori serviti.
+  - [ ] Prova sull'Eaton 3S riportata nella spec (valori, export, System Log) prima del firmware di prova per il reporter.
+
+  **Assunzioni**
+  - **Origine:** issue #188 (2026-12-04). Analisi in `docs/tracking/issues/issue-188.md`. L'assert di IDF 5.5.5 scatta quando il controller riporta più byte residui di quelli programmati nel data stage: è il segno di una risposta più lunga del buffer.
+  - **Ipotesi non verificata:** il report che va in overflow è il FEATURE 0x46 (ConfigVoltage, dichiarato 2 byte con l'ID), quello che NUT segnala per la Back-UPS CS 650. La conferma arriva dal log seriale completo o dal firmware di prova del reporter; la spec corregge comunque ogni report, non solo lo 0x46.
+  - **Regressione probabile:** la CS 500 della #18 funzionava prima delle lunghezze esatte di ADR 0007 (#41/#46).
+  - **Limite:** l'arrotondamento a MPS protegge da eccessi entro un pacchetto. Per eccessi più lunghi resta il meccanismo per modello (`requestLength()`, `QUIRK_MIN_REQUEST_8`).
+  - **Prefisso `Back-UPS CS`:** come in NUT, include anche la CS 750-RS (#48), che non dichiara il report 0x46; per lei cambia solo il wLength delle richieste.
+  - **Fuori ambito:** togliere `QUIRK_MIN_REQUEST_8` della Liebert 10af:0002, anche se l'arrotondamento potrebbe renderlo superfluo: servirebbe una prova su quell'UPS.
+  - **ADR:** rispetta ADR 0003 (fedeltà a `apc-hid.c`/`libhid.c`) e ADR 0010 (logica in unità pure, fix del trasporto e del driver in commit separati); tocca ADR 0007 (la tolleranza alle risposte più lunghe di wLength diventa effettiva) e ADR 0008 (nessuna modifica a una richiesta in volo).
+  - **Verifica sul guasto reale:** non riproducibile nei test nativi né sull'Eaton (l'overrun avviene nel controller USB); la verifica finale è il firmware di prova sulla CS 500 del reporter.
+history:
+  - status: TODO
+    at: "2026-12-05T17:37:43Z"
+  - status: PLANNED
+    at: "2026-12-05T17:43:52Z"
+  - status: IN PROGRESS
+    at: "2026-12-05T18:24:50Z"
+  - status: REVIEW
+    at: "2026-12-05T19:05:36Z"
