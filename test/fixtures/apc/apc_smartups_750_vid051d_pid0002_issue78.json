@@ -5,7 +5,7 @@
   "manufacturer": "American Power Conversion",
   "product": "Smart-UPS 750 FW:651.13.I USB FW:7.3",
   "serial_number": "TEST0000",
-  "notes": "APC Smart-UPS 750 (exact model unknown), live dump of ups-commands-v1 attached to issue #78. That dump stores the product string already split by APCDriver::formatDeviceStrings() (\"Smart-UPS 750\"); \"product\" is rebuilt from ups.model, ups.firmware and ups.firmware.aux read live, in the \"FW:\" / \"USB FW:\" form that apc_format_model() of NUT expects. Serial anonymized. battery.temperature (33.3 live) is not asserted: the raw 306.4 K is exactly 33.25 C after scaling on the 32-bit x87 native toolchain, which then prints 33.2.",
+  "notes": "APC Smart-UPS 750 (exact model unknown), live dump of ups-commands-v1 attached to issue #78. That dump stores the product string already split by APCDriver::formatDeviceStrings() (\"Smart-UPS 750\"); \"product\" is rebuilt from ups.model, ups.firmware and ups.firmware.aux read live, in the \"FW:\" / \"USB FW:\" form that apc_format_model() of NUT expects. Serial anonymized. battery.temperature is 33.3 live: the raw 3064 x 10^-1 K minus 273.15 is just above 33.25 C with IEEE double math (ESP32, host compilers); the old 32-bit x87 native toolchain got exactly 33.25 and printed 33.2.",
   "report_descriptor_hex": [
     "0x05", "0x84", "0x09", "0x04", "0xA1", "0x01", "0x09", "0x24", "0xA1", "0x02",
     "0x85", "0x01", "0x09", "0xFE", "0x79", "0x01", "0x75", "0x08", "0x95", "0x01",
@@ -469,6 +469,7 @@
         "ups.mfr.date": "2007/03/07",
         "input.transfer.low": "208",
         "battery.runtime": "240",
+        "battery.temperature": "33.3",
         "output.voltage.nominal": "230.0",
         "ups.timer.shutdown": "-1",
         "battery.voltage.nominal": "24.0",
