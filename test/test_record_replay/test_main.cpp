@@ -1031,6 +1031,55 @@ void test_eaton_3s_good_zero_is_off(void) {
         { { "UPS.PowerSummary.PresentStatus.Good", 0 } }, "OL OFF", nullptr, "OL");
 }
 
+// Issue #188: general_apc_check() of apc-hid.c, every GET_REPORT of a Back-UPS CS asks
+// MAX_REPORT_ALLOC (256) bytes
+void test_replay_apc_cs_request_length_256(void) {
+    static const char* const files[] = {
+        "test/fixtures/apc/apc_backups_cs500_vid051d_pid0002_issue18.json",
+        "test/fixtures/apc/apc_backups_cs750rs_vid051d_pid0002_issue48.json",
+    };
+    for (const char* file : files) {
+        std::vector<FixtureReplayRunner::RequestedLength> reqs;
+        if (!FixtureReplayRunner::requestLengths(file, reqs)) return;
+        TEST_ASSERT_TRUE_MESSAGE(!reqs.empty(), file);
+        for (const auto& r : reqs) {
+            std::string msg = std::string(file) + " report " + std::to_string(r.id) + "/" + std::to_string(r.type);
+            TEST_ASSERT_EQUAL_UINT16_MESSAGE(256, r.requested, msg.c_str());
+        }
+    }
+}
+
+// Issue #188: the other APC ask the declared length, the Back-UPS BX at least 8 bytes
+void test_replay_apc_other_request_lengths_unchanged(void) {
+    static const struct {
+        const char* file;
+        bool bx;
+    } rows[] = {
+        { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98.json", false },
+        { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_onbattery.json", false },
+        { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_online.json", false },
+        { "test/fixtures/apc/apc_backups_bx1500g_vid051d_pid0002_issue55.json", true },
+        { "test/fixtures/apc/apc_backups_bx750mi_vid051d_pid0002_issue60.json", true },
+        { "test/fixtures/apc/apc_backups_bxr1200mi_vid051d_pid0002_issue123.json", true },
+        { "test/fixtures/apc/apc_backups_es700g_vid051d_pid0002_issue71.json", false },
+        { "test/fixtures/apc/apc_backups_rs900mi_vid051d_pid0002_issue18.json", false },
+        { "test/fixtures/apc/apc_backups_xs1500m_vid051d_pid0002_issue94.json", false },
+        { "test/fixtures/apc/apc_backups_xs700u_vid051d_pid0002_issue20.json", false },
+        { "test/fixtures/apc/apc_smartups_750_vid051d_pid0002_issue13.json", false },
+        { "test/fixtures/apc/apc_smartups_750_vid051d_pid0002_issue78.json", false },
+        { "test/fixtures/apc/apc_smartups_750_vid051d_pid0003_issue22.json", false },
+    };
+    for (const auto& row : rows) {
+        std::vector<FixtureReplayRunner::RequestedLength> reqs;
+        if (!FixtureReplayRunner::requestLengths(row.file, reqs)) return;
+        for (const auto& r : reqs) {
+            uint16_t expected = (row.bx && r.declared < 8) ? 8 : r.declared;
+            std::string msg = std::string(row.file) + " report " + std::to_string(r.id) + "/" + std::to_string(r.type);
+            TEST_ASSERT_EQUAL_UINT16_MESSAGE(expected, r.requested, msg.c_str());
+        }
+    }
+}
+
 // ups.status, ups.alarm and input.transfer.reason at the end of the replay of every fixture
 // (US-107). Taken from the firmware before US-107: the regression criterion is "the same
 // tokens as before, in the order of ups_status_set()", and every difference is commented
@@ -2376,6 +2425,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_set_cycle_apc_cs750rs_mfr_date);
     RUN_TEST(test_set_cycle_cp1600_transfer_low);
     RUN_TEST(test_set_cycle_apc_bx750mi_sensitivity);
+    RUN_TEST(test_replay_apc_cs_request_length_256);
+    RUN_TEST(test_replay_apc_other_request_lengths_unchanged);
     RUN_TEST(test_status_baseline_all_fixtures);
     RUN_TEST(test_golden_registry_all_fixtures);
     RUN_TEST(test_golden_generic_all_fixtures);
@@ -2438,6 +2489,8 @@ void setup() {
     RUN_TEST(test_set_cycle_apc_cs750rs_mfr_date);
     RUN_TEST(test_set_cycle_cp1600_transfer_low);
     RUN_TEST(test_set_cycle_apc_bx750mi_sensitivity);
+    RUN_TEST(test_replay_apc_cs_request_length_256);
+    RUN_TEST(test_replay_apc_other_request_lengths_unchanged);
     RUN_TEST(test_status_baseline_all_fixtures);
     RUN_TEST(test_golden_registry_all_fixtures);
     RUN_TEST(test_golden_generic_all_fixtures);

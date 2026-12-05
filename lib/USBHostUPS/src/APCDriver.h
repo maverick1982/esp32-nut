@@ -44,8 +44,19 @@ public:
     // Back-UPS BX, or a Smart-UPS with its interrupt pipe: quick poll every BX_QUICK_POLL_MS,
     // static reports once. Public for the tests.
     bool relaxedPoll() const { return _relaxed_poll; }
-    // Public: the host asks the same length for the SET VAR read-modify-write and read back
+    // general_apc_check() of apc-hid.c (issue #188): the Back-UPS ES 525 overflows on report
+    // 0x0c and the Back-UPS CS 650 on report 0x46, so NUT sets max_report_size for every
+    // product starting with "Back-UPS ES 525" or "Back-UPS CS" (strncmp prefix, tweak_max_report)
+    // and libhid.c asks every report with MAX_REPORT_ALLOC bytes. A Back-UPS CS 500 answering
+    // with more than the declared length crashed the ESP-IDF host controller driver.
+    static const uint16_t MAX_REPORT_REQUEST_LENGTH = 256;
+    static bool usesMaxReportSize(const String& model) {
+        return model.startsWith("Back-UPS ES 525") || model.startsWith("Back-UPS CS");
+    }
+    // Public: the host asks the same length for the poll, the on-demand read of the USB
+    // diagnostics export, and the SET VAR read-modify-write and read back
     uint16_t requestLength(uint8_t report_type, uint8_t report_id, uint16_t expected) const override {
+        if (_max_report_size) return MAX_REPORT_REQUEST_LENGTH;
         return (_back_ups_bx && expected < BX_MIN_REQUEST_LENGTH) ? BX_MIN_REQUEST_LENGTH : expected;
     }
 
@@ -74,6 +85,7 @@ private:
     bool _back_ups_bx;
     bool _bx_frozen_inputs; // Back-UPS BX but not BXR (issue #138)
     bool _relaxed_poll;     // Back-UPS BX, or Smart-UPS with the interrupt pipe (issue #78)
+    bool _max_report_size;  // Back-UPS CS or ES 525: every report asked with 256 bytes (issue #188)
 };
 
 #endif // APC_DRIVER_H

@@ -26,22 +26,23 @@
  * - Every variable, the status and the instant commands come from apcHid2Nut() (US-076,
  *   ADR 0011): the genericHid2Nut() rows of the same keys are superseded below, and the driver
  *   keeps only hooks: apc_format_model() (splitProduct, issue #76), the Back-UPS BX poll
- *   and request length (issue #60), and the same relaxed poll on the Smart-UPS (issue #78).
+ *   and request length (issue #60), the same relaxed poll on the Smart-UPS (issue #78), and
+ *   general_apc_check() (requestLength() of 256 bytes for the "Back-UPS ES 525" and
+ *   "Back-UPS CS" products, issue #188).
  * - apc_fix_report_desc is not needed: it widens LogMin/LogMax of UPS.Input.Voltage on the
  *   Back-UPS XS 1400U, and extractUsage() never clips a value to the Logical Maximum.
  * - disable_interrupt_pipe() of PID 0x0003/0x0004 is QUIRK_NO_INTERRUPT_PIPE in Quirks.h
  *   (US-108): INPUT reports ignored, every value read with GET_REPORT.
- * - Not replicated: general_apc_check() (max_report_size for "Back-UPS ES 525" and "CS"
- *   firmwares, here only requestLength() of the BX).
  */
 
-APCDriver::APCDriver() : _back_ups_bx(false), _bx_frozen_inputs(false), _relaxed_poll(false) {}
+APCDriver::APCDriver() : _back_ups_bx(false), _bx_frozen_inputs(false), _relaxed_poll(false), _max_report_size(false) {}
 
 void APCDriver::setup() {
     GenericDriver::setup();
     _back_ups_bx = false;
     _bx_frozen_inputs = false;
     _relaxed_poll = false;
+    _max_report_size = false;
 }
 
 bool APCDriver::splitProduct(const String& product, String& model, String& firmware, String& aux) {
@@ -77,6 +78,7 @@ void APCDriver::onLoop(IHidTransport* host, UPSData& data) {
     const String model = data.get("ups.model");
     _back_ups_bx = isBackUpsBX(model);
     _bx_frozen_inputs = _back_ups_bx && !isBackUpsBXR(model);
+    _max_report_size = usesMaxReportSize(model);
     const bool interrupt_pipe = !(host->getQuirks() & QUIRK_NO_INTERRUPT_PIPE);
     _relaxed_poll = _back_ups_bx || (isSmartUps(model) && interrupt_pipe);
 }
