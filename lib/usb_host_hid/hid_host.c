@@ -1209,6 +1209,34 @@ static esp_err_t hid_control_transfer(hid_device_t *hid_device,
 }
 
 /**
+ * @brief Reallocate the control transfer buffer when it is smaller than required_size.
+ *
+ * [esp32-nut, ADR 0008] Caller must hold the lock taken with hid_device_lock_ctrl():
+ * ctrl_xfer is never in flight here. On failure ctrl_xfer is NULL and the caller unlocks.
+ *
+ * @return ESP_OK, or ESP_ERR_NO_MEM when the new buffer cannot be allocated
+ */
+static esp_err_t hid_device_ensure_ctrl_size(hid_device_t *hid_device, size_t required_size)
+{
+    const size_t ctrl_size = hid_device->ctrl_xfer->data_buffer_size;
+    if (ctrl_size >= required_size) {
+        return ESP_OK;
+    }
+    ESP_LOGD(TAG, "Change HID ctrl xfer size from %"PRIu32" to %"PRIu32"",
+             (uint32_t) ctrl_size,
+             (uint32_t) required_size);
+
+    usb_host_transfer_free(hid_device->ctrl_xfer);
+
+    if (usb_host_transfer_alloc(required_size, 0, &hid_device->ctrl_xfer) != ESP_OK) {
+        ESP_LOGE(TAG, "Unable to re-allocate transfer buffer for EP0");
+        hid_device->ctrl_xfer = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+/**
  * @brief USB class standard request get descriptor
  *
  * @param[in] hid_device  Pointer to HID device structure
@@ -1234,23 +1262,12 @@ static esp_err_t usb_class_request_get_descriptor(hid_device_t *hid_device, cons
                          "Control pipe not available");
 
     esp_err_t ret;
-    const size_t ctrl_size = hid_device->ctrl_xfer->data_buffer_size;
     const size_t required_size = USB_SETUP_PACKET_SIZE + req->wLength;
 
-    // Reallocate control transfer buffer if necessary
-    if (ctrl_size < required_size) {
-        ESP_LOGD(TAG, "Change HID ctrl xfer size from %"PRIu32" to %"PRIu32"",
-                 (uint32_t) ctrl_size,
-                 (uint32_t) required_size);
-
-        usb_host_transfer_free(hid_device->ctrl_xfer);
-
-        if (usb_host_transfer_alloc(required_size, 0, &hid_device->ctrl_xfer) != ESP_OK) {
-            ESP_LOGE(TAG, "Unable to re-allocate transfer buffer for EP0");
-            hid_device->ctrl_xfer = NULL;
-            hid_device_unlock(hid_device);
-            return ESP_ERR_NO_MEM;
-        }
+    ret = hid_device_ensure_ctrl_size(hid_device, required_size);
+    if (ret != ESP_OK) {
+        hid_device_unlock(hid_device);
+        return ret;
     }
 
     usb_transfer_t *ctrl_xfer = hid_device->ctrl_xfer;
