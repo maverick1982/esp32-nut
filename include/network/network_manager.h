@@ -7,6 +7,7 @@
 #include "EthBootProbe.h"
 #include "NetLinkSelector.h"
 #include "NetAutoSwitch.h"
+#include "StaticIp.h"
 
 class WifiStaLink;
 class WifiApLink;
@@ -42,6 +43,9 @@ public:
     // US-127: switch between Ethernet and the Wi-Fi station while running (AUTO mode,
     // NetAutoSwitch). Set before begin()
     void setAutoSwitch(bool on) { m_autoSwitch = on; }
+    // US-162: static IP saved in the Network page. Set before begin(); the station uses it
+    // only when the plan says so (NetBootPlan::static_ip)
+    void setStaticIp(const StaticIpConfig& config) { m_staticIp = config; }
     // The W5500 is started but not the active link (on Wi-Fi in AUTO mode)
     bool ethStandby() const { return m_ethStandby; }
     // Number of link switches while running: the NUT server closes its sessions when it
@@ -76,6 +80,8 @@ private:
     String ethHostnameSeed(bool has_wifi) const;
     // The Ethernet link, with the station MAC on a W5500 of a board with Wi-Fi (issue #64)
     EthLink* newEthLink(const EthConfig& cfg, bool has_wifi) const;
+    // The station, with the static IP when the plan uses it (US-162)
+    WifiStaLink* newStaLink() const;
     void switchLink(AutoAction action);
 
     NetLinkSelector m_selector;
@@ -93,6 +99,8 @@ private:
     bool m_autoSwitch;
     bool m_ethStandby;
     uint32_t m_linkChanges;
+    StaticIpConfig m_staticIp;
+    bool m_useStaticIp;
 };
 
 #endif // NETWORK_MANAGER_H

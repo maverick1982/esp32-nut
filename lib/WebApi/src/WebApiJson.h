@@ -10,6 +10,7 @@
 #include "core/task_stacks.h"
 #include "core/mem_diag_data.h"
 #include "NetLinkInfo.h"
+#include "StaticIp.h"
 #include "NutOverrides.h"
 #include "NUTServer.h"
 #include "SyslogSettings.h"
@@ -228,6 +229,18 @@ public:
     // "network.hostname" of GET /api/config (US-113): {"name": in use, "custom": saved name
     // ("" for the default), "default": default name of the link}
     static void hostnameJson(JsonObject out, const String& in_use, const String& saved, const String& def);
+
+    // POST /api/network/static-ip (US-162): {"enabled":bool,"ip","mask","gateway","dns1"[,"dns2"]}
+    // with dotted IPv4 strings. 0 with next filled. "enabled" missing or not a bool → 400
+    // {"error":"Invalid request"}. enabled:false keeps the saved addresses (next = saved, off)
+    // and ignores the other fields. enabled:true: a field that is not a valid address, or a
+    // rule of StaticIp::validate, → 400 {"error": StaticIp::errorMessage, "field": "ip"|"mask"|
+    // "gateway"|"dns1"|"dns2"}; dns2 may be missing or "". next is untouched on an error
+    static int checkStaticIpBody(JsonVariantConst body, const StaticIpConfig& saved, StaticIpConfig& next,
+                                 String& response);
+    // "network.static_ip" of GET /api/config (US-162): {"enabled","ip","mask","gateway","dns1",
+    // "dns2"}, "" for an address that is not set
+    static void staticIpJson(JsonObject out, const StaticIpConfig& config);
 
     // GET /api/logging (US-116): {"syslog":{enabled,host,port,protocol,facility,
     // min_level,rate},"status":{"syslog":{state,target,error,sent,failed,rate_limited,

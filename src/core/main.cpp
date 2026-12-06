@@ -15,6 +15,7 @@
 #include "board/board.h"
 #include "core/board_settings_store.h"
 #include "core/hostname_store.h"
+#include "core/static_ip_store.h"
 #include "core/eth_spi_store.h"
 #include "core/nut_override_store.h"
 #include "core/auto_shutdown.h"
@@ -42,6 +43,7 @@ static NvsDriverVarStore driver_var_store;
 // Status LED and UPS USB port chosen in the Board page, NVS "board" (US-094)
 static BoardSettingsStore board_settings_store;
 static HostnameStore hostname_store;
+static StaticIpStore static_ip_store;  // US-162
 static EthSpiStore eth_spi_store;  // US-126
 
 // Custom variables of the NUT Server page, NVS "nutovr" (US-115). Read by the NUT server
@@ -184,6 +186,8 @@ void setup() {
     }
     // Hostname of the Network page, "" for the default of the link (US-113)
     String saved_hostname = hostname_store.load();
+    // Static IP of the Network page, off (DHCP) until saved (US-162)
+    const StaticIpConfig static_ip = static_ip_store.load();
     // W5500 wired by the user (US-126): off on every board until enabled in the Network page
     EthSpiSettings eth_spi = eth_spi_store.load(board());
     // Link to use with the W5500 on (US-127): AUTO until the user picks one
@@ -208,11 +212,13 @@ void setup() {
     // Inizializzazione di ConfigManager
     bool config_ok = config_mgr.begin() && config_mgr.isValid();
     // Which link to start, from the board capabilities (US-090, ADR 0010 §3), the W5500
-    // enabled by the user (US-126) and the link mode of the Network page (US-127)
+    // enabled by the user (US-126), the link mode of the Network page (US-127) and the
+    // static IP of the station (US-162)
     const NetBootInput net_input = { board().has_wifi, board().has_ethernet, eth_spi.enabled, config_ok,
                                      config_ok && config_mgr.getWifiConfig().ssid.length() > 0,
-                                     manual_ap_triggered, net_mode };
+                                     manual_ap_triggered, net_mode, static_ip.enabled };
     NetBootPlan net_plan = planNetwork(net_input);
+    network_mgr.setStaticIp(static_ip);
     if (eth_spi.enabled && board().has_wifi) {
         AppLogger::log("INFO", "[MAIN] W5500 enabled, link mode %s", networkModeName(net_mode));
     }
@@ -250,6 +256,7 @@ void setup() {
     web_server.setChipTemperature(&chip_temperature.reading());
     web_server.setBoardSettings(&board_settings_store, board_settings);
     web_server.setHostnameStore(&hostname_store, saved_hostname);
+    web_server.setStaticIpStore(&static_ip_store, static_ip);
     web_server.setEthSpi(&eth_spi_store, eth_spi, net_mode);
     web_server.setStatusLed(&diagnostic_led);
     web_server.setAutoShutdown(&auto_shutdown);

@@ -5,7 +5,7 @@ tasks:
   - id: TASK-01
     title: Test nativi del modulo StaticIp (parse, maschera, validazione)
     type: Test
-    status: TODO
+    status: DONE
     body: |-
       ## Descrizione
       **Obiettivo:** descrivere con i test le regole di indirizzi e validazione prima di scriverle (TDD).
@@ -29,10 +29,11 @@ tasks:
       - [ ] Esiste almeno un test per ogni valore di `StaticIp::Error` diverso da `NONE`
       - [ ] Ci sono i casi di `dns2` assente ed `enabled = false`
       - [ ] Il test fallisce per il motivo atteso
+    ref: TASK-01
   - id: TASK-02
     title: Modulo puro lib/NetCore/src/StaticIp.h
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-01
     body: |-
@@ -59,10 +60,11 @@ tasks:
       - [ ] Tutti i test di `test_static_ip` passano
       - [ ] Nessun include di WiFi, ESP-IDF o lwIP nel file
       - [ ] I messaggi coincidono con quelli del piano (li riusa la Web UI)
+    ref: TASK-02
   - id: TASK-03
     title: Test del flag static_ip in NetBootPlan
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-02
     body: |-
@@ -87,10 +89,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Casi per stazione, doppio reset, configurazione non valida, W5500 Automatico con stazione o AP di ripiego, `fallbackPlan`, scheda senza Wi-Fi
       - [ ] I test esistenti non sono cambiati
+    ref: TASK-03
   - id: TASK-04
     title: Campo static_ip in NetBootInput e NetBootPlan
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
     body: |-
@@ -118,10 +121,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] I test di `test_net_boot_plan` passano, vecchi e nuovi
       - [ ] Con `static_ip` falso in ingresso il piano è identico a prima
+    ref: TASK-04
   - id: TASK-05
     title: Test di checkStaticIpBody e staticIpJson
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-02
     body: |-
@@ -146,10 +150,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Coperti `enabled` mancante o non booleano, `enabled:false` con i valori salvati conservati, ogni campo non valido con il suo `field`, `dns2` assente o vuoto
       - [ ] `staticIpJson` verificato con valori e con zeri (stringhe vuote)
+    ref: TASK-05
   - id: TASK-06
     title: checkStaticIpBody e staticIpJson in WebApiJson
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-05
     body: |-
@@ -175,10 +180,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Tutti i test di `test_web_api` passano
       - [ ] Nessuna regola di validazione duplicata fuori da `StaticIp.h`
+    ref: TASK-06
   - id: TASK-07
     title: StaticIpStore nel namespace NVS net
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-02
     body: |-
@@ -204,10 +210,11 @@ tasks:
       - [ ] Chiavi NVS di al massimo 15 caratteri
       - [ ] Un valore salvato non valido dà un WARN e `enabled = false`
       - [ ] `save()` restituisce false a ogni scrittura fallita
+    ref: TASK-07
   - id: TASK-08
     title: IP statico sulla stazione Wi-Fi e cablaggio in AppNetworkManager e main
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-04
       - TASK-07
@@ -240,10 +247,11 @@ tasks:
       - [ ] La stazione creata da `switchLink()` riceve la stessa configurazione di quella creata da `begin()`
       - [ ] Con `plan.static_ip` falso il comportamento è identico a prima
       - [ ] Un `WiFi.STA.config()` fallito lascia la scheda in DHCP con una riga ERROR
+    ref: TASK-08
   - id: TASK-09
     title: Route POST /api/network/static-ip e network.static_ip in /api/config
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-06
       - TASK-07
@@ -272,10 +280,11 @@ tasks:
       - [ ] Un corpo identico al salvato risponde `restart:false` e non riavvia
       - [ ] Un errore di validazione risponde 400 con `error` e `field` e non salva
       - [ ] `network.static_ip` è assente sulle schede senza Wi-Fi
+    ref: TASK-09
   - id: TASK-10
     title: Test e2e della sezione Static IP
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-06
     body: |-
@@ -300,10 +309,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Un test per ogni scenario della tabella del piano
       - [ ] Gli scenari di validazione verificano che nessun POST parta
+    ref: TASK-10
   - id: TASK-11
     title: Sezione Static IP nella pagina Network dai mockup
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-09
       - TASK-10
@@ -336,10 +346,11 @@ tasks:
       - [ ] Tutti i test di `e2e/static-ip.spec.ts` passano
       - [ ] Gli altri test e2e passano senza modifiche, salvo l'aggiunta di `static_ip` nelle fixture
       - [ ] Pagine incorporate rigenerate con `scripts/embed_web.py`
+    ref: TASK-11
   - id: TASK-12
     title: Suite completa, build di tutte le schede e prova sulla scheda di test
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-08
       - TASK-11
@@ -372,3 +383,4 @@ tasks:
       - [ ] Suite nativa ed e2e verdi
       - [ ] Quattro build riuscite e dimensioni annotate
       - [ ] Prova sulla scheda eseguita con consenso, oppure dichiarata come da fare nella PR
+    ref: TASK-12

@@ -1563,7 +1563,7 @@ document.addEventListener('DOMContentLoaded', () => {
             netField(sec, 'ip', 'Waiting for address…', 'wait');
             netField(sec, 'gateway', NET_NONE, 'na');
             netField(sec, 'mac', netText(n.mac));
-            netField(sec, 'dhcp', n.dhcp ? 'On' : NET_NONE);
+            netField(sec, 'dhcp', n.dhcp ? 'On' : 'Off');
             netNotice(sec, 'warn', [{ b: 'Connecting to ' + netText(n.ssid) + '…' },
                 ' This usually takes a few seconds. If it does not connect, check the network name and security key below.']);
         } else {
@@ -1589,7 +1589,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 netField(sec, 'ip', 'Waiting for address…', 'wait');
                 netField(sec, 'gateway', NET_NONE, 'na');
                 netField(sec, 'mac', netText(n.mac));
-                netField(sec, 'dhcp', n.dhcp ? 'On' : NET_NONE);
+                netField(sec, 'dhcp', n.dhcp ? 'On' : 'Off');
                 netNotice(sec, 'warn', [{ b: 'Waiting for an address…' },
                     ' The cable is plugged in and the board is asking your router for an address (DHCP).']);
             }
@@ -1642,6 +1642,7 @@ document.addEventListener('DOMContentLoaded', () => {
         netLastOkAt = Date.now();
         if (network.state === 'connected' && network.type) netLastUp[network.type] = network;
         renderNetworkSections(network);
+        renderStaticIpLink(network);
         updateNetworkLive();
     }
 
@@ -1672,6 +1673,28 @@ document.addEventListener('DOMContentLoaded', () => {
     let hostnameNoChangeTimer = null;
     // While the board restarts the status bar keeps "Restarting...", not "Offline"
     let netRestarting = false;
+
+    // Restart after a save in the Network page: "Restarting..." in the status bar, then a
+    // countdown of `seconds` in `countdown` and a reload of the page, or `destination` when
+    // the board comes back at another address
+    function startNetRestartCountdown(countdown, seconds, destination) {
+        netRestarting = true;
+        const indWifi = document.getElementById('ind-wifi');
+        const lblWifi = document.getElementById('lbl-wifi');
+        if (indWifi) indWifi.className = 'status-indicator warning';
+        if (lblWifi) lblWifi.textContent = networkLabel + ': Restarting...';
+        let left = seconds;
+        countdown.textContent = left;
+        const timer = setInterval(() => {
+            left -= 1;
+            countdown.textContent = Math.max(0, left);
+            if (left <= 0) {
+                clearInterval(timer);
+                if (destination) window.location.assign(destination);
+                else window.location.reload();
+            }
+        }, 1000);
+    }
 
     const validateHostname = (v) => v === '' || HOSTNAME_RE.test(v);
 
@@ -1715,28 +1738,13 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function startHostnameRestart(custom) {
-        netRestarting = true;
         btnHostname.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg> Saved';
         btnHostname.classList.add('is-saved');
         btnHostname.disabled = true;
         hostnameInput.disabled = true;
         document.getElementById('hostname-new').textContent = custom || hostnameSaved.default;
         document.getElementById('hostname-success').hidden = false;
-        const indWifi = document.getElementById('ind-wifi');
-        const lblWifi = document.getElementById('lbl-wifi');
-        if (indWifi) indWifi.className = 'status-indicator warning';
-        if (lblWifi) lblWifi.textContent = networkLabel + ': Restarting...';
-        const countdown = document.getElementById('hostname-countdown');
-        let left = HOSTNAME_RESTART_S;
-        countdown.textContent = left;
-        const timer = setInterval(() => {
-            left -= 1;
-            countdown.textContent = Math.max(0, left);
-            if (left <= 0) {
-                clearInterval(timer);
-                window.location.reload();
-            }
-        }, 1000);
+        startNetRestartCountdown(document.getElementById('hostname-countdown'), HOSTNAME_RESTART_S);
     }
 
     if (hostnameInput && btnHostname) {
@@ -1791,6 +1799,252 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
                 hostnameSaved.custom = v;
                 showHostnameNoChanges();
+            }
+        });
+    }
+
+    // --- Static IP section of the Network page (US-162, docs/mockups/US-162) ---
+    // Shown when /api/config has network.static_ip (boards with Wi-Fi). POST {enabled, ip,
+    // mask, gateway, dns1, dns2} saves, {enabled:false} goes back to DHCP; the board restarts.
+    // Same parsing, rules and messages as StaticIp::parse() and StaticIp::validate()
+    const STATIC_IP_FIELDS = ['ip', 'mask', 'gateway', 'dns1', 'dns2'];
+    const STATIC_IP_ID = { ip: 'address', mask: 'mask', gateway: 'gateway', dns1: 'dns1', dns2: 'dns2' };
+    const STATIC_IP_MSG = {
+        ip: 'Invalid IP address',
+        mask: 'Invalid subnet mask: use a contiguous mask from /1 (128.0.0.0) to /30 (255.255.255.252)',
+        gateway: 'Invalid gateway',
+        outside: 'The IP address must be in the same subnet as the gateway',
+        network: 'The IP address cannot be the network address',
+        broadcast: 'The IP address cannot be the broadcast address',
+        same: 'The IP address cannot be the same as the gateway',
+        dns1: 'Invalid primary DNS server',
+        dns2: 'Invalid secondary DNS server'
+    };
+    const STATIC_IP_RESTART_S = 15;      // as the Hostname section
+    const STATIC_IP_RE = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/;
+    const staticIpSection = document.getElementById('sec-static-ip');
+    const staticIpForm = document.getElementById('static-ip-form');
+    const staticIpToggle = document.getElementById('static-ip-enabled');
+    const btnStaticIp = document.getElementById('btn-static-ip');
+    const STATIC_IP_BTN_IDLE = btnStaticIp ? btnStaticIp.innerHTML : '';
+    let staticIpSaved = null;            // network.static_ip of /api/config
+    let staticIpApSession = false;       // double reset: the station, and its static IP, are off
+    let staticIpOnEthernet = false;      // the active link uses DHCP until US-163
+    let staticIpNoChangeTimer = null;
+
+    const staticIpInput = (f) => document.getElementById('static-ip-' + STATIC_IP_ID[f]);
+    const staticIpErrBox = (f) => document.getElementById('err-static-ip-' + STATIC_IP_ID[f]);
+
+    // Dotted quad in host order (first octet in the high byte), null when not valid
+    function parseStaticIp(text) {
+        const m = STATIC_IP_RE.exec(text);
+        if (!m) return null;
+        const o = m.slice(1).map(Number);
+        if (o.some(v => v > 255)) return null;
+        return ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
+    }
+
+    function staticIpPrefix(mask) {
+        const inverted = (~mask) >>> 0;
+        if ((inverted & (inverted + 1)) !== 0) return -1;   // not contiguous
+        return 32 - Math.log2(inverted + 1);
+    }
+
+    const isUnicastHost = (a) => { const first = a >>> 24; return first !== 0 && first !== 127 && first < 224; };
+
+    // The first rule that fails, as {field, message}; null when the values can be saved
+    function validateStaticIp(v) {
+        const a = {};
+        for (const f of STATIC_IP_FIELDS) {
+            if (f === 'dns2' && v.dns2 === '') { a.dns2 = 0; continue; }
+            a[f] = parseStaticIp(v[f]);
+            if (a[f] === null) return { field: f, message: STATIC_IP_MSG[f] };
+        }
+        const prefix = staticIpPrefix(a.mask);
+        const host = (~a.mask) >>> 0;
+        const isNetwork = (x) => ((x & host) >>> 0) === 0;
+        const isBroadcast = (x) => ((x | a.mask) >>> 0) === 0xFFFFFFFF;
+        if (!isUnicastHost(a.ip)) return { field: 'ip', message: STATIC_IP_MSG.ip };
+        if (prefix < 1 || prefix > 30) return { field: 'mask', message: STATIC_IP_MSG.mask };
+        if (!isUnicastHost(a.gateway)) return { field: 'gateway', message: STATIC_IP_MSG.gateway };
+        if (((a.ip & a.mask) >>> 0) !== ((a.gateway & a.mask) >>> 0)) return { field: 'ip', message: STATIC_IP_MSG.outside };
+        if (isNetwork(a.ip)) return { field: 'ip', message: STATIC_IP_MSG.network };
+        if (isBroadcast(a.ip)) return { field: 'ip', message: STATIC_IP_MSG.broadcast };
+        if (a.ip === a.gateway) return { field: 'ip', message: STATIC_IP_MSG.same };
+        if (isNetwork(a.gateway) || isBroadcast(a.gateway)) return { field: 'gateway', message: STATIC_IP_MSG.gateway };
+        if (!isUnicastHost(a.dns1)) return { field: 'dns1', message: STATIC_IP_MSG.dns1 };
+        if (a.dns2 !== 0 && !isUnicastHost(a.dns2)) return { field: 'dns2', message: STATIC_IP_MSG.dns2 };
+        return null;
+    }
+
+    // Text with <code> parts: [string | {code}], built without innerHTML
+    function setRichText(el, parts) {
+        el.textContent = '';
+        parts.forEach(p => {
+            if (typeof p === 'string') { el.appendChild(document.createTextNode(p)); return; }
+            const node = document.createElement(p.code !== undefined ? 'code' : (p.b !== undefined ? 'strong' : 'span'));
+            if (p.countdown) { node.className = 'countdown'; node.id = 'static-ip-countdown'; }
+            node.textContent = p.code !== undefined ? p.code : (p.b !== undefined ? p.b : p.text);
+            el.appendChild(node);
+        });
+    }
+
+    function setStaticIpToggle(on) {
+        staticIpToggle.checked = on;
+        const state = document.getElementById('static-ip-state');
+        state.textContent = on ? 'On' : 'Off';
+        state.classList.toggle('on', on);
+        staticIpForm.classList.toggle('is-off', !on);
+        STATIC_IP_FIELDS.forEach(f => { staticIpInput(f).disabled = !on; });
+    }
+
+    function setStaticIpFieldError(f, message, outlineOnly) {
+        const input = staticIpInput(f);
+        const box = staticIpErrBox(f);
+        input.classList.toggle('invalid', !!message);
+        if (message) input.setAttribute('aria-invalid', 'true');
+        else input.removeAttribute('aria-invalid');
+        box.textContent = message && !outlineOnly ? message : '';
+        box.hidden = !message || !!outlineOnly;
+    }
+
+    function clearStaticIpErrors() {
+        STATIC_IP_FIELDS.forEach(f => setStaticIpFieldError(f, null));
+        document.getElementById('static-ip-error').hidden = true;
+    }
+
+    function showStaticIpApiError(message, field) {
+        document.getElementById('static-ip-error-text').textContent = message;
+        document.getElementById('static-ip-error').hidden = false;
+        if (STATIC_IP_ID[field]) setStaticIpFieldError(field, message, true);
+    }
+
+    // Scope note: Wi-Fi only for now; amber on Ethernet and in the access point session
+    function renderStaticIpNote() {
+        if (!staticIpSection || !staticIpSaved) return;
+        let cls = 'info';
+        let parts = ['Applies to the Wi-Fi connection for now. On Ethernet the board keeps using DHCP.'];
+        if (staticIpApSession && staticIpSaved.enabled) {
+            cls = 'warning';
+            parts = [{ b: 'Static IP paused for this session' }, ' (double reset). Correct the values or turn the switch' +
+                ' off, then save; otherwise the next restart uses them again.'];
+        } else if (staticIpOnEthernet) {
+            cls = 'warning';
+            parts = [{ b: 'The board is on Ethernet, which uses DHCP.' }, ' These settings apply when it connects through Wi-Fi.'];
+        }
+        document.getElementById('static-ip-note').className = 'auth-alert static-ip-note ' + cls;
+        setRichText(document.getElementById('static-ip-note-text'), parts);
+    }
+
+    function renderStaticIp(s, apSession) {
+        if (!staticIpSection || !s) return;
+        staticIpSaved = {
+            enabled: s.enabled === true,
+            ip: s.ip || '', mask: s.mask || '', gateway: s.gateway || '', dns1: s.dns1 || '', dns2: s.dns2 || ''
+        };
+        staticIpApSession = apSession;
+        const mode = document.getElementById('static-ip-mode');
+        mode.textContent = staticIpSaved.enabled ? 'Static' : 'DHCP';
+        mode.classList.toggle('custom', staticIpSaved.enabled);
+        STATIC_IP_FIELDS.forEach(f => { staticIpInput(f).value = staticIpSaved[f]; });
+        setStaticIpToggle(staticIpSaved.enabled);
+        renderStaticIpNote();
+        staticIpSection.hidden = false;
+    }
+
+    // Called with every network status: the note follows the active link
+    function renderStaticIpLink(network) {
+        staticIpOnEthernet = network.type === 'ethernet';
+        renderStaticIpNote();
+    }
+
+    function setStaticIpBusy(busy) {
+        btnStaticIp.disabled = busy;
+        staticIpToggle.disabled = busy;
+        STATIC_IP_FIELDS.forEach(f => { staticIpInput(f).disabled = busy || !staticIpToggle.checked; });
+    }
+
+    function showStaticIpNoChanges() {
+        btnStaticIp.innerHTML = 'No changes';
+        clearTimeout(staticIpNoChangeTimer);
+        staticIpNoChangeTimer = setTimeout(() => { btnStaticIp.innerHTML = STATIC_IP_BTN_IDLE; }, HOSTNAME_NO_CHANGE_MS);
+    }
+
+    function startStaticIpRestart(next) {
+        btnStaticIp.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg> Saved';
+        btnStaticIp.classList.add('is-saved');
+        setStaticIpBusy(true);
+        const countdown = { countdown: true, text: String(STATIC_IP_RESTART_S) };
+        const name = (hostnameSaved && hostnameSaved.name) || 'esp32-nut';
+        setRichText(document.getElementById('static-ip-success-text'), next.enabled
+            ? ['Saved. The board is restarting at ', { code: next.ip }, ', this page opens ',
+                { code: 'http://' + next.ip }, ' in ', countdown, ' s.']
+            : ['Saved. The board is restarting with DHCP, this page reloads in ', countdown,
+                ' s. If the address changes, find the board in your router as ', { code: name }, '.']);
+        document.getElementById('static-ip-success').hidden = false;
+        startNetRestartCountdown(document.getElementById('static-ip-countdown'), STATIC_IP_RESTART_S,
+            next.enabled ? 'http://' + next.ip + '/' : null);
+    }
+
+    if (staticIpSection && staticIpForm && staticIpToggle && btnStaticIp) {
+        STATIC_IP_FIELDS.forEach(f => staticIpInput(f).addEventListener('input', () => {
+            setStaticIpFieldError(f, null);
+            document.getElementById('static-ip-error').hidden = true;
+            if (!btnStaticIp.disabled) {
+                clearTimeout(staticIpNoChangeTimer);
+                btnStaticIp.innerHTML = STATIC_IP_BTN_IDLE;
+            }
+        }));
+        staticIpToggle.addEventListener('change', () => {
+            setStaticIpToggle(staticIpToggle.checked);
+            clearStaticIpErrors();
+            if (staticIpToggle.checked && staticIpInput('ip').value === '') staticIpInput('ip').focus();
+        });
+        staticIpForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (btnStaticIp.disabled) return;
+            clearStaticIpErrors();
+            const next = { enabled: staticIpToggle.checked };
+            if (next.enabled) {
+                STATIC_IP_FIELDS.forEach(f => {
+                    next[f] = staticIpInput(f).value.trim();
+                    staticIpInput(f).value = next[f];
+                });
+                const err = validateStaticIp(next);
+                if (err) {
+                    setStaticIpFieldError(err.field, err.message);
+                    staticIpInput(err.field).focus();
+                    return;
+                }
+            }
+            btnStaticIp.innerHTML = '<div class="spinner" style="width:14px;height:14px;border-width:1px;"></div> Saving...';
+            setStaticIpBusy(true);
+            let data = null;
+            let ok = false;
+            try {
+                const res = await apiFetch('/api/network/static-ip', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(next)
+                });
+                ok = res.ok;
+                data = await res.json().catch(() => null);
+            } catch (err) {
+                console.error('Static IP save error:', err);
+            }
+            if (!ok || !data || !data.success) {
+                btnStaticIp.innerHTML = STATIC_IP_BTN_IDLE;
+                setStaticIpBusy(false);
+                showStaticIpApiError(data && typeof data.error === 'string' ? data.error : 'Could not save the static IP.',
+                    data && data.field);
+                return;
+            }
+            // restart:false: the same values were already saved
+            if (data.restart) {
+                startStaticIpRestart(next);
+            } else {
+                setStaticIpBusy(false);
+                showStaticIpNoChanges();
             }
         });
     }
@@ -1994,26 +2248,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function startW5500Restart() {
-        netRestarting = true;
         btnW5500.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg> Saved';
         btnW5500.classList.add('is-saved');
         setW5500Disabled(true);
         document.getElementById('w5500-success').hidden = false;
-        const indWifi = document.getElementById('ind-wifi');
-        const lblWifi = document.getElementById('lbl-wifi');
-        if (indWifi) indWifi.className = 'status-indicator warning';
-        if (lblWifi) lblWifi.textContent = networkLabel + ': Restarting...';
-        const countdown = document.getElementById('w5500-countdown');
-        let left = W5500_RESTART_S;
-        countdown.textContent = left;
-        const timer = setInterval(() => {
-            left -= 1;
-            countdown.textContent = Math.max(0, left);
-            if (left <= 0) {
-                clearInterval(timer);
-                window.location.reload();
-            }
-        }, 1000);
+        startNetRestartCountdown(document.getElementById('w5500-countdown'), W5500_RESTART_S);
     }
 
     if (w5500Section && w5500Form && btnW5500) {
@@ -2092,6 +2331,10 @@ document.addEventListener('DOMContentLoaded', () => {
             showNetworkSections(data.network);
             // Hostname in use, saved and default (US-113)
             if (data.network && data.network.hostname) renderHostname(data.network.hostname);
+            // Saved static IP (US-162): only boards with Wi-Fi send it
+            if (data.network && data.network.static_ip) {
+                renderStaticIp(data.network.static_ip, !!(data.wifi && data.wifi.mode === 'AP'));
+            }
             if (data.wifi && data.wifi.mode === 'STA' && data.wifi.ssid) {
                 if (!ssidInput.value) {
                     ssidInput.value = data.wifi.ssid;

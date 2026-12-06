@@ -3748,6 +3748,83 @@ body.auth-page {
 .status-link { cursor: pointer; }
 .status-link:hover span { color: var(--text-primary); }
 .status-link:focus-visible { outline: 2px solid rgba(0, 240, 255, 0.55); outline-offset: 3px; border-radius: 4px; }
+
+/* --- Network page: Static IP section (US-162, docs/mockups/US-162/static-ip.css) --- */
+/* DHCP / Static tag in the panel header: the Hostname "Default / Custom" tag */
+.static-ip-panel .panel-header .host-origin { font-family: var(--font-mono); }
+
+.static-ip-toggle-row { margin-bottom: 1rem; }
+
+/* Scope note: Wi-Fi only for now; amber on Ethernet and in the access point session */
+.static-ip-note { margin-bottom: 1.25rem; }
+.static-ip-note.warning .static-ip-icon-info,
+.static-ip-note.info .static-ip-icon-warning { display: none; }
+
+.static-ip-form {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    transition: opacity 0.3s;
+}
+
+/* Two groups with a small caption: the address of the board, then the DNS servers */
+.static-ip-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.static-ip-group legend {
+    padding: 0;
+    margin-bottom: 0.75rem;
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+}
+
+/* Desktop: IP / mask / gateway on one row, primary / secondary DNS on the next (same columns) */
+.static-ip-fields {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1rem 1.25rem;
+    align-items: start;
+}
+.static-ip-fields .form-group { min-width: 0; }
+.static-ip-fields input {
+    font-size: 1rem;
+    letter-spacing: 0.5px;
+    font-variant-numeric: tabular-nums;
+}
+.static-ip-fields input::placeholder { color: rgba(138, 155, 179, 0.38); }
+.static-ip-fields .field-error { line-height: 1.4; }
+
+/* "optional" next to the secondary DNS label, as the W5500 INT / RST cells */
+.static-ip-optional {
+    margin-left: 0.4rem;
+    color: var(--text-secondary);
+    opacity: 0.7;
+    font-size: 0.65rem;
+}
+
+/* Switch off: values kept (they come back when the switch is turned on), fields disabled and dimmed */
+.static-ip-form.is-off .static-ip-group { opacity: 0.55; }
+
+.static-ip-actions { display: flex; justify-content: flex-end; }
+/* Same width in every state (Save / Saving... / No changes / Saved) */
+#btn-static-ip { min-width: 13rem; justify-content: center; }
+
+.static-ip-panel .auth-fineprint code,
+.static-ip-panel .auth-alert code { color: var(--text-primary); font-family: var(--font-mono); }
+
+@media (max-width: 768px) {
+    .static-ip-fields { grid-template-columns: minmax(0, 1fr); gap: 0.9rem; }
+    .static-ip-actions .btn { width: 100%; }
+}
 </style>
 </head>
 

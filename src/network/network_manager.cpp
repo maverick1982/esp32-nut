@@ -8,7 +8,8 @@
 
 AppNetworkManager::AppNetworkManager()
     : m_sta(nullptr), m_ap(nullptr), m_eth(nullptr), m_ethCfg(), m_hasEthCfg(false), m_hasWifi(false),
-      m_ethProbe(EthProbeOutcome::WAITING), m_autoSwitch(false), m_ethStandby(false), m_linkChanges(0) {}
+      m_ethProbe(EthProbeOutcome::WAITING), m_autoSwitch(false), m_ethStandby(false), m_linkChanges(0),
+      m_staticIp(), m_useStaticIp(false) {}
 
 AppNetworkManager::~AppNetworkManager() {
     m_selector.activate(nullptr);
@@ -36,6 +37,10 @@ EthLink* AppNetworkManager::newEthLink(const EthConfig& cfg, bool has_wifi) cons
     return eth;
 }
 
+WifiStaLink* AppNetworkManager::newStaLink() const {
+    return new WifiStaLink(m_ssid, m_password, m_savedHostname, m_useStaticIp ? m_staticIp : StaticIpConfig());
+}
+
 void AppNetworkManager::begin(const BoardConfig& board, const NetBootPlan& plan, const String& ssid,
                               const String& password, const String& saved_hostname) {
     m_savedHostname = saved_hostname;
@@ -43,9 +48,10 @@ void AppNetworkManager::begin(const BoardConfig& board, const NetBootPlan& plan,
     // Kept for a station created later by the automatic switch (US-127)
     m_ssid = ssid;
     m_password = password;
+    m_useStaticIp = plan.static_ip;
     switch (plan.link) {
     case BootLink::WIFI_STATION:
-        if (!m_sta) m_sta = new WifiStaLink(ssid, password, saved_hostname);
+        if (!m_sta) m_sta = newStaLink();
         // A W5500 in standby (AUTO mode) is outside the selector and keeps running
         m_selector.activate(m_sta, m_ethStandby);
         break;
@@ -131,7 +137,7 @@ void AppNetworkManager::switchLink(AutoAction action) {
     if (action == AutoAction::TO_WIFI) {
         AppLogger::log("WARN", "[NETWORK] Ethernet lost: switching to Wi-Fi");
         m_eth->setDhcp(false);
-        if (!m_sta) m_sta = new WifiStaLink(m_ssid, m_password, m_savedHostname);
+        if (!m_sta) m_sta = newStaLink();
         m_selector.activate(m_sta, true);
         m_ethStandby = true;
         m_autoSwitcher.switched(now, AutoLink::WIFI);

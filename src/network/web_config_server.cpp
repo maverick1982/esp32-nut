@@ -130,6 +130,11 @@ void WebConfigServer::begin(bool isAPMode) {
     server.on("/api/board", HTTP_POST, guarded([this]() { handleSetBoard(); }));
     // Hostname (US-113), on every board; not public in AuthPolicy, so protected by the login
     server.on("/api/network/hostname", HTTP_POST, guarded([this]() { handleSetHostname(); }));
+    // Static IP of the station (US-162), only on boards with Wi-Fi (Ethernet: US-163); in AP
+    // and in station, protected by the login like the hostname
+    if (board().has_wifi) {
+        server.on("/api/network/static-ip", HTTP_POST, guarded([this]() { handleSetStaticIp(); }));
+    }
     // W5500 wired by the user (US-126), only on boards that offer it (404 on the P4); in AP
     // and in station, protected by the login like the hostname
     if (board().spi_eth.available) {
@@ -381,6 +386,11 @@ void WebConfigServer::setHostnameStore(HostnameStore* store, const String& saved
     saved_hostname = saved;
 }
 
+void WebConfigServer::setStaticIpStore(StaticIpStore* store, const StaticIpConfig& saved) {
+    static_ip_store = store;
+    saved_static_ip = saved;
+}
+
 void WebConfigServer::setNutOverrides(NvsNutOverrideStore* store, std::vector<NutOverride>* list, bool* ignorelb) {
     nut_override_store = store;
     nut_overrides = list;
@@ -491,6 +501,40 @@ void WebConfigServer::handleSetHostname() {
     } else {
         String def = network ? network->defaultHostname() : String();
         AppLogger::log("INFO", "[NETWORK] Hostname reset to the default %s: restarting", def.c_str());
+    }
+    should_restart = true;
+    restart_request_time = millis();
+}
+
+// Static IP of the Network page (US-162): saved, then applied by the restart
+void WebConfigServer::handleSetStaticIp() {
+    if (!requireJson()) return;
+    JsonDocument doc;
+    if (!server.hasArg("plain") || deserializeJson(doc, server.arg("plain"))) {
+        server.send(400, "application/json", "{\"error\":\"Invalid request\"}");
+        return;
+    }
+    StaticIpConfig next;
+    String rejected;
+    if (int status = WebApiJson::checkStaticIpBody(doc, saved_static_ip, next, rejected)) {
+        server.send(status, "application/json", rejected);
+        return;
+    }
+    if (next == saved_static_ip) {
+        server.send(200, "application/json", "{\"success\":true,\"restart\":false}");
+        return;
+    }
+    if (!static_ip_store || !static_ip_store->save(next)) {
+        server.send(500, "application/json", "{\"error\":\"Failed to save the static IP\"}");
+        return;
+    }
+    saved_static_ip = next;
+    server.send(200, "application/json", "{\"success\":true,\"restart\":true}");
+    if (next.enabled) {
+        AppLogger::log("INFO", "[NETWORK] Static IP %s/%d saved by '%s': restarting",
+                       StaticIp::format(next.ip).c_str(), StaticIp::prefixLength(next.mask), webUiUser().c_str());
+    } else {
+        AppLogger::log("INFO", "[NETWORK] Static IP turned off by '%s': DHCP after the restart", webUiUser().c_str());
     }
     should_restart = true;
     restart_request_time = millis();
@@ -862,7 +906,9 @@ void WebConfigServer::handleGetConfig() {
     // Name in use, saved name and default (US-113)
     WebApiJson::hostnameJson(doc["network"]["hostname"].to<JsonObject>(), network ? network->hostname() : String(),
                              saved_hostname, network ? network->defaultHostname() : String());
-    
+    // Saved static IP (US-162), only on boards with Wi-Fi: the section of the Network page
+    if (board().has_wifi) WebApiJson::staticIpJson(doc["network"]["static_ip"].to<JsonObject>(), saved_static_ip);
+
     JsonObject nutObj = doc["nut"].to<JsonObject>();
     nutObj["username"] = config_mgr.getNutConfig().username;
     nutObj["ups_name"] = config_mgr.getNutConfig().ups_name;
