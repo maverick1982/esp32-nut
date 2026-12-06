@@ -1,11 +1,13 @@
 import { test, expect, Page, Request } from '@playwright/test';
 import { serveIndex } from './support/webui';
 
-// Static IP section of the Network page (US-162, docs/mockups/US-162): shown only when
-// /api/config has network.static_ip {enabled, ip, mask, gateway, dns1, dns2}
-// (WebApiJson::staticIpJson, boards with Wi-Fi), saved with POST /api/network/static-ip
-// (WebApiJson::checkStaticIpBody). Same rules and messages as StaticIp::validate(): the first
-// rule that fails is shown under its field; a 400 {error, field} goes in the section alert.
+// Static IP section of the Network page (US-162, docs/mockups/US-162): shown when
+// /api/config has network.static_ip {enabled, ip, mask, gateway, dns1, dns2, paused}
+// (WebApiJson::staticIpJson, every board since US-163), saved with POST
+// /api/network/static-ip (WebApiJson::checkStaticIpBody). Same rules and messages as
+// StaticIp::validate(): the first rule that fails is shown under its field; a 400
+// {error, field} goes in the section alert. One configuration for the active link, Wi-Fi or
+// Ethernet (US-163); paused: saved but not used by this session (double reset).
 
 const DEFAULT_S3 = 'esp32-nut-56d784';
 const DHCP = { enabled: false, ip: '', mask: '', gateway: '', dns1: '', dns2: '' };
@@ -29,13 +31,16 @@ const s3Config = (staticIp: object, mode = 'STA') => ({
     static_ip: staticIp,
   },
 });
-const p4Config = {
+const p4Config = (staticIp: object) => ({
   wifi: { ssid: '', mode: 'STA' },
   network: {
     type: 'ethernet', links: ['ethernet'],
     hostname: { name: 'esp32-nut-e14b7c', custom: '', default: 'esp32-nut-e14b7c' },
+    static_ip: staticIp,
   },
-};
+});
+// Saved, but not used by this session (access point or recovery window of the double reset)
+const PAUSED = { ...STATIC, paused: true };
 
 type Answer = { status?: number; json: object };
 const RESTART = { json: { success: true, restart: true } };
@@ -70,7 +75,7 @@ async function fillStatic(page: Page, v: Record<string, string>) {
   await page.fill('#static-ip-dns2', v.dns2);
 }
 
-test.describe('Static IP section of the Network page (US-162)', () => {
+test.describe('Static IP section of the Network page (US-162, US-163)', () => {
   test('switches from DHCP to a static IP and restarts', async ({ page }) => {
     const posts = await openNetwork(page, s3Config(DHCP), WIFI_UP, RESTART);
 
@@ -194,20 +199,50 @@ test.describe('Static IP section of the Network page (US-162)', () => {
   });
 
   test('in the access point session the note says the static IP is paused', async ({ page }) => {
-    await openNetwork(page, s3Config(STATIC, 'AP'), WIFI_UP, RESTART);
+    await openNetwork(page, s3Config(PAUSED, 'AP'), WIFI_UP, RESTART);
     await expect(page.locator('#static-ip-note')).toHaveClass(/warning/);
     await expect(page.locator('#static-ip-note-text')).toContainText('Static IP paused for this session');
   });
 
-  test('on Ethernet the note says the board uses DHCP there', async ({ page }) => {
-    await openNetwork(page, s3Config(STATIC), ETH_UP, RESTART);
-    await expect(page.locator('#static-ip-note')).toHaveClass(/warning/);
-    await expect(page.locator('#static-ip-note-text')).toContainText('Ethernet');
+  test('on Ethernet the note says the same configuration applies to the active connection', async ({ page }) => {
+    // A board with Wi-Fi on its W5500 (US-163): the static IP is in use there too
+    await openNetwork(page, s3Config(STATIC), { ...ETH_UP, dhcp: false }, RESTART);
+    await expect(page.locator('#static-ip-note')).toHaveClass(/info/);
+    await expect(page.locator('#static-ip-note-text')).toContainText('active connection');
+    await expect(page.locator('#static-ip-help')).toContainText('access point');
   });
 
-  test('a board without Wi-Fi has no Static IP section', async ({ page }) => {
-    await openNetwork(page, p4Config, ETH_UP, RESTART);
-    await expect(page.locator('.net-section[data-section="hostname"]')).toBeVisible();
-    await expect(section(page)).toBeHidden();
+  test('a board without Wi-Fi switches its Ethernet link to a static IP', async ({ page }) => {
+    const posts = await openNetwork(page, p4Config(DHCP), ETH_UP, RESTART);
+
+    await expect(section(page)).toBeVisible();
+    await expect(page.locator('#static-ip-mode')).toHaveText('DHCP');
+    await expect(page.locator('#static-ip-note')).toHaveClass(/info/);
+    await expect(page.locator('#static-ip-note-text')).toContainText('Ethernet connection');
+    await expect(page.locator('#static-ip-help')).toContainText('recovery window');
+    await expect(page.locator('#static-ip-help')).not.toContainText('access point');
+
+    await toggleSwitch(page);
+    await fillStatic(page, STATIC);
+    await page.click('#btn-static-ip');
+
+    await expect(page.locator('#static-ip-success')).toBeVisible();
+    await expect(page.locator('#static-ip-success-text')).toContainText('http://192.168.1.50');
+    await expect(page.locator('#static-ip-countdown')).toBeVisible();
+    expect(posts).toEqual([STATIC]);
+  });
+
+  test('after the double reset a board without Wi-Fi shows the static IP as paused', async ({ page }) => {
+    // Session with the recovery window (US-091): DHCP, the saved values stay until changed
+    const posts = await openNetwork(page, p4Config(PAUSED), ETH_UP, RESTART);
+
+    await expect(page.locator('#static-ip-note')).toHaveClass(/warning/);
+    await expect(page.locator('#static-ip-note-text')).toContainText('Static IP paused for this session');
+    await expect(page.locator('#static-ip-address')).toHaveValue('192.168.1.50');
+
+    await toggleSwitch(page);
+    await page.click('#btn-static-ip');
+    await expect(page.locator('#static-ip-success')).toBeVisible();
+    expect(posts).toEqual([{ enabled: false }]);
   });
 });

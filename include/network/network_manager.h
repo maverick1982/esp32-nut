@@ -43,9 +43,13 @@ public:
     // US-127: switch between Ethernet and the Wi-Fi station while running (AUTO mode,
     // NetAutoSwitch). Set before begin()
     void setAutoSwitch(bool on) { m_autoSwitch = on; }
-    // US-162: static IP saved in the Network page. Set before begin(); the station uses it
-    // only when the plan says so (NetBootPlan::static_ip)
-    void setStaticIp(const StaticIpConfig& config) { m_staticIp = config; }
+    // US-162, US-163: static IP saved in the Network page and whether this session uses it
+    // (NetBootPlan::static_ip of the first plan). Set before probeEthernet() and begin():
+    // the station and Ethernet get it (linkUsesStaticIp), the access point never
+    void setStaticIp(const StaticIpConfig& config, bool use) {
+        m_staticIp = config;
+        m_useStaticIp = use;
+    }
     // The W5500 is started but not the active link (on Wi-Fi in AUTO mode)
     bool ethStandby() const { return m_ethStandby; }
     // Number of link switches while running: the NUT server closes its sessions when it
@@ -79,9 +83,12 @@ private:
     // default of the station MAC, so the board has the same name on both links (US-127)
     String ethHostnameSeed(bool has_wifi) const;
     // The Ethernet link, with the station MAC on a W5500 of a board with Wi-Fi (issue #64)
+    // and the static IP when the session uses it (US-163)
     EthLink* newEthLink(const EthConfig& cfg, bool has_wifi) const;
-    // The station, with the static IP when the plan uses it (US-162)
+    // The station, with the static IP when the session uses it (US-162)
     WifiStaLink* newStaLink() const;
+    // The static IP for a link, or a disabled one (DHCP) when the link does not use it
+    StaticIpConfig staticIpFor(BootLink link) const;
     void switchLink(AutoAction action);
 
     NetLinkSelector m_selector;

@@ -862,13 +862,14 @@ int WebApiJson::checkStaticIpBody(JsonVariantConst body, const StaticIpConfig& s
     return 0;
 }
 
-void WebApiJson::staticIpJson(JsonObject out, const StaticIpConfig& config) {
+void WebApiJson::staticIpJson(JsonObject out, const StaticIpConfig& config, bool paused) {
     out["enabled"] = config.enabled;
     out["ip"] = StaticIp::format(config.ip);
     out["mask"] = StaticIp::format(config.mask);
     out["gateway"] = StaticIp::format(config.gateway);
     out["dns1"] = StaticIp::format(config.dns1);
     out["dns2"] = StaticIp::format(config.dns2);
+    out["paused"] = paused;
 }
 
 String WebApiJson::nutOverridesJson(const std::vector<NutOverride>& list, IUpsSource* usb_ups, bool ignorelb) {

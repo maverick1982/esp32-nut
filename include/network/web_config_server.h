@@ -50,8 +50,9 @@ public:
     void setAutoShutdown(AutoShutdown* auto_shutdown);
     // Hostname of the Network page (US-113): store and name loaded at boot ("" = default)
     void setHostnameStore(HostnameStore* store, const String& saved);
-    // Static IP of the Network page (US-162): store and configuration loaded at boot
-    void setStaticIpStore(StaticIpStore* store, const StaticIpConfig& saved);
+    // Static IP of the Network page (US-162): store and configuration loaded at boot.
+    // in_use: this session applies it (false after the double reset, US-163)
+    void setStaticIpStore(StaticIpStore* store, const StaticIpConfig& saved, bool in_use);
     // W5500 of the Network page (US-126): store, settings and link mode (US-127) loaded at boot
     void setEthSpi(EthSpiStore* store, const EthSpiSettings& settings, NetworkMode mode);
     // Custom variables of the NUT Server page (US-115): the list the NUT server reads,
@@ -97,6 +98,7 @@ private:
     String saved_hostname;
     StaticIpStore* static_ip_store = nullptr;
     StaticIpConfig saved_static_ip;
+    bool static_ip_in_use = false;
     EthSpiStore* eth_spi_store = nullptr;
     EthSpiSettings eth_spi = { false, -1, -1, -1, -1, -1, -1 };
     NetworkMode eth_mode = NetworkMode::AUTO;

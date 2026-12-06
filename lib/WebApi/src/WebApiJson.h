@@ -239,8 +239,9 @@ public:
     static int checkStaticIpBody(JsonVariantConst body, const StaticIpConfig& saved, StaticIpConfig& next,
                                  String& response);
     // "network.static_ip" of GET /api/config (US-162): {"enabled","ip","mask","gateway","dns1",
-    // "dns2"}, "" for an address that is not set
-    static void staticIpJson(JsonObject out, const StaticIpConfig& config);
+    // "dns2","paused"}, "" for an address that is not set. paused: the static IP is saved but
+    // this session does not use it (double reset, US-163)
+    static void staticIpJson(JsonObject out, const StaticIpConfig& config, bool paused = false);
 
     // GET /api/logging (US-116): {"syslog":{enabled,host,port,protocol,facility,
     // min_level,rate},"status":{"syslog":{state,target,error,sent,failed,rate_limited,

@@ -1764,7 +1764,8 @@ void test_static_ip_json(void) {
     std::string out;
     serializeJson(doc["static_ip"], out);
     TEST_ASSERT_EQUAL_STRING("{\"enabled\":true,\"ip\":\"192.168.1.50\",\"mask\":\"255.255.255.0\","
-                             "\"gateway\":\"192.168.1.254\",\"dns1\":\"1.1.1.1\",\"dns2\":\"8.8.8.8\"}",
+                             "\"gateway\":\"192.168.1.254\",\"dns1\":\"1.1.1.1\",\"dns2\":\"8.8.8.8\","
+                             "\"paused\":false}",
                              out.c_str());
 
     JsonDocument none;
@@ -1772,7 +1773,22 @@ void test_static_ip_json(void) {
     out.clear();
     serializeJson(none["static_ip"], out);
     TEST_ASSERT_EQUAL_STRING(
-        "{\"enabled\":false,\"ip\":\"\",\"mask\":\"\",\"gateway\":\"\",\"dns1\":\"\",\"dns2\":\"\"}", out.c_str());
+        "{\"enabled\":false,\"ip\":\"\",\"mask\":\"\",\"gateway\":\"\",\"dns1\":\"\",\"dns2\":\"\",\"paused\":false}",
+        out.c_str());
+}
+
+// US-163: a saved static IP that this session does not use (double reset)
+void test_static_ip_json_paused(void) {
+    JsonDocument doc;
+    WebApiJson::staticIpJson(doc["static_ip"].to<JsonObject>(), savedStaticIp(), true);
+    TEST_ASSERT_TRUE(doc["static_ip"]["paused"].is<bool>());
+    TEST_ASSERT_TRUE(doc["static_ip"]["paused"].as<bool>());
+    TEST_ASSERT_TRUE(doc["static_ip"]["enabled"].as<bool>());
+
+    JsonDocument used;
+    WebApiJson::staticIpJson(used["static_ip"].to<JsonObject>(), savedStaticIp(), false);
+    TEST_ASSERT_TRUE(used["static_ip"]["paused"].is<bool>());
+    TEST_ASSERT_FALSE(used["static_ip"]["paused"].as<bool>());
 }
 
 // --- US-126: GET/POST /api/network/eth and network.links with a W5500 ---
@@ -3178,6 +3194,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_static_ip_body_disabled_keeps_the_saved_values);
     RUN_TEST(test_static_ip_body_invalid_field);
     RUN_TEST(test_static_ip_json);
+    RUN_TEST(test_static_ip_json_paused);
     RUN_TEST(test_eth_spi_json_off);
     RUN_TEST(test_eth_spi_json_active);
     RUN_TEST(test_eth_spi_json_fallback_with_reason);
