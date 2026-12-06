@@ -17,6 +17,7 @@
 #include "core/board_settings_store.h"
 #include "core/auto_shutdown.h"
 #include "core/hostname_store.h"
+#include "core/static_ip_store.h"
 #include "core/eth_spi_store.h"
 #include "core/nut_override_store.h"
 #include "NUTServer.h"
@@ -49,6 +50,8 @@ public:
     void setAutoShutdown(AutoShutdown* auto_shutdown);
     // Hostname of the Network page (US-113): store and name loaded at boot ("" = default)
     void setHostnameStore(HostnameStore* store, const String& saved);
+    // Static IP of the Network page (US-162): store and configuration loaded at boot
+    void setStaticIpStore(StaticIpStore* store, const StaticIpConfig& saved);
     // W5500 of the Network page (US-126): store, settings and link mode (US-127) loaded at boot
     void setEthSpi(EthSpiStore* store, const EthSpiSettings& settings, NetworkMode mode);
     // Custom variables of the NUT Server page (US-115): the list the NUT server reads,
@@ -92,6 +95,8 @@ private:
     AutoShutdown* auto_shutdown = nullptr;
     HostnameStore* hostname_store = nullptr;
     String saved_hostname;
+    StaticIpStore* static_ip_store = nullptr;
+    StaticIpConfig saved_static_ip;
     EthSpiStore* eth_spi_store = nullptr;
     EthSpiSettings eth_spi = { false, -1, -1, -1, -1, -1, -1 };
     NetworkMode eth_mode = NetworkMode::AUTO;
@@ -128,6 +133,7 @@ private:
     // US-114: UPS connected and offering shutdown.default
     AutoShutdownAvailability autoShutdownAvailability() const;
     void handleSetHostname();
+    void handleSetStaticIp();
     void handleGetConfig();
     void handleUpsVars();
     void handleSystemStatus();

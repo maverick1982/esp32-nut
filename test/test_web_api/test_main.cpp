@@ -1637,6 +1637,144 @@ void test_hostname_json(void) {
     TEST_ASSERT_EQUAL_STRING("esp32-nut-56d784", def["hostname"]["name"]);
 }
 
+// --- US-162: POST /api/network/static-ip and network.static_ip ---
+
+static uint32_t ip4(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
+    return ((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)c << 8) | d;
+}
+
+static StaticIpConfig savedStaticIp() {
+    StaticIpConfig c;
+    c.enabled = true;
+    c.ip = ip4(192, 168, 1, 50);
+    c.mask = ip4(255, 255, 255, 0);
+    c.gateway = ip4(192, 168, 1, 254);
+    c.dns1 = ip4(1, 1, 1, 1);
+    c.dns2 = ip4(8, 8, 8, 8);
+    return c;
+}
+
+static const StaticIpConfig UNCHANGED = []() {
+    StaticIpConfig c;
+    c.ip = 0xDEADBEEF;
+    return c;
+}();
+
+static int staticIpStatus(const char* json, const StaticIpConfig& saved, StaticIpConfig& next, String& out) {
+    JsonDocument doc;
+    TEST_ASSERT_FALSE(deserializeJson(doc, json));
+    next = UNCHANGED;
+    out = "";
+    return WebApiJson::checkStaticIpBody(doc, saved, next, out);
+}
+
+static const char* VALID_STATIC_BODY =
+    "{\"enabled\":true,\"ip\":\"10.0.0.20\",\"mask\":\"255.255.255.0\",\"gateway\":\"10.0.0.1\","
+    "\"dns1\":\"10.0.0.1\",\"dns2\":\"9.9.9.9\"}";
+
+void test_static_ip_body_valid(void) {
+    StaticIpConfig next;
+    String out;
+    TEST_ASSERT_EQUAL(0, staticIpStatus(VALID_STATIC_BODY, StaticIpConfig(), next, out));
+    TEST_ASSERT_TRUE(next.enabled);
+    TEST_ASSERT_EQUAL_HEX32(ip4(10, 0, 0, 20), next.ip);
+    TEST_ASSERT_EQUAL_HEX32(ip4(255, 255, 255, 0), next.mask);
+    TEST_ASSERT_EQUAL_HEX32(ip4(10, 0, 0, 1), next.gateway);
+    TEST_ASSERT_EQUAL_HEX32(ip4(10, 0, 0, 1), next.dns1);
+    TEST_ASSERT_EQUAL_HEX32(ip4(9, 9, 9, 9), next.dns2);
+    TEST_ASSERT_EQUAL_STRING("", out.c_str());
+}
+
+void test_static_ip_body_secondary_dns_optional(void) {
+    const char* bodies[] = {
+        "{\"enabled\":true,\"ip\":\"10.0.0.20\",\"mask\":\"255.255.255.0\",\"gateway\":\"10.0.0.1\",\"dns1\":\"10.0.0.1\"}",
+        "{\"enabled\":true,\"ip\":\"10.0.0.20\",\"mask\":\"255.255.255.0\",\"gateway\":\"10.0.0.1\",\"dns1\":\"10.0.0.1\","
+        "\"dns2\":\"\"}" };
+    for (const char* json : bodies) {
+        StaticIpConfig next;
+        String out;
+        TEST_ASSERT_EQUAL_MESSAGE(0, staticIpStatus(json, savedStaticIp(), next, out), json);
+        TEST_ASSERT_EQUAL_HEX32_MESSAGE(0, next.dns2, json);
+    }
+}
+
+void test_static_ip_body_enabled_missing_or_not_a_bool(void) {
+    const char* bodies[] = { "{}", "{\"enabled\":1}", "{\"enabled\":\"true\"}", "{\"enabled\":null}" };
+    for (const char* json : bodies) {
+        StaticIpConfig next;
+        String out;
+        TEST_ASSERT_EQUAL_MESSAGE(400, staticIpStatus(json, savedStaticIp(), next, out), json);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("{\"error\":\"Invalid request\"}", out.c_str(), json);
+        TEST_ASSERT_TRUE_MESSAGE(next == UNCHANGED, json);
+    }
+}
+
+void test_static_ip_body_disabled_keeps_the_saved_values(void) {
+    StaticIpConfig next;
+    String out;
+    TEST_ASSERT_EQUAL(0, staticIpStatus("{\"enabled\":false,\"ip\":\"bad\"}", savedStaticIp(), next, out));
+    StaticIpConfig expected = savedStaticIp();
+    expected.enabled = false;
+    TEST_ASSERT_TRUE(next == expected);
+}
+
+void test_static_ip_body_invalid_field(void) {
+    struct Case {
+        const char* json;
+        const char* error;
+        const char* field;
+    };
+    const Case cases[] = {
+        { "{\"enabled\":true,\"ip\":\"10.0.0.300\",\"mask\":\"255.255.255.0\",\"gateway\":\"10.0.0.1\",\"dns1\":\"1.1.1.1\"}",
+          "Invalid IP address", "ip" },
+        { "{\"enabled\":true,\"ip\":5,\"mask\":\"255.255.255.0\",\"gateway\":\"10.0.0.1\",\"dns1\":\"1.1.1.1\"}",
+          "Invalid IP address", "ip" },
+        { "{\"enabled\":true,\"mask\":\"255.255.255.0\",\"gateway\":\"10.0.0.1\",\"dns1\":\"1.1.1.1\"}",
+          "Invalid IP address", "ip" },
+        { "{\"enabled\":true,\"ip\":\"10.0.0.20\",\"mask\":\"255.0.255.0\",\"gateway\":\"10.0.0.1\",\"dns1\":\"1.1.1.1\"}",
+          "Invalid subnet mask: use a contiguous mask from /1 (128.0.0.0) to /30 (255.255.255.252)", "mask" },
+        { "{\"enabled\":true,\"ip\":\"10.0.0.20\",\"mask\":\"255.255.255.0\",\"gateway\":\"\",\"dns1\":\"1.1.1.1\"}",
+          "Invalid gateway", "gateway" },
+        { "{\"enabled\":true,\"ip\":\"10.0.1.20\",\"mask\":\"255.255.255.0\",\"gateway\":\"10.0.0.1\",\"dns1\":\"1.1.1.1\"}",
+          "The IP address must be in the same subnet as the gateway", "ip" },
+        { "{\"enabled\":true,\"ip\":\"10.0.0.20\",\"mask\":\"255.255.255.0\",\"gateway\":\"10.0.0.1\",\"dns1\":\"one\"}",
+          "Invalid primary DNS server", "dns1" },
+        { "{\"enabled\":true,\"ip\":\"10.0.0.20\",\"mask\":\"255.255.255.0\",\"gateway\":\"10.0.0.1\",\"dns1\":\"1.1.1.1\","
+          "\"dns2\":\"224.0.0.1\"}",
+          "Invalid secondary DNS server", "dns2" },
+        { "{\"enabled\":true,\"ip\":\"10.0.0.20\",\"mask\":\"255.255.255.0\",\"gateway\":\"10.0.0.1\",\"dns1\":\"1.1.1.1\","
+          "\"dns2\":7}",
+          "Invalid secondary DNS server", "dns2" },
+    };
+    for (const Case& c : cases) {
+        StaticIpConfig next;
+        String out;
+        TEST_ASSERT_EQUAL_MESSAGE(400, staticIpStatus(c.json, savedStaticIp(), next, out), c.json);
+        JsonDocument reply;
+        TEST_ASSERT_FALSE(deserializeJson(reply, out.c_str()));
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(c.error, reply["error"].as<const char*>(), c.json);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(c.field, reply["field"].as<const char*>(), c.json);
+        TEST_ASSERT_TRUE_MESSAGE(next == UNCHANGED, c.json);
+    }
+}
+
+void test_static_ip_json(void) {
+    JsonDocument doc;
+    WebApiJson::staticIpJson(doc["static_ip"].to<JsonObject>(), savedStaticIp());
+    std::string out;
+    serializeJson(doc["static_ip"], out);
+    TEST_ASSERT_EQUAL_STRING("{\"enabled\":true,\"ip\":\"192.168.1.50\",\"mask\":\"255.255.255.0\","
+                             "\"gateway\":\"192.168.1.254\",\"dns1\":\"1.1.1.1\",\"dns2\":\"8.8.8.8\"}",
+                             out.c_str());
+
+    JsonDocument none;
+    WebApiJson::staticIpJson(none["static_ip"].to<JsonObject>(), StaticIpConfig());
+    out.clear();
+    serializeJson(none["static_ip"], out);
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"enabled\":false,\"ip\":\"\",\"mask\":\"\",\"gateway\":\"\",\"dns1\":\"\",\"dns2\":\"\"}", out.c_str());
+}
+
 // --- US-126: GET/POST /api/network/eth and network.links with a W5500 ---
 
 static EthSpiSettings ethExample() {
@@ -3034,6 +3172,12 @@ int main(int argc, char **argv) {
     RUN_TEST(test_hostname_body_missing_or_not_a_string);
     RUN_TEST(test_hostname_body_invalid_name);
     RUN_TEST(test_hostname_json);
+    RUN_TEST(test_static_ip_body_valid);
+    RUN_TEST(test_static_ip_body_secondary_dns_optional);
+    RUN_TEST(test_static_ip_body_enabled_missing_or_not_a_bool);
+    RUN_TEST(test_static_ip_body_disabled_keeps_the_saved_values);
+    RUN_TEST(test_static_ip_body_invalid_field);
+    RUN_TEST(test_static_ip_json);
     RUN_TEST(test_eth_spi_json_off);
     RUN_TEST(test_eth_spi_json_active);
     RUN_TEST(test_eth_spi_json_fallback_with_reason);

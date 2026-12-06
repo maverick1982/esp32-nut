@@ -4,14 +4,17 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include "INetLink.h"
+#include "StaticIp.h"
 
 // Wi-Fi adapters of the net module (ADR 0010): the only code that calls WiFi.*
 
 // Station on the home network, with the reconnection of the former AppNetworkManager
 class WifiStaLink : public INetLink {
 public:
-    // saved_hostname: the name chosen in the Network page, "" for the default (US-113)
-    WifiStaLink(const String& ssid, const String& password, const String& saved_hostname);
+    // saved_hostname: the name chosen in the Network page, "" for the default (US-113).
+    // static_ip: the address to use instead of DHCP, when enabled (US-162)
+    WifiStaLink(const String& ssid, const String& password, const String& saved_hostname,
+                const StaticIpConfig& static_ip);
 
     NetLinkKind kind() const override { return NetLinkKind::STATION; }
     void begin() override;
@@ -25,10 +28,14 @@ public:
     String hostname() const override { return m_hostname; }
 
 private:
+    // Static address on the STA netif before WiFi.begin(); back to DHCP if the core refuses it
+    void applyStaticIp();
+
     String m_ssid;
     String m_password;
     String m_savedHostname;
     String m_hostname;
+    StaticIpConfig m_static;
     wl_status_t m_lastStatus;
     uint32_t m_lastConnectionAttempt;
     uint32_t m_lastDisconnectTime;

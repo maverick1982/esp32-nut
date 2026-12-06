@@ -801,6 +801,76 @@ void WebApiJson::hostnameJson(JsonObject out, const String& in_use, const String
     out["default"] = def;
 }
 
+namespace {
+
+// 400 {"error": message, "field": name} of the static IP (US-162)
+int sendStaticIpError(String& response, StaticIp::Error error, StaticIp::Field field) {
+    JsonDocument doc;
+    doc["error"] = StaticIp::errorMessage(error);
+    doc["field"] = StaticIp::fieldName(field);
+    std::string out;
+    serializeJson(doc, out);
+    response = String(out.c_str());
+    return 400;
+}
+
+// One address of the body: a dotted string, or (optional) missing / "" for 0
+bool readStaticIpAddress(JsonVariantConst value, bool optional, uint32_t& out) {
+    if (optional && (value.isNull() || (value.is<const char*>() && value.as<const char*>()[0] == '\0'))) {
+        out = 0;
+        return true;
+    }
+    return value.is<const char*>() && StaticIp::parse(value.as<const char*>(), out);
+}
+
+} // namespace
+
+int WebApiJson::checkStaticIpBody(JsonVariantConst body, const StaticIpConfig& saved, StaticIpConfig& next,
+                                  String& response) {
+    JsonVariantConst enabled = body["enabled"];
+    if (!enabled.is<bool>()) return sendError(response, 400, "Invalid request");
+    if (!enabled.as<bool>()) {
+        next = saved;
+        next.enabled = false;
+        return 0;
+    }
+    struct FieldRule {
+        const char* key;
+        uint32_t StaticIpConfig::*addr;
+        StaticIp::Error error;
+        StaticIp::Field field;
+        bool optional;
+    };
+    static const FieldRule rules[] = {
+        { "ip", &StaticIpConfig::ip, StaticIp::Error::INVALID_IP, StaticIp::Field::IP, false },
+        { "mask", &StaticIpConfig::mask, StaticIp::Error::INVALID_MASK, StaticIp::Field::MASK, false },
+        { "gateway", &StaticIpConfig::gateway, StaticIp::Error::INVALID_GATEWAY, StaticIp::Field::GATEWAY, false },
+        { "dns1", &StaticIpConfig::dns1, StaticIp::Error::INVALID_DNS1, StaticIp::Field::DNS1, false },
+        { "dns2", &StaticIpConfig::dns2, StaticIp::Error::INVALID_DNS2, StaticIp::Field::DNS2, true },
+    };
+    StaticIpConfig parsed;
+    parsed.enabled = true;
+    for (const FieldRule& rule : rules) {
+        if (!readStaticIpAddress(body[rule.key], rule.optional, parsed.*rule.addr)) {
+            return sendStaticIpError(response, rule.error, rule.field);
+        }
+    }
+    StaticIp::Field field = StaticIp::Field::NONE;
+    const StaticIp::Error error = StaticIp::validate(parsed, field);
+    if (error != StaticIp::Error::NONE) return sendStaticIpError(response, error, field);
+    next = parsed;
+    return 0;
+}
+
+void WebApiJson::staticIpJson(JsonObject out, const StaticIpConfig& config) {
+    out["enabled"] = config.enabled;
+    out["ip"] = StaticIp::format(config.ip);
+    out["mask"] = StaticIp::format(config.mask);
+    out["gateway"] = StaticIp::format(config.gateway);
+    out["dns1"] = StaticIp::format(config.dns1);
+    out["dns2"] = StaticIp::format(config.dns2);
+}
+
 String WebApiJson::nutOverridesJson(const std::vector<NutOverride>& list, IUpsSource* usb_ups, bool ignorelb) {
     JsonDocument doc;
     doc["max"] = (unsigned)NutOverrides::MAX_COUNT;

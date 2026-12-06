@@ -30,6 +30,10 @@
  *   - ETHERNET: cable only. Only a module that does not answer (NO_CHIP) falls back to
  *     Wi-Fi, so a wrong pin cannot lock the user out; without a cable the board stays on
  *     Ethernet with no network (double reset for the access point).
+ * - A saved static IP (US-162) is used by the Wi-Fi station only, whether it is the
+ *   first link or the fallback of the W5500. The double reset starts the access point,
+ *   so its session never uses it, and the next normal boot uses it again. Ethernet keeps
+ *   DHCP (US-163).
  */
 struct BoardCaps {
     bool has_wifi;
@@ -52,6 +56,8 @@ struct NetBootPlan {
     bool auto_switch;
     // A cable without link or address also uses the fallback, not only a silent module (US-127)
     bool fallback_on_no_link;
+    // The Wi-Fi station uses the saved static IP instead of DHCP (US-162)
+    bool static_ip;
 };
 
 struct NetBootInput {
@@ -62,10 +68,17 @@ struct NetBootInput {
     bool wifi_ssid_set;  // the saved configuration names a Wi-Fi network
     bool manual_trigger; // double reset
     NetworkMode mode;    // link chosen in the Network page, meaningful only with spi_eth (US-127)
+    bool static_ip = false; // a valid static IP is saved and turned on (US-162)
 };
 
+// Whether the station of the plan, first link or fallback, uses the static IP (US-162)
+inline bool stationUsesStaticIp(const NetBootInput& in, const NetBootPlan& plan) {
+    return in.static_ip && in.has_wifi && !in.manual_trigger &&
+           (plan.link == BootLink::WIFI_STATION || plan.fallback == BootLink::WIFI_STATION);
+}
+
 inline NetBootPlan planNetwork(const NetBootInput& in) {
-    NetBootPlan plan = { BootLink::NONE, false, false, false, false, BootLink::NONE, false, false };
+    NetBootPlan plan = { BootLink::NONE, false, false, false, false, BootLink::NONE, false, false, false };
     if (in.has_wifi) {
         const bool use_eth = in.spi_eth && in.mode != NetworkMode::WIFI;
         if (use_eth && !in.manual_trigger) {
@@ -89,6 +102,7 @@ inline NetBootPlan planNetwork(const NetBootInput& in) {
         } else {
             plan.link = BootLink::WIFI_STATION;
         }
+        plan.static_ip = stationUsesStaticIp(in, plan);
         return plan;
     }
     if (in.has_ethernet) plan.link = BootLink::ETHERNET;
@@ -127,6 +141,7 @@ inline NetBootPlan fallbackPlan(const NetBootPlan& plan) {
     next.ap_idle_timeout = false;
     next.auto_switch = plan.auto_switch && next.link == BootLink::WIFI_STATION;
     next.fallback_on_no_link = false;
+    next.static_ip = plan.static_ip && next.link == BootLink::WIFI_STATION;
     return next;
 }
 
