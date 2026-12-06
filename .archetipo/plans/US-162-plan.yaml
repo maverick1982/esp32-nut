@@ -1,0 +1,374 @@
+schema: archetipo/plan/v2
+spec_code: US-162
+body: "---\ntype: plan\ntitle: \"US-162: IP statico nella pagina Network sul collegamento Wi-Fi, con ritorno al DHCP tramite doppio reset (#170) — Piano di implementazione\"\ndescription: \"Piano di implementazione per US-162\"\ntags: [plan, implementation, US-162]\n---\n# US-162: IP statico nella pagina Network sul collegamento Wi-Fi, con ritorno al DHCP tramite doppio reset (#170) — Piano di implementazione\n\n**Generato da:** ARchetipo Planning Team\n**Data:** 2026-12-06\n\n---\n\n## Storia\n\n**Epic:** EP-002 — Connettività di Rete e Configurazione\n**Priorità:** MEDIUM | **Punti:** 5\n\n**User Story**\nCome utente che collega la scheda a una rete con un gateway o un DNS diversi da quelli del DHCP,\nvoglio assegnarle un indirizzo IP statico con maschera, gateway e DNS dalla pagina Network,\nin modo che la scheda abbia sempre lo stesso indirizzo e usi il gateway e i DNS che scelgo io.\n\n**Criteri di Accettazione**\nVedi la spec US-162 nel backlog (sezione Static IP spenta di default, campi obbligatori e facoltativi, validazione nella pagina e nell'API, salvataggio con riavvio e riga INFO, DNS configurati, NTP da DHCP con IP statico, API e persistenza, doppio reset, access point invariato, Ethernet in DHCP fino a US-163, test, fuori ambito).\n\n---\n\n## Soluzione tecnica\n\nLa validazione e la decisione \"IP statico sì o no all'avvio\" stanno in codice puro con test nativi (ADR 0010). Le chiamate ad Arduino/ESP-IDF restano in `WifiStaLink`, l'unico codice che chiama `WiFi.*`. L'impostazione ha un suo store NVS, una sua route e una sua sezione nella pagina Network, sul modello del nome host (US-113).\n\n- **ADR.** Rispetta ADR 0010: logica pura in `lib/NetCore`, adattatori sottili, un solo link attivo. L'IP statico è un'impostazione che può chiudere fuori l'utente: ADR 0010 la ammette perché il doppio reset resta sempre una via d'uscita. Rispetta ADR 0009: la route è protetta dal login (non pubblica in `AuthPolicy`), in AP e in stazione. Nessun ADR nuovo, nessuna dipendenza nuova.\n- **Modulo puro `lib/NetCore/src/StaticIp.h` (header-only).**\n  - `struct StaticIpConfig { bool enabled = false; uint32_t ip = 0, mask = 0, gateway = 0, dns1 = 0, dns2 = 0; }` con `operator==` e `operator!=`. Indirizzi in ordine host: primo ottetto nel byte alto (`a << 24 | b << 16 | c << 8 | d`). È un ordine diverso da `formatIpv4()` di TimeCore (ordine lwIP), quindi il formattatore è proprio del modulo. 0 vuol dire \"non impostato\" (per `dns2`: assente).\n  - `namespace StaticIp`:\n    - `bool parse(const char* s, uint32_t& out)`: solo `a.b.c.d` decimale, quattro ottetti 0-255, niente spazi, niente zeri iniziali (`\"01\"` rifiutato, `\"0\"` accettato), niente segni.\n    - `String format(uint32_t addr)`: `\"\"` per 0, altrimenti `a.b.c.d`.\n    - `int prefixLength(uint32_t mask)`: lunghezza del prefisso di una maschera contigua, -1 se non contigua.\n    - `enum class Field : uint8_t { NONE, IP, MASK, GATEWAY, DNS1, DNS2 }` e `const char* fieldName(Field)` → `\"\"`, `\"ip\"`, `\"mask\"`, `\"gateway\"`, `\"dns1\"`, `\"dns2\"`.\n    - `enum class Error : uint8_t` con i casi elencati sotto e `const char* errorMessage(Error)`.\n    - `Error validate(const StaticIpConfig& c, Field& field)`: con `enabled == false` restituisce sempre `Error::NONE`. Con `enabled == true` controlla nell'ordine:\n      1. `ip` è un indirizzo host unicast (non 0.x.x.x, non 127.x.x.x, non 224.0.0.0 o superiore) → `INVALID_IP` \"Invalid IP address\";\n      2. maschera contigua con prefisso 1-30 → `INVALID_MASK` \"Invalid subnet mask: use a contiguous mask from /1 (128.0.0.0) to /30 (255.255.255.252)\";\n      3. `gateway` è un host unicast come sopra → `INVALID_GATEWAY` \"Invalid gateway\";\n      4. `(ip & mask) == (gateway & mask)` → `OUTSIDE_SUBNET` \"The IP address must be in the same subnet as the gateway\" (campo `ip`);\n      5. `(ip & ~mask) != 0` → `NETWORK_ADDRESS` \"The IP address cannot be the network address\" (campo `ip`);\n      6. `(ip | mask) != 0xFFFFFFFF` → `BROADCAST_ADDRESS` \"The IP address cannot be the broadcast address\" (campo `ip`);\n      7. `ip != gateway` → `SAME_AS_GATEWAY` \"The IP address cannot be the same as the gateway\" (campo `ip`);\n      8. il gateway non è l'indirizzo di rete né il broadcast della subnet → `INVALID_GATEWAY`;\n      9. `dns1` è unicast come sopra → `INVALID_DNS1` \"Invalid primary DNS server\";\n      10. `dns2` è 0 oppure unicast → `INVALID_DNS2` \"Invalid secondary DNS server\".\n    - Un campo vuoto vale 0 e cade nella regola del suo campo, tranne `dns2`, che è facoltativo.\n- **Decisione all'avvio (`lib/NetCore/src/NetBootPlan.h`).**\n  - `NetBootInput` ottiene, in coda, `bool static_ip = false;`: un IP statico abilitato e valido è salvato.\n  - `NetBootPlan` ottiene, in coda, `bool static_ip;`: la stazione Wi-Fi usa l'IP statico.\n  - Regola in `planNetwork()`: `static_ip = in.static_ip && in.has_wifi && !in.manual_trigger && (link == WIFI_STATION || fallback == WIFI_STATION)`. È falso nell'access point (prima configurazione, doppio reset, ripiego senza rete Wi-Fi) e sulle schede senza Wi-Fi (Ethernet: US-163).\n  - `fallbackPlan()` lo conserva solo se il nuovo link è la stazione.\n  - La sessione del doppio reset ignora così l'IP statico per costruzione: il flag `manual_ap` è già azzerato, quindi il riavvio normale successivo riprende la configurazione salvata.\n- **Store `src/core/static_ip_store.{h,cpp}`.**\n  - `StaticIpStore` usa il namespace NVS `net` del nome host, con le chiavi `sip_on` (bool), `sip_ip`, `sip_mask`, `sip_gw`, `sip_dns1` e `sip_dns2` (UInt).\n  - `load()` restituisce `StaticIpConfig` (namespace assente: valori di default). Se l'IP statico è abilitato ma non supera `StaticIp::validate()`, scrive un WARN `[NETWORK] Saved static IP not valid (<message>): using DHCP` e restituisce la configurazione con `enabled = false`.\n  - `save(const StaticIpConfig&)` scrive tutte le chiavi e restituisce false se una scrittura fallisce.\n  - Un namespace a parte rispetto a `config_json`, come il nome host: un salvataggio dall'access point della prima configurazione non deve creare una configurazione Wi-Fi.\n- **Wi-Fi (`src/network/wifi_links.{h,cpp}`).**\n  - `WifiStaLink` riceve nel costruttore un `StaticIpConfig` (con `enabled = false` per il DHCP).\n  - In `begin()`, dopo il nome host e prima di `WiFi.begin()`, con `enabled` chiama `WiFi.STA.begin()` e poi `WiFi.STA.config(ip, gateway, mask, dns1, dns2)`, con `IPAddress` costruiti dagli ottetti.\n  - **Non usare `WiFi.config()`.** In `WiFiSTA.cpp:170-178` del core, una maschera il cui primo ottetto non è 255 (per esempio /7, `254.0.0.0`) viene presa per l'ordine Arduino `ip, dns, gateway, subnet` e i parametri vengono scambiati. `WiFi.STA.config()` (`NetworkInterface::config`) ferma il client DHCP, imposta indirizzo e DNS (MAIN e BACKUP) e alza `ESP_NETIF_HAS_STATIC_IP_BIT`. `STAClass::connect()` (`STA.cpp:350`) non riavvia il DHCP quando il bit è alzato.\n  - Riuscita: riga INFO `[NETWORK] Static IP 192.168.1.50/24, gateway 192.168.1.254, DNS 1.1.1.1, 8.8.8.8` (senza il secondo DNS, se manca).\n  - Fallimento: riga ERROR `[NETWORK] Could not set the static IP: using DHCP`, poi `enabled = false` per quella sessione, così la scheda resta raggiungibile.\n  - `WiFi.disconnect()` della riconnessione non tocca il bit statico (verificato in `STA.cpp`). `end()` spegne la radio e un nuovo `begin()` riapplica la configurazione.\n  - `linkInfo()` imposta `out.dhcp = !m_static.enabled`.\n- **`AppNetworkManager` (`include/network/network_manager.h`, `src/network/network_manager.cpp`).**\n  - Nuovo `setStaticIp(const StaticIpConfig&)`, chiamato da `main.cpp` prima di `begin()`.\n  - `begin()` salva `plan.static_ip` e passa a ogni `WifiStaLink` che crea, in `begin()` e in `switchLink()` del modo Automatico, la configurazione salvata se `plan.static_ip` è vero, altrimenti una disabilitata.\n  - L'Ethernet non cambia: resta in DHCP (US-163).\n- **`main.cpp`.**\n  - `static StaticIpStore static_ip_store;` e `const StaticIpConfig static_ip = static_ip_store.load();` accanto al nome host.\n  - `net_input.static_ip = static_ip.enabled`, poi `network_mgr.setStaticIp(static_ip)` prima di `probeEthernet`/`begin`, e `web_server.setStaticIpStore(&static_ip_store, static_ip)`.\n  - Nel ripiego del W5500 (`fallbackPlan`) il manager riceve il piano già aggiornato.\n- **API (`lib/WebApi/src/WebApiJson.{h,cpp}`, `src/network/web_config_server.cpp`).**\n  - `POST /api/network/static-ip` è registrata solo con `board().has_wifi` (US-163 la estende), protetta con `guarded`. Corpo: `{\"enabled\":true,\"ip\":\"192.168.1.50\",\"mask\":\"255.255.255.0\",\"gateway\":\"192.168.1.254\",\"dns1\":\"1.1.1.1\",\"dns2\":\"\"}`.\n  - `WebApiJson::checkStaticIpBody(JsonVariantConst body, const StaticIpConfig& saved, StaticIpConfig& next, String& response)` restituisce 0 oppure lo stato HTTP:\n    - `enabled` mancante o non booleano → 400 `{\"error\":\"Invalid request\"}`;\n    - con `enabled:false` → `next = saved` con `enabled = false`: i valori salvati restano e gli altri campi si ignorano;\n    - con `enabled:true` ogni campo deve essere una stringa (`dns2` può mancare o essere `\"\"`). Una stringa che `StaticIp::parse()` rifiuta, o un errore di `StaticIp::validate()`, dà 400 `{\"error\":\"<message>\",\"field\":\"<field>\"}`, con il messaggio di parse uguale a quello del campo (per esempio \"Invalid IP address\", `field: \"ip\"`).\n  - `WebApiJson::staticIpJson(JsonObject out, const StaticIpConfig&)` produce `{\"enabled\":bool,\"ip\":\"\",\"mask\":\"\",\"gateway\":\"\",\"dns1\":\"\",\"dns2\":\"\"}` (stringhe vuote per 0).\n  - `handleSetStaticIp()`, come `handleSetHostname()`:\n    - `next == saved` → 200 `{\"success\":true,\"restart\":false}`;\n    - `save()` fallito → 500 `{\"error\":\"Failed to save the static IP\"}`;\n    - altrimenti aggiorna la copia salvata, risponde 200 `{\"success\":true,\"restart\":true}`, scrive la riga INFO `[NETWORK] Static IP <ip>/<prefix> saved by '<user>': restarting` oppure `[NETWORK] Static IP turned off by '<user>': DHCP after the restart`, e riavvia con `should_restart`.\n  - `GET /api/config` aggiunge `network.static_ip` (`staticIpJson`) solo con `board().has_wifi`.\n- **Web UI (`data/www/index.html`, `bundle.js`, `bundle.css`), dai mockup in `docs/mockups/US-162/`.**\n  - Nuova sezione **Static IP** (`sec-static-ip`, `data-section=\"static-ip\"`), dopo le sezioni Wi-Fi/Ethernet/W5500 e prima di Hostname, visibile solo quando `network.static_ip` è presente in `/api/config`.\n  - Id dei mockup:\n    - tag della modalità salvata `static-ip-mode` (DHCP/Static);\n    - interruttore `static-ip-enabled` con stato `static-ip-state`;\n    - form `static-ip-form`;\n    - campi `static-ip-address`, `static-ip-mask`, `static-ip-gateway`, `static-ip-dns1`, `static-ip-dns2`;\n    - errori `err-static-ip-<campo>`;\n    - avviso `static-ip-error` con testo `static-ip-error-text`;\n    - pulsante `btn-static-ip`;\n    - conferma `static-ip-success` con testo `static-ip-success-text` e conto alla rovescia `static-ip-countdown`;\n    - nota sull'ambito `static-ip-note` con testo `static-ip-note-text`;\n    - aiuto sul doppio reset `static-ip-help`.\n  - Interruttore spento di default e cinque campi, disabilitati e attenuati con l'interruttore spento ma con i valori salvati visibili.\n  - Nota sull'ambito: blu, \"applies to the Wi-Fi connection\". Diventa ambra quando il link attivo è l'Ethernet (`network.type` dello stato) e nella sessione in access point (`wifi.mode == \"AP\"`), dove dice \"Static IP paused for this session\".\n  - La validazione in JS ripete le regole e i messaggi di `StaticIp::validate()`, con l'errore solo sotto il campo e nessun avviso. Un 400 dell'API mostra `error` nell'avviso della sezione ed evidenzia il campo `field` (`input.invalid`) quando c'è.\n  - Salvataggio identico → \"No changes\"; riavvio → \"Saved\" più conto alla rovescia di 15 s, come per il nome host.\n  - Alla fine del conto alla rovescia, con l'IP statico attivo, la pagina apre `http://<nuovo IP>/`, perché il vecchio indirizzo non risponde più. Al ritorno al DHCP la conferma rimanda al router o al nome host (il firmware non ha mDNS) e la pagina si ricarica come oggi.\n  - La riga della subnet calcolata del mockup (`static-ip-subnet`) non si porta: la spec non la chiede.\n  - La riga DHCP della sezione Wi-Fi mostra `Off` quando `dhcp` è false (oggi mostra `—`).\n  - Dopo le modifiche a `data/www/` si esegue `python scripts/embed_web.py` (rigenera `index_inlined.html` e `include/network/web_assets.h`).\n- **Fuori dal piano:** Ethernet (US-163), IPv6, configurazioni per link, DHCP con soli DNS. Il manuale utente non si tocca.\n\n---\n\n## Strategia di test\n\nTutte le regole stanno in codice puro con test nativi (Unity, `pio test -e native`), scritti prima del codice (TDD). Gli adattatori (`WifiStaLink`, store NVS, handler HTTP) si verificano con la build di tutte le schede e con la prova sulla scheda di test, perché non girano in nativo.\n\n- **`test/test_static_ip` (nuovo):**\n  - `parse()`: indirizzi validi, ottetti oltre 255, tre o cinque ottetti, zeri iniziali, spazi, stringa vuota, segni;\n  - `format()`, compreso lo 0 → `\"\"`;\n  - `prefixLength()`: /0, /1, /24, /30, /32 e maschere non contigue;\n  - `validate()`: un caso per ogni `Error` con il `Field` atteso, `dns2` assente accettato, `enabled = false` sempre valido, configurazione valida /24 e /8;\n  - `fieldName()` ed `errorMessage()`.\n- **`test/test_net_boot_plan` (esteso):** stazione con IP statico → `static_ip` vero; doppio reset → falso (AP); configurazione non valida → falso; W5500 in Automatico con stazione di ripiego → vero, con AP di ripiego → falso; `fallbackPlan()` verso la stazione lo conserva e verso l'AP lo spegne; scheda senza Wi-Fi → falso; `static_ip` non richiesto → sempre falso.\n- **`test/test_web_api` (esteso):** `checkStaticIpBody` con corpo valido, `enabled` mancante o non booleano, `enabled:false` che conserva i valori salvati, ogni campo non stringa o non valido con `field` atteso, `dns2` assente o `\"\"`; `staticIpJson` con valori e con zeri.\n- **Regressione:** tutta la suite nativa resta verde; `e2e/network-page.spec.ts`, `e2e/hostname.spec.ts`, `e2e/eth-spi.spec.ts` e `e2e/wifi-config.spec.ts` passano senza cambiare i test esistenti (al più le fixture di `/api/config` ricevono `static_ip`).\n- **Build:** `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1` compilano; la dimensione dell'immagine esp32-s3-standard prima e dopo va nella PR (#93).\n- **Prova sulla scheda di test, solo dopo un sì esplicito del maintainer:** ESP32-S3 sul Wi-Fi di casa con un IP statico libero. Si verifica la raggiungibilità, la riga INFO nel System Log, il controllo aggiornamenti (DNS) e l'NTP. Poi un IP sbagliato, il doppio reset, l'access point e il ritorno al DHCP dalla pagina. È la stessa build di prova da allegare in #170 (il reporter usa Wi-Fi su ESP32-S3).\n\n### Test E2E — Simulazione utente\n\n**Framework:** Playwright (`e2e/`, API simulate con `page.route`, `serveIndex` di `e2e/support/webui.ts`), nuovo file `e2e/static-ip.spec.ts`\n**Video demo:** previsto (registrato poi da `archetipo-review`, non durante l'implementazione)\n\n| Scenario | Flusso utente |\n|---|---|\n| Passa all'IP statico | Scheda Wi-Fi con `static_ip.enabled:false`: la sezione è spenta con i campi disabilitati. L'utente la accende, compila IP, maschera, gateway e DNS e salva: il POST contiene i valori, compaiono \"Saved\" e il conto alla rovescia |\n| Valori non validi | IP fuori dalla subnet del gateway, maschera non contigua, IP uguale al broadcast, DNS vuoto: ogni errore compare sotto il campo giusto e nessun POST parte |\n| Errore dell'API | Il POST risponde 400 `{\"error\":\"Invalid gateway\",\"field\":\"gateway\"}`: il messaggio compare nell'avviso della sezione, il gateway è evidenziato e il form torna utilizzabile |\n| Nuovo indirizzo dopo il riavvio | Dopo un salvataggio con l'IP statico, alla fine del conto alla rovescia la pagina naviga verso `http://192.168.1.50/` (navigazione intercettata nel test) |\n| Sessione in access point | `/api/config` con `wifi.mode: \"AP\"` e l'IP statico salvato: la nota dice \"Static IP paused for this session\" |\n| Valori salvati e ritorno al DHCP | `/api/config` con l'IP statico attivo: i campi sono pieni. L'utente spegne l'interruttore e salva: il POST contiene `enabled:false`, la pagina si riavvia |\n| Nessuna modifica | Salvataggio con gli stessi valori: risposta `restart:false` e \"No changes\" |\n| Scheda senza Wi-Fi | `/api/config` senza `network.static_ip` (profilo Ethernet): la sezione non compare |\n\n---\n\n> \U0001F3A8 I mockup di questa spec sono in `docs/mockups/US-162/`\n\n_Piano generato con ARchetipo Planning — 2026-12-06_\n"
+tasks:
+  - id: TASK-01
+    title: Test nativi del modulo StaticIp (parse, maschera, validazione)
+    type: Test
+    status: TODO
+    body: |-
+      ## Descrizione
+      **Obiettivo:** descrivere con i test le regole di indirizzi e validazione prima di scriverle (TDD).
+
+      **Da leggere:** sezione "Modulo puro" del piano; `test/test_net_hostname/test_main.cpp` per lo stile.
+
+      **Passi:**
+      1. Crea `test/test_static_ip/test_main.cpp` (Unity, `setUp`/`tearDown` vuoti, `#include "StaticIp.h"`).
+      2. Scrivi i casi elencati nella strategia di test per `parse`, `format`, `prefixLength`, `validate` (un caso per ogni `StaticIp::Error`, con il `Field` atteso), `fieldName` ed `errorMessage`, confrontando i messaggi testuali del piano.
+      3. Lancia `pio test -e native -f test_static_ip`: deve fallire perché `StaticIp.h` non esiste.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - test/test_static_ip/test_main.cpp — nuovo
+
+      ## Verifica
+      `pio test -e native -f test_static_ip` fallisce in compilazione per `StaticIp.h` mancante.
+
+      ## Criteri di Completamento
+      - [ ] Esiste almeno un test per ogni valore di `StaticIp::Error` diverso da `NONE`
+      - [ ] Ci sono i casi di `dns2` assente ed `enabled = false`
+      - [ ] Il test fallisce per il motivo atteso
+  - id: TASK-02
+    title: Modulo puro lib/NetCore/src/StaticIp.h
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** scrivere `StaticIpConfig` e il namespace `StaticIp` come da piano, header-only, senza chiamate di piattaforma.
+
+      **Da leggere:** sezione "Modulo puro" del piano; `lib/NetCore/src/NetHostname.h` (stile header-only con `Arduino.h` per `String`).
+
+      **Passi:**
+      1. Crea `lib/NetCore/src/StaticIp.h` con struct, operatori, `parse`, `format`, `prefixLength`, `Field`, `fieldName`, `Error`, `errorMessage` e `validate`, nell'ordine dei controlli indicato nel piano.
+      2. Indirizzi in ordine host (primo ottetto nel byte alto); commento che spiega la differenza con `formatIpv4()` di TimeCore (ordine lwIP).
+      3. Commento di testa: US-162, issue #170, regole di validazione e motivo del limite /30.
+      4. `pio test -e native -f test_static_ip` deve passare.
+
+      **Bloccanti:** TASK-01.
+
+      ## File Coinvolti
+      - lib/NetCore/src/StaticIp.h — nuovo
+
+      ## Verifica
+      `pio test -e native -f test_static_ip` passa.
+
+      ## Criteri di Completamento
+      - [ ] Tutti i test di `test_static_ip` passano
+      - [ ] Nessun include di WiFi, ESP-IDF o lwIP nel file
+      - [ ] I messaggi coincidono con quelli del piano (li riusa la Web UI)
+  - id: TASK-03
+    title: Test del flag static_ip in NetBootPlan
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare con i test quando la stazione usa l'IP statico all'avvio.
+
+      **Da leggere:** `lib/NetCore/src/NetBootPlan.h`, `test/test_net_boot_plan/test_main.cpp`, sezione "Decisione all'avvio" del piano.
+
+      **Passi:**
+      1. In `test/test_net_boot_plan/test_main.cpp` aggiungi i casi della strategia di test, costruendo `NetBootInput` con `static_ip = true` (assegnazione dopo l'inizializzatore aggregato esistente).
+      2. Registra i test in `main`.
+      3. Lancia `pio test -e native -f test_net_boot_plan`: deve fallire perché i campi `static_ip` non esistono.
+
+      **Bloccanti:** TASK-02.
+
+      ## File Coinvolti
+      - test/test_net_boot_plan/test_main.cpp — nuovi casi
+
+      ## Verifica
+      `pio test -e native -f test_net_boot_plan` fallisce per i campi mancanti.
+
+      ## Criteri di Completamento
+      - [ ] Casi per stazione, doppio reset, configurazione non valida, W5500 Automatico con stazione o AP di ripiego, `fallbackPlan`, scheda senza Wi-Fi
+      - [ ] I test esistenti non sono cambiati
+  - id: TASK-04
+    title: Campo static_ip in NetBootInput e NetBootPlan
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** decidere in `planNetwork()` se la stazione usa l'IP statico.
+
+      **Da leggere:** `lib/NetCore/src/NetBootPlan.h`, sezione "Decisione all'avvio" del piano.
+
+      **Passi:**
+      1. Aggiungi in coda a `NetBootInput` `bool static_ip = false;` e in coda a `NetBootPlan` `bool static_ip;`, con un commento (US-162).
+      2. Aggiorna l'inizializzatore di `plan` in `planNetwork()` e calcola il flag con la regola del piano dopo aver scelto link e ripiego.
+      3. In `fallbackPlan()`: `next.static_ip = plan.static_ip && next.link == BootLink::WIFI_STATION`.
+      4. Aggiorna il commento di testa con una riga sull'IP statico e sul doppio reset.
+      5. Cerca gli altri inizializzatori aggregati (`grep -rn "NetBootInput\|NetBootPlan" src lib test`) e verifica che compilino.
+
+      **Bloccanti:** TASK-03.
+
+      ## File Coinvolti
+      - lib/NetCore/src/NetBootPlan.h — campi e regola
+      - src/core/main.cpp — solo se l'inizializzatore di `net_input` lo richiede
+
+      ## Verifica
+      `pio test -e native -f test_net_boot_plan` passa.
+
+      ## Criteri di Completamento
+      - [ ] I test di `test_net_boot_plan` passano, vecchi e nuovi
+      - [ ] Con `static_ip` falso in ingresso il piano è identico a prima
+  - id: TASK-05
+    title: Test di checkStaticIpBody e staticIpJson
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare il contratto dell'API prima di scriverla.
+
+      **Da leggere:** in `test/test_web_api/test_main.cpp` i test `test_hostname_body_*` e `test_hostname_json`; sezione "API" del piano.
+
+      **Passi:**
+      1. Aggiungi i test della strategia di test (`test_static_ip_body_*`, `test_static_ip_json`), verificando stato HTTP, `next` e il JSON di `response` (`error` e `field`).
+      2. Registrali in `main`.
+      3. `pio test -e native -f test_web_api` deve fallire per le funzioni mancanti.
+
+      **Bloccanti:** TASK-02.
+
+      ## File Coinvolti
+      - test/test_web_api/test_main.cpp — nuovi test
+
+      ## Verifica
+      `pio test -e native -f test_web_api` fallisce in compilazione per le funzioni mancanti.
+
+      ## Criteri di Completamento
+      - [ ] Coperti `enabled` mancante o non booleano, `enabled:false` con i valori salvati conservati, ogni campo non valido con il suo `field`, `dns2` assente o vuoto
+      - [ ] `staticIpJson` verificato con valori e con zeri (stringhe vuote)
+  - id: TASK-06
+    title: checkStaticIpBody e staticIpJson in WebApiJson
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** tradurre corpo e risposta dell'API usando solo `StaticIp.h`.
+
+      **Da leggere:** `lib/WebApi/src/WebApiJson.h` (`checkHostnameBody`, `hostnameJson`, `sendError`), `lib/WebApi/src/WebApiJson.cpp`, sezione "API" del piano.
+
+      **Passi:**
+      1. Dichiara le due funzioni in `WebApiJson.h` con un commento sul contratto (corpo, stati, `field`), accanto a quelle del nome host.
+      2. Implementale in `WebApiJson.cpp`; per l'errore con `field` costruisci il JSON con ArduinoJson (`{"error":..., "field":...}`).
+      3. `pio test -e native -f test_web_api` deve passare.
+
+      **Bloccanti:** TASK-05.
+
+      ## File Coinvolti
+      - lib/WebApi/src/WebApiJson.h — dichiarazioni
+      - lib/WebApi/src/WebApiJson.cpp — implementazione
+
+      ## Verifica
+      `pio test -e native -f test_web_api` passa.
+
+      ## Criteri di Completamento
+      - [ ] Tutti i test di `test_web_api` passano
+      - [ ] Nessuna regola di validazione duplicata fuori da `StaticIp.h`
+  - id: TASK-07
+    title: StaticIpStore nel namespace NVS net
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** conservare la configurazione in NVS, con il ritorno al DHCP per un valore salvato non valido.
+
+      **Da leggere:** `src/core/hostname_store.{h,cpp}`, `src/core/nvs_namespace.h`, sezione "Store" del piano.
+
+      **Passi:**
+      1. Crea `src/core/static_ip_store.h` con la classe `StaticIpStore` (`load()`, `save()`) e un commento su namespace e chiavi (`sip_on`, `sip_ip`, `sip_mask`, `sip_gw`, `sip_dns1`, `sip_dns2`).
+      2. Crea `src/core/static_ip_store.cpp`: `load()` con `NvsNamespace::beginRead` (namespace assente → default) e controllo con `StaticIp::validate()` (WARN e `enabled = false` se non valido); `save()` con `putBool`/`putUInt` su tutte le chiavi, restituendo false se una scrittura restituisce 0.
+
+      **Bloccanti:** TASK-02. Codice solo per la scheda: si verifica con la build (TASK-12) e con la prova sulla scheda.
+
+      ## File Coinvolti
+      - src/core/static_ip_store.h — nuovo
+      - src/core/static_ip_store.cpp — nuovo
+
+      ## Verifica
+      `pio run -e esp32-s3-standard` compila.
+
+      ## Criteri di Completamento
+      - [ ] Chiavi NVS di al massimo 15 caratteri
+      - [ ] Un valore salvato non valido dà un WARN e `enabled = false`
+      - [ ] `save()` restituisce false a ogni scrittura fallita
+  - id: TASK-08
+    title: IP statico sulla stazione Wi-Fi e cablaggio in AppNetworkManager e main
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-04
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** applicare l'IP statico alla stazione quando il piano lo chiede, con il ripiego al DHCP se il core lo rifiuta.
+
+      **Da leggere:** `src/network/wifi_links.{h,cpp}`, `include/network/network_manager.h`, `src/network/network_manager.cpp`, `src/core/main.cpp` (righe 180-300), sezioni "Wi-Fi", "AppNetworkManager" e "main.cpp" del piano.
+
+      **Passi:**
+      1. `WifiStaLink`: nuovo parametro del costruttore `const StaticIpConfig& static_ip` e membro `m_static`. In `begin()`, dopo il nome host e prima di `WiFi.begin()`: con `m_static.enabled` chiama `WiFi.STA.begin()` e `WiFi.STA.config(...)` (mai `WiFi.config()`: commento con il motivo, `WiFiSTA.cpp:170-178`), poi la riga INFO o ERROR del piano; in caso di errore `m_static.enabled = false`.
+      2. `linkInfo()`: `out.dhcp = !m_static.enabled;` e aggiorna il commento.
+      3. `AppNetworkManager`: `setStaticIp()`, membri `m_staticIp` e `m_useStaticIp` (da `plan.static_ip` in `begin()`), un helper privato `staIpConfig()` che restituisce la configurazione o una disabilitata, usato in tutte e due le `new WifiStaLink(...)`.
+      4. `main.cpp`: store e `load()` accanto al nome host, `net_input.static_ip`, `network_mgr.setStaticIp()` prima di `probeEthernet()`/`begin()`, `web_server.setStaticIpStore()` (dichiarato in TASK-09: se TASK-09 non è ancora fatto, aggiungi quella riga lì).
+      5. Nessun cambiamento a `EthLink`.
+
+      **Bloccanti:** TASK-04, TASK-07. Le chiamate `WiFi.STA.*` non girano in nativo: si verificano con la build e con la prova sulla scheda.
+
+      ## File Coinvolti
+      - src/network/wifi_links.h — costruttore e membro
+      - src/network/wifi_links.cpp — config statica, log, linkInfo
+      - include/network/network_manager.h — setStaticIp, membri
+      - src/network/network_manager.cpp — passaggio della configurazione alla stazione
+      - src/core/main.cpp — store, input del piano, cablaggio
+
+      ## Verifica
+      `pio run -e esp32-s3-standard` compila e `pio test -e native -f test_network_manager` passa (aggiorna i mock solo se il costruttore lo richiede).
+
+      ## Criteri di Completamento
+      - [ ] La stazione creata da `switchLink()` riceve la stessa configurazione di quella creata da `begin()`
+      - [ ] Con `plan.static_ip` falso il comportamento è identico a prima
+      - [ ] Un `WiFi.STA.config()` fallito lascia la scheda in DHCP con una riga ERROR
+  - id: TASK-09
+    title: Route POST /api/network/static-ip e network.static_ip in /api/config
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-06
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** esporre l'impostazione alla Web UI, con salvataggio e riavvio come per il nome host.
+
+      **Da leggere:** in `src/network/web_config_server.cpp` `setHostnameStore`, `handleSetHostname`, la registrazione delle route (intorno alla riga 130) e `handleGetConfig`; l'header del server (`grep -rn "class WebConfigServer" include src`); sezione "API" del piano.
+
+      **Passi:**
+      1. Header: `setStaticIpStore(StaticIpStore*, const StaticIpConfig&)`, `handleSetStaticIp()`, membri `static_ip_store` e `saved_static_ip`.
+      2. Registra `POST /api/network/static-ip` con `guarded(...)` solo se `board().has_wifi`, con un commento (US-162, protetta dal login, in AP e in stazione).
+      3. `handleSetStaticIp()`: `requireJson()`, parse, `WebApiJson::checkStaticIpBody(doc, saved_static_ip, next, response)`, poi i casi del piano (nessun cambio, 500, salvataggio, riga INFO con `webUiUser()`, `should_restart`).
+      4. `handleGetConfig()`: `WebApiJson::staticIpJson(doc["network"]["static_ip"].to<JsonObject>(), saved_static_ip)` solo con `board().has_wifi`.
+
+      **Bloccanti:** TASK-06, TASK-07.
+
+      ## File Coinvolti
+      - src/network/web_config_server.cpp — route, handler, /api/config
+      - header di WebConfigServer — dichiarazioni e membri
+
+      ## Verifica
+      `pio run -e esp32-s3-standard` e `pio run -e esp32-p4-eth` compilano (sulla P4 la route non viene registrata).
+
+      ## Criteri di Completamento
+      - [ ] Un corpo identico al salvato risponde `restart:false` e non riavvia
+      - [ ] Un errore di validazione risponde 400 con `error` e `field` e non salva
+      - [ ] `network.static_ip` è assente sulle schede senza Wi-Fi
+  - id: TASK-10
+    title: Test e2e della sezione Static IP
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-06
+    body: |-
+      ## Descrizione
+      **Obiettivo:** descrivere con Playwright i flussi utente della sezione prima di scriverla.
+
+      **Da leggere:** `e2e/hostname.spec.ts` (mock di `/api/config` e del POST, conto alla rovescia), `e2e/support/webui.ts`, tabella "Test E2E" del piano, `docs/mockups/US-162/` (id degli elementi).
+
+      **Passi:**
+      1. Crea `e2e/static-ip.spec.ts` con gli scenari della tabella, usando gli id dei mockup.
+      2. Nei mock usa il contratto del piano: `network.static_ip` in `/api/config`, POST su `/api/network/static-ip`, risposte `{success, restart}` e 400 `{error, field}`.
+      3. `npx playwright test e2e/static-ip.spec.ts` deve fallire perché la sezione non esiste.
+
+      **Bloccanti:** TASK-06 (contratto dell'API fissato).
+
+      ## File Coinvolti
+      - e2e/static-ip.spec.ts — nuovo
+
+      ## Verifica
+      `npx playwright test e2e/static-ip.spec.ts` fallisce per la sezione mancante.
+
+      ## Criteri di Completamento
+      - [ ] Un test per ogni scenario della tabella del piano
+      - [ ] Gli scenari di validazione verificano che nessun POST parta
+  - id: TASK-11
+    title: Sezione Static IP nella pagina Network dai mockup
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-09
+      - TASK-10
+    body: |-
+      ## Descrizione
+      **Obiettivo:** portare nella Web UI reale la sezione dei mockup e far passare `e2e/static-ip.spec.ts`.
+
+      **Da leggere:** `docs/mockups/US-162/` (markup, CSS e stati), in `data/www/index.html` la sezione `sec-hostname`, in `data/www/bundle.js` il blocco "Hostname section of the Network page" e `renderWifiSection`, sezione "Web UI" del piano.
+
+      **Passi:**
+      1. `index.html`: sezione `data-section="static-ip"` (nascosta di default) prima di `sec-hostname`, con il markup dei mockup adattato alle classi esistenti.
+      2. `bundle.css`: solo le regole nuove dei mockup che mancano.
+      3. `bundle.js`: blocco "Static IP section of the Network page (US-162, docs/mockups/US-162)". Mostra la sezione solo con `network.static_ip`; riempie i campi e il tag `static-ip-mode`; l'interruttore abilita o disabilita i campi; nota sull'ambito blu o ambra (Ethernet attiva, sessione AP); validazione con le stesse regole e gli stessi messaggi di `StaticIp.h` (parse rigoroso, maschera contigua /1-/30, ordine dei controlli), errori solo sotto i campi; POST; 400 nell'avviso con il campo `field` evidenziato; "No changes"; riavvio con navigazione verso `http://<nuovo IP>/` se l'IP statico è attivo (riusa lo schema di `startHostnameRestart` senza duplicarlo: estrai un helper comune con una destinazione facoltativa). Niente riga della subnet.
+      4. `renderWifiSection`: riga DHCP `n.dhcp ? 'On' : 'Off'` quando la stazione è connessa.
+      5. `python scripts/embed_web.py`.
+      6. `npx playwright test e2e/static-ip.spec.ts e2e/hostname.spec.ts e2e/network-page.spec.ts` passa.
+
+      **Bloccanti:** TASK-09, TASK-10.
+
+      ## File Coinvolti
+      - data/www/index.html — nuova sezione
+      - data/www/bundle.js — logica della sezione, riga DHCP
+      - data/www/bundle.css — stili della sezione
+      - data/www/index_inlined.html, include/network/web_assets.h — rigenerati da `scripts/embed_web.py`
+
+      ## Verifica
+      `npm run e2e` passa.
+
+      ## Criteri di Completamento
+      - [ ] Tutti i test di `e2e/static-ip.spec.ts` passano
+      - [ ] Gli altri test e2e passano senza modifiche, salvo l'aggiunta di `static_ip` nelle fixture
+      - [ ] Pagine incorporate rigenerate con `scripts/embed_web.py`
+  - id: TASK-12
+    title: Suite completa, build di tutte le schede e prova sulla scheda di test
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-08
+      - TASK-11
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare la regressione e il comportamento reale prima della review.
+
+      **Passi:**
+      1. `pio test -e native` (GCC di MSYS2 nel PATH, vedi AGENTS.md): tutta la suite verde.
+      2. `npm run e2e`: tutto verde.
+      3. Da PowerShell: `pio run -e esp32-s3-standard`, `-e arduino-nano-esp32`, `-e esp32-p4-eth`, `-e esp32-p4-eth-v1`. Annota la dimensione dell'immagine esp32-s3-standard prima (main) e dopo.
+      4. `git diff --numstat`: nessun `-	-` sui sorgenti.
+      5. Prova sulla scheda di test **solo dopo un sì esplicito del maintainer**, nell'ordine:
+         - OTA della build;
+         - IP statico libero sulla rete di casa;
+         - raggiungibilità sul nuovo indirizzo e riga INFO nel System Log;
+         - controllo aggiornamenti (risoluzione DNS) e sincronizzazione NTP;
+         - un IP sbagliato;
+         - doppio reset (lo fa il maintainer), access point, ritorno al DHCP dalla pagina Network.
+
+      **Bloccanti:** TASK-08, TASK-11; consenso del maintainer per la prova sulla scheda.
+
+      ## File Coinvolti
+      - nessun file nuovo: solo esecuzione e risultati
+
+      ## Verifica
+      Output di test e build; esito della prova riportato nella PR.
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa ed e2e verdi
+      - [ ] Quattro build riuscite e dimensioni annotate
+      - [ ] Prova sulla scheda eseguita con consenso, oppure dichiarata come da fare nella PR
