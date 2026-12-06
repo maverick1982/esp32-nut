@@ -149,9 +149,6 @@ void WebConfigServer::begin(bool isAPMode) {
     server.on("/api/ups-vars", HTTP_GET, guarded([this]() { handleUpsVars(); }));
     server.on("/api/system-status", HTTP_GET, guarded([this]() { handleSystemStatus(); }));
     server.on("/api/system/restart", HTTP_POST, guarded([this]() { handleSystemRestart(); }));
-    // Prometheus scrapes without a browser session. This endpoint intentionally exposes
-    // only the board's cached die temperature, never configuration or UPS data.
-    server.on("/metrics", HTTP_GET, guarded([this]() { handleMetrics(); }));
     server.on("/api/ups/commands", HTTP_GET, guarded([this]() { handleUpsCommands(); }));
     server.on("/api/ups/command", HTTP_POST, guarded([this]() { handleUpsCommand(); }));
     server.on("/api/ups/variables", HTTP_GET, guarded([this]() { handleUpsVariables(); }));
@@ -971,28 +968,6 @@ void WebConfigServer::handleSystemRestart() {
     should_restart = true;
     restart_request_time = millis();
     server.send(200, "application/json", "{\"success\":true,\"restart\":true}");
-}
-
-void WebConfigServer::handleMetrics() {
-    if (!chip_temperature || !chip_temperature->reading().valid) {
-        server.sendHeader("Cache-Control", "no-store");
-        server.send(503, "text/plain; version=0.0.4; charset=utf-8",
-                    "# ESP32-NUT chip temperature is not available\n");
-        return;
-    }
-
-    char body[192];
-    int len = snprintf(body, sizeof(body),
-                       "# HELP esp32_nut_chip_temperature_celsius Internal ESP32 chip temperature in degrees Celsius.\n"
-                       "# TYPE esp32_nut_chip_temperature_celsius gauge\n"
-                       "esp32_nut_chip_temperature_celsius %.2f\n",
-                       chip_temperature->reading().celsius);
-    if (len < 0 || (size_t)len >= sizeof(body)) {
-        server.send(500, "text/plain", "metrics formatting failed\n");
-        return;
-    }
-    server.sendHeader("Cache-Control", "no-store");
-    server.send(200, "text/plain; version=0.0.4; charset=utf-8", body);
 }
 
 // Catalogo dei comandi supportati dall'UPS (US-059), uguale in STA e in AP (US-068)

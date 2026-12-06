@@ -132,7 +132,6 @@ private:
     void handleUpsVars();
     void handleSystemStatus();
     void handleSystemRestart();
-    void handleMetrics();
     void handleUpsCommands();
     void handleUpsCommand();
     void handleUpsVariables();
