@@ -2462,7 +2462,7 @@ document.addEventListener('DOMContentLoaded', () => {
             .catch(err => console.error('Failed to fetch the W5500 settings:', err));
     }
 
-    // ---------- Link to use, board with its own Ethernet port and Wi-Fi (ADR 0015) ----------
+    // ---------- Link to use, board with its own Ethernet port and Wi-Fi (ADR 0016) ----------
     // GET/POST /api/network/link; 404 on the other boards and while the Wi-Fi coprocessor does
     // not answer, so the section stays hidden there
     const linkModeSection = document.getElementById('sec-linkmode');
@@ -4917,7 +4917,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
 
-        // ---------- Wi-Fi coprocessor firmware (ADR 0015 section 5) ----------
+        // ---------- Wi-Fi coprocessor firmware (ADR 0016 section 5) ----------
         const cpForm = B('cp-update');
         const cpFile = B('cp-update-file');
         const cpBtn = B('btn-cp-update');
@@ -4990,7 +4990,7 @@ document.addEventListener('DOMContentLoaded', () => {
             B('board-name').textContent = label;
             B('board-profile').title = id ? `Board profile: ${id} (read-only)` : 'Board profile';
 
-            // ADR 0015: "ESP32-P4 v3.2" and the image it runs ("esp32-p4-eth"); hidden
+            // ADR 0016: "ESP32-P4 v3.2" and the image it runs ("esp32-p4-eth"); hidden
             // without the object (older firmware)
             const chip = board.chip && typeof board.chip === 'object' ? board.chip : null;
             B('board-chip').hidden = !chip;
@@ -5001,7 +5001,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 B('board-chip-image').textContent =
                     typeof chip.image === 'string' && chip.image !== '' ? chip.image : 'local build';
             }
-            // ADR 0015: "ESP32-C6, firmware unknown (host 2.12.13), update available" or why it
+            // ADR 0016: "ESP32-C6, firmware unknown (host 2.12.13), update available" or why it
             // did not answer; only on boards with a coprocessor
             const cp = board.wifi_coprocessor && typeof board.wifi_coprocessor === 'object' ? board.wifi_coprocessor : null;
             B('board-cp').hidden = !cp;
@@ -5016,7 +5016,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 B('board-cp-text').textContent = text;
             }
-            // ADR 0015 section 5: the update form while the coprocessor answers, with the link to the
+            // ADR 0016 section 5: the update form while the coprocessor answers, with the link to the
             // image of the host version (the URL the Arduino core names)
             const canUpdate = !!cp && cp.answered === true && typeof cp.target === 'string' && cp.target !== '' &&
                 typeof cp.host === 'string' && /^\d+\.\d+\.\d+$/.test(cp.host);

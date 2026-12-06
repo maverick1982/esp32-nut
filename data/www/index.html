@@ -307,7 +307,7 @@
                     </div>
                 </section>
 
-                <!-- ADR 0015: link to use on a board with its own Ethernet port and Wi-Fi (P4 with a
+                <!-- ADR 0016: link to use on a board with its own Ethernet port and Wi-Fi (P4 with a
                      Wi-Fi coprocessor). Shown only when GET /api/network/link answers 200; the W5500
                      section has its own choice. Same cards as the W5500 "Link to use" -->
                 <section class="net-section" id="sec-linkmode" data-section="linkmode" aria-labelledby="ttl-linkmode" hidden>
@@ -979,14 +979,14 @@
                     <p class="auth-lead board-lead">Hardware options of this board. They are saved on the device
                         and kept after a restart.</p>
 
-                    <!-- ADR 0015: chip revision and installed image, to check the image matches the chip -->
+                    <!-- ADR 0016: chip revision and installed image, to check the image matches the chip -->
                     <dl class="board-chip" id="board-chip" hidden>
                         <div><dt>Chip</dt><dd id="board-chip-model">--</dd></div>
                         <div><dt>Image</dt><dd class="mono" id="board-chip-image">--</dd></div>
                         <div id="board-cp" hidden><dt>Wi-Fi coprocessor</dt><dd id="board-cp-text">--</dd></div>
                     </dl>
 
-                    <!-- ADR 0015 section 5: firmware of the Wi-Fi coprocessor, by upload only. Shown while
+                    <!-- ADR 0016 section 5: firmware of the Wi-Fi coprocessor, by upload only. Shown while
                          the coprocessor answers; POST /api/coprocessor/update (multipart) -->
                     <form class="cp-update" id="cp-update" hidden novalidate>
                         <div class="board-label">

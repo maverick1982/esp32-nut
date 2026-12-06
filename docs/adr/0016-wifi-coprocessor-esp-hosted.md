@@ -6,7 +6,7 @@ tags: [adr, decision, architecture, network, wifi, esp-hosted, esp32-p4, board]
 ---
 # Wi-Fi Through an ESP-Hosted Coprocessor: SDIO Pins in the Board Profile, Runtime Wi-Fi Capability and Built-In Ethernet Next to Wi-Fi
 
-* **ADR ID:** 0015
+* **ADR ID:** 0016
 * **Status:** Proposed
 * **Date:** 2026-11-27
 * **Authors:** @josch0, Claude

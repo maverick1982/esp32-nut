@@ -37,14 +37,14 @@ EthLink* AppNetworkManager::newEthLink(const EthConfig& cfg, bool has_wifi) cons
     // one device on both links and gives it the same address (a DHCP reservation works).
     // Safe only because the two never hold an address together (setActive, switchLink)
     // Only the W5500: the board's own port keeps its MAC, and the Wi-Fi of a coprocessor goes
-    // on the air with the coprocessor's MAC anyway (ADR 0015)
+    // on the air with the coprocessor's MAC anyway (ADR 0016)
     uint8_t mac[6];
     if (has_wifi && cfg.type == EthType::SPI && esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) eth->setMac(mac);
     return eth;
 }
 
 WifiStaLink* AppNetworkManager::newStaLink() const {
-    // ADR 0015: a board with its own Ethernet port names the station after the Ethernet MAC
+    // ADR 0016: a board with its own Ethernet port names the station after the Ethernet MAC
     uint8_t mac[6];
     const bool eth_name = m_ownEthPort && nameMac(mac);
     return new WifiStaLink(m_ssid, m_password, m_savedHostname, staticIpFor(BootLink::WIFI_STATION),
@@ -109,7 +109,7 @@ void AppNetworkManager::setEthernetConfig(const EthConfig& cfg) {
 
 EthProbeOutcome AppNetworkManager::probeEthernet(const String& saved_hostname, void (*tick)(uint32_t now)) {
     m_savedHostname = saved_hostname;
-    m_hasWifi = activeBoard().has_wifi;  // ADR 0015: only with a coprocessor that answered
+    m_hasWifi = activeBoard().has_wifi;  // ADR 0016: only with a coprocessor that answered
     m_ownEthPort = board().has_ethernet;
     if (!m_eth) m_eth = newEthLink(m_hasEthCfg ? m_ethCfg : EthConfig(), m_hasWifi);
     m_selector.activate(m_eth);
@@ -240,7 +240,7 @@ String AppNetworkManager::defaultHostname() const {
     if (!link) return String();
     uint8_t mac[6];
     // US-127: on a board with Wi-Fi the default name comes from the name MAC on every link
-    // (the station MAC, or the Ethernet MAC of a board's own port, ADR 0015), so cable and
+    // (the station MAC, or the Ethernet MAC of a board's own port, ADR 0016), so cable and
     // Wi-Fi give the board the same name
     if (!m_hasWifi || !nameMac(mac)) link->macAddress(mac);
     return NetHostname::defaultFor(mac);

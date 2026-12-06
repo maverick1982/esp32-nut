@@ -1,7 +1,7 @@
 import { test, expect, Page, Request } from '@playwright/test';
 import { serveIndex } from './support/webui';
 
-// ADR 0015: "Link to use" of a board with its own Ethernet port and Wi-Fi (a P4 with a Wi-Fi
+// ADR 0016: "Link to use" of a board with its own Ethernet port and Wi-Fi (a P4 with a Wi-Fi
 // coprocessor). Shown only when GET /api/network/link answers 200 (WebApiJson::linkModeJson),
 // saved with POST /api/network/link {mode} (WebApiJson::checkLinkModeBody); a change restarts.
 
@@ -37,7 +37,7 @@ async function openNetwork(page: Page, get: Answer, answer?: Answer) {
 const section = (page: Page) => page.locator('#sec-linkmode');
 const radio = (page: Page, mode: string) => page.locator(`input[name="linkmode"][value="${mode}"]`);
 
-test.describe('Link to use, board with its own Ethernet port and Wi-Fi (ADR 0015)', () => {
+test.describe('Link to use, board with its own Ethernet port and Wi-Fi (ADR 0016)', () => {
   test('hidden on boards without the route (404)', async ({ page }) => {
     await openNetwork(page, { status: 404, json: {} });
     await expect(page.locator('section[data-link="ethernet"]')).toBeVisible();
@@ -102,7 +102,7 @@ const NANO_BOARD = {
   auto_shutdown: { on: false, available: true },
 };
 
-test.describe('Board page, Wi-Fi coprocessor (ADR 0015)', () => {
+test.describe('Board page, Wi-Fi coprocessor (ADR 0016)', () => {
   test('answered: target, firmware, host and the update notice', async ({ page }) => {
     await openBoard(page, { ...NANO_BOARD, wifi_coprocessor: { answered: true, target: 'esp32c6', firmware: 'unknown', host: '2.12.13', update_available: true } });
     await expect(page.locator('#board-cp')).toBeVisible();
@@ -114,7 +114,7 @@ test.describe('Board page, Wi-Fi coprocessor (ADR 0015)', () => {
     await expect(page.locator('#board-cp-text')).toHaveText('Not answering: no answer within 10 s. The board runs without Wi-Fi.');
   });
 
-  // ADR 0015 section 5: update by upload, only while the coprocessor answers
+  // ADR 0016 section 5: update by upload, only while the coprocessor answers
   test('update form: link to the image of the host version, Update only with a file', async ({ page }) => {
     await openBoard(page, { ...NANO_BOARD, wifi_coprocessor: { answered: true, target: 'esp32c6', firmware: 'unknown', host: '2.12.13', update_available: true } });
     await expect(page.locator('#cp-update')).toBeVisible();

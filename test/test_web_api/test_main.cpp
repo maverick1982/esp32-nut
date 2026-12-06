@@ -1221,7 +1221,7 @@ void test_board_json_two_ports_no_led(void) {
         json.c_str());
 }
 
-// ADR 0015: chip revision and image, right after the label; absent without chip (above)
+// ADR 0016: chip revision and image, right after the label; absent without chip (above)
 void test_board_json_chip_and_image(void) {
     const BoardChipInfo chip = { "ESP32-P4", 302, "esp32-p4-nano" };
     String json = WebApiJson::boardSettingsJson(P4_LIKE, defaultsFor(P4_LIKE), AutoShutdownAvailability::AVAILABLE,
@@ -1242,7 +1242,7 @@ void test_board_json_chip_and_image(void) {
     TEST_ASSERT_EQUAL_STRING("v0.0", doc["chip"]["revision"].as<const char*>());
 }
 
-// ADR 0015: the Wi-Fi coprocessor of GET /api/board, after the chip
+// ADR 0016: the Wi-Fi coprocessor of GET /api/board, after the chip
 void test_board_json_wifi_coprocessor(void) {
     const BoardChipInfo chip = { "ESP32-P4", 302, "esp32-p4-nano" };
     const BoardCoprocessorInfo ok = { true, "esp32c6", "unknown", "2.12.13", true, "" };
@@ -1264,7 +1264,7 @@ void test_board_json_wifi_coprocessor(void) {
     TEST_ASSERT_TRUE(doc["wifi_coprocessor"].isNull());
 }
 
-// ADR 0015: GET/POST /api/network/link of a board with its own Ethernet port and Wi-Fi
+// ADR 0016: GET/POST /api/network/link of a board with its own Ethernet port and Wi-Fi
 void test_link_mode_json(void) {
     TEST_ASSERT_EQUAL_STRING("{\"mode\":\"ethernet\",\"active\":\"ethernet\"}",
                              WebApiJson::linkModeJson(NetworkMode::ETHERNET, "ethernet").c_str());

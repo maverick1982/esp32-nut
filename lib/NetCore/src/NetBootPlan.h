@@ -22,7 +22,7 @@
  *   the fallback (the station when it is configured, otherwise the access point) if the
  *   module does not answer or gets no address (EthBootProbe). Only one link at a time
  *   (PDR 0002 D3). The double reset still starts the access point.
- * - With Wi-Fi and an Ethernet port of its own (ADR 0015, a P4 board with a Wi-Fi
+ * - With Wi-Fi and an Ethernet port of its own (ADR 0016, a P4 board with a Wi-Fi
  *   coprocessor): the same plan as with the W5500, the port taking its place. Without a
  *   coprocessor that answered at boot, the board has no Wi-Fi and gets the plan of a board
  *   without it (has_wifi false, decided by the caller).
@@ -86,7 +86,7 @@ inline bool linkUsesStaticIp(bool session_static_ip, BootLink link) {
 inline NetBootPlan planNetwork(const NetBootInput& in) {
     NetBootPlan plan = { BootLink::NONE, false, false, false, false, BootLink::NONE, false, false, false };
     if (in.has_wifi) {
-        // The W5500 (US-126) or the board's own port (ADR 0015): one rule for both
+        // The W5500 (US-126) or the board's own port (ADR 0016): one rule for both
         const bool use_eth = (in.spi_eth || in.has_ethernet) && in.mode != NetworkMode::WIFI;
         if (use_eth && !in.manual_trigger) {
             plan.link = BootLink::ETHERNET;

@@ -69,7 +69,7 @@ BOARDS = {
         "button": "the \"ESP32-P4 before v3 (v1.x)\" button",
         "tested": "tested on a v1.3 board",
     },
-    # Waveshare ESP32-P4-NANO (ADR 0015): its own profile, two images per chip revision
+    # Waveshare ESP32-P4-NANO (ADR 0016): its own profile, two images per chip revision
     "esp32-p4-nano": {
         "chip_family": "ESP32-P4",
         "esptool_chip": "esp32p4",

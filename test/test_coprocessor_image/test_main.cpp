@@ -3,7 +3,7 @@
 #include <vector>
 #include "CoprocessorImage.h"
 
-// ADR 0015 section 5: the check of an uploaded Wi-Fi coprocessor image, before anything is
+// ADR 0016 section 5: the check of an uploaded Wi-Fi coprocessor image, before anything is
 // written. The fixture is the first 256 bytes of esp32c6-v2.12.13.bin, the ESP-Hosted slave
 // firmware of the Arduino core 3.3.12 (framework-arduinoespressif32-libs/hosted/)
 

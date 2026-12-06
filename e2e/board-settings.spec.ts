@@ -13,7 +13,7 @@ interface BoardJson {
   usb: { ports: { id: string; label: string }[]; port: string };
   // US-114
   auto_shutdown?: { on: boolean; available: boolean; reason?: string };
-  // ADR 0015
+  // ADR 0016
   chip?: { model: string; revision: string; image: string };
 }
 
@@ -118,7 +118,7 @@ test.describe('Board page (US-094)', () => {
     expect(mock.getHits).toBe(1);
   });
 
-  // ADR 0015: chip revision and the installed image, so the image can be checked against the chip
+  // ADR 0016: chip revision and the installed image, so the image can be checked against the chip
   test('chip revision and image shown; hidden without the object; local build named', async ({ page }) => {
     await openBoardTab(page);
     await expect(page.locator('#board-chip')).toBeHidden();

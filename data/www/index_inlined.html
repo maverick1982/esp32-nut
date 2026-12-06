@@ -2504,13 +2504,13 @@ body.auth-page {
     white-space: nowrap;
 }
 .board-profile svg { width: 13px; height: 13px; opacity: 0.7; }
-/* ADR 0015: chip revision and installed image */
+/* ADR 0016: chip revision and installed image */
 .board-chip { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0 0 16px; font-size: 13px; }
 .board-chip[hidden], .board-chip div[hidden] { display: none; }
 .board-chip div { display: flex; gap: 8px; align-items: baseline; }
 .board-chip dt { color: var(--text-secondary); }
 .board-chip dd { margin: 0; color: var(--text-primary); }
-/* ADR 0015 section 5: Wi-Fi coprocessor firmware upload */
+/* ADR 0016 section 5: Wi-Fi coprocessor firmware upload */
 .cp-update { display: flex; flex-direction: column; gap: 10px; margin: 0 0 18px; }
 .cp-update[hidden] { display: none; }
 .cp-update-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -4299,7 +4299,7 @@ body.auth-page {
                     </div>
                 </section>
 
-                <!-- ADR 0015: link to use on a board with its own Ethernet port and Wi-Fi (P4 with a
+                <!-- ADR 0016: link to use on a board with its own Ethernet port and Wi-Fi (P4 with a
                      Wi-Fi coprocessor). Shown only when GET /api/network/link answers 200; the W5500
                      section has its own choice. Same cards as the W5500 "Link to use" -->
                 <section class="net-section" id="sec-linkmode" data-section="linkmode" aria-labelledby="ttl-linkmode" hidden>
@@ -4971,14 +4971,14 @@ body.auth-page {
                     <p class="auth-lead board-lead">Hardware options of this board. They are saved on the device
                         and kept after a restart.</p>
 
-                    <!-- ADR 0015: chip revision and installed image, to check the image matches the chip -->
+                    <!-- ADR 0016: chip revision and installed image, to check the image matches the chip -->
                     <dl class="board-chip" id="board-chip" hidden>
                         <div><dt>Chip</dt><dd id="board-chip-model">--</dd></div>
                         <div><dt>Image</dt><dd class="mono" id="board-chip-image">--</dd></div>
                         <div id="board-cp" hidden><dt>Wi-Fi coprocessor</dt><dd id="board-cp-text">--</dd></div>
                     </dl>
 
-                    <!-- ADR 0015 section 5: firmware of the Wi-Fi coprocessor, by upload only. Shown while
+                    <!-- ADR 0016 section 5: firmware of the Wi-Fi coprocessor, by upload only. Shown while
                          the coprocessor answers; POST /api/coprocessor/update (multipart) -->
                     <form class="cp-update" id="cp-update" hidden novalidate>
                         <div class="board-label">
@@ -8603,7 +8603,7 @@ document.addEventListener('DOMContentLoaded', () => {
             .catch(err => console.error('Failed to fetch the W5500 settings:', err));
     }
 
-    // ---------- Link to use, board with its own Ethernet port and Wi-Fi (ADR 0015) ----------
+    // ---------- Link to use, board with its own Ethernet port and Wi-Fi (ADR 0016) ----------
     // GET/POST /api/network/link; 404 on the other boards and while the Wi-Fi coprocessor does
     // not answer, so the section stays hidden there
     const linkModeSection = document.getElementById('sec-linkmode');
@@ -11058,7 +11058,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
 
-        // ---------- Wi-Fi coprocessor firmware (ADR 0015 section 5) ----------
+        // ---------- Wi-Fi coprocessor firmware (ADR 0016 section 5) ----------
         const cpForm = B('cp-update');
         const cpFile = B('cp-update-file');
         const cpBtn = B('btn-cp-update');
@@ -11131,7 +11131,7 @@ document.addEventListener('DOMContentLoaded', () => {
             B('board-name').textContent = label;
             B('board-profile').title = id ? `Board profile: ${id} (read-only)` : 'Board profile';
 
-            // ADR 0015: "ESP32-P4 v3.2" and the image it runs ("esp32-p4-eth"); hidden
+            // ADR 0016: "ESP32-P4 v3.2" and the image it runs ("esp32-p4-eth"); hidden
             // without the object (older firmware)
             const chip = board.chip && typeof board.chip === 'object' ? board.chip : null;
             B('board-chip').hidden = !chip;
@@ -11142,7 +11142,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 B('board-chip-image').textContent =
                     typeof chip.image === 'string' && chip.image !== '' ? chip.image : 'local build';
             }
-            // ADR 0015: "ESP32-C6, firmware unknown (host 2.12.13), update available" or why it
+            // ADR 0016: "ESP32-C6, firmware unknown (host 2.12.13), update available" or why it
             // did not answer; only on boards with a coprocessor
             const cp = board.wifi_coprocessor && typeof board.wifi_coprocessor === 'object' ? board.wifi_coprocessor : null;
             B('board-cp').hidden = !cp;
@@ -11157,7 +11157,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 B('board-cp-text').textContent = text;
             }
-            // ADR 0015 section 5: the update form while the coprocessor answers, with the link to the
+            // ADR 0016 section 5: the update form while the coprocessor answers, with the link to the
             // image of the host version (the URL the Arduino core names)
             const canUpdate = !!cp && cp.answered === true && typeof cp.target === 'string' && cp.target !== '' &&
                 typeof cp.host === 'string' && /^\d+\.\d+\.\d+$/.test(cp.host);

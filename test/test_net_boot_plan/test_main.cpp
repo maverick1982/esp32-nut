@@ -411,7 +411,7 @@ void test_without_static_ip_the_flag_stays_off(void) {
     TEST_ASSERT_FALSE(planNetwork(p4).static_ip);
 }
 
-// --- ADR 0015: a board with its own Ethernet port and Wi-Fi (P4 with a coprocessor) ---
+// --- ADR 0016: a board with its own Ethernet port and Wi-Fi (P4 with a coprocessor) ---
 
 static NetBootInput both(NetworkMode mode, bool config_valid, bool ssid_set, bool manual) {
     const NetBootInput in = { true, true, false, config_valid, ssid_set, manual, mode };

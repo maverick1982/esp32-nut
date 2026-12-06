@@ -44,7 +44,7 @@ struct BoardQxInfo {
     const char* detected;
 };
 
-// The chip and the image for GET /api/board (ADR 0015, section 6): model ("ESP32-P4"),
+// The chip and the image for GET /api/board (ADR 0016, section 6): model ("ESP32-P4"),
 // revision as major * 100 + minor (302 = v3.2, as esp_chip_info_t::revision) and the
 // PlatformIO environment the image was built for ("esp32-p4-eth", "" in a local build
 // without it)
@@ -54,7 +54,7 @@ struct BoardChipInfo {
     const char* image;
 };
 
-// The Wi-Fi coprocessor for GET /api/board (ADR 0015, section 5): firmware "unknown" when the
+// The Wi-Fi coprocessor for GET /api/board (ADR 0016, section 5): firmware "unknown" when the
 // coprocessor answers 0.0.0 (a factory firmware older than the version query)
 struct BoardCoprocessorInfo {
     bool answered;
@@ -175,10 +175,10 @@ public:
     // available. US-138: "qx":{"protocol","novendor","protocols":[names in probing order],
     // "detected"} only with qx (a Q* driver bound); protocol "" = automatic. US-153:
     // "battery_voltage_reports_one_pack" in "qx".
-    // ADR 0015: "chip":{"model","revision":"v3.2","image"} only with chip;
+    // ADR 0016: "chip":{"model","revision":"v3.2","image"} only with chip;
     // "wifi_coprocessor":{"answered","target","firmware","host","update_available"} or
     // {"answered":false,"error"} only with coprocessor
-    // ADR 0015: the link mode of a board with its own Ethernet port and Wi-Fi.
+    // ADR 0016: the link mode of a board with its own Ethernet port and Wi-Fi.
     // GET /api/network/link: {"mode":"ethernet","active":"ethernet"} (active: the link type in use)
     static String linkModeJson(NetworkMode mode, const char* active);
     // POST /api/network/link {"mode":"auto"|"ethernet"|"wifi"}: 0 with next and restart (true

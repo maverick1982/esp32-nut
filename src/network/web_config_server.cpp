@@ -125,7 +125,7 @@ void WebConfigServer::begin(bool isAPMode) {
 
     // REST endpoints
     // Boards without Wi-Fi have no Wi-Fi settings: the route is not registered (404, US-092).
-    // ADR 0015: nor a board whose Wi-Fi coprocessor did not answer at boot
+    // ADR 0016: nor a board whose Wi-Fi coprocessor did not answer at boot
     if (activeBoard().has_wifi) {
         server.on("/api/wifi/connect", HTTP_POST, guarded([this]() { handleConnect(); }));
     }
@@ -149,13 +149,13 @@ void WebConfigServer::begin(bool isAPMode) {
         server.on("/api/network/eth", HTTP_GET, guarded([this]() { handleGetEthSpi(); }));
         server.on("/api/network/eth", HTTP_POST, guarded([this]() { handleSetEthSpi(); }));
     }
-    // ADR 0015: the link mode of a board with its own Ethernet port and Wi-Fi (the W5500 page
+    // ADR 0016: the link mode of a board with its own Ethernet port and Wi-Fi (the W5500 page
     // has its own); 404 elsewhere, and while the Wi-Fi coprocessor does not answer
     if (board().has_ethernet && activeBoard().has_wifi) {
         server.on("/api/network/link", HTTP_GET, guarded([this]() { handleGetLinkMode(); }));
         server.on("/api/network/link", HTTP_POST, guarded([this]() { handleSetLinkMode(); }));
     }
-    // ADR 0015 section 5: the firmware of the Wi-Fi coprocessor, uploaded from the board page.
+    // ADR 0016 section 5: the firmware of the Wi-Fi coprocessor, uploaded from the board page.
     // Only while the coprocessor answers: the update API needs the link to it. As /update, the
     // check that counts is in the upload callback, before anything is written
     if (board().wifi_coprocessor.present && WifiCoprocessorProbe::status().answered) {
@@ -342,11 +342,11 @@ void WebConfigServer::handleGetBoard() {
     BoardQxInfo qx = { nullptr };
     bool has_qx = usb_ups && usb_ups->qxDriverInfo(detected);
     qx.detected = detected.c_str();
-    // ADR 0015: the chip revision and the image it runs
+    // ADR 0016: the chip revision and the image it runs
     esp_chip_info_t info;
     esp_chip_info(&info);
     const BoardChipInfo chip = { ESP.getChipModel(), info.revision, NUT_BUILD_ENV };
-    // ADR 0015: the Wi-Fi coprocessor, only on a board that has one
+    // ADR 0016: the Wi-Fi coprocessor, only on a board that has one
     const WifiCoprocessorStatus& cp = WifiCoprocessorProbe::status();
     char firmware[16];
     char host[16];
@@ -652,7 +652,7 @@ void WebConfigServer::handleSetEthSpi() {
     restart_request_time = millis();
 }
 
-// --- Link mode of a board with its own Ethernet port and Wi-Fi (ADR 0015) ---
+// --- Link mode of a board with its own Ethernet port and Wi-Fi (ADR 0016) ---
 
 void WebConfigServer::handleGetLinkMode() {
     server.send(200, "application/json",
@@ -1259,7 +1259,7 @@ void WebConfigServer::handleOTAUpload() {
     }
 }
 
-// --- Wi-Fi coprocessor firmware (ADR 0015, section 5) ---
+// --- Wi-Fi coprocessor firmware (ADR 0016, section 5) ---
 
 void WebConfigServer::coprocessorUploadFail(int status, const char* message) {
     if (cp_failed) return;
@@ -1373,7 +1373,7 @@ void WebConfigServer::handleCoprocessorUploadDone() {
     serializeJson(doc, out);
     server.send(200, "application/json", out);
     // The coprocessor boots the new firmware; the board restarts so ESP-Hosted connects to it.
-    // A coprocessor that does not come back leaves the board without Wi-Fi (ADR 0015 section 2)
+    // A coprocessor that does not come back leaves the board without Wi-Fi (ADR 0016 section 2)
     if (!WifiCoprocessorUpdate::activate()) {
         AppLogger::log("WARN", "[NETWORK] Coprocessor did not confirm the activation: restarting anyway");
     }

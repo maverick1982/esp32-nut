@@ -104,10 +104,10 @@ private:
     NetworkMode eth_mode = NetworkMode::AUTO;
     void handleGetEthSpi();
     void handleSetEthSpi();
-    // ADR 0015: link mode of a board with its own Ethernet port and Wi-Fi
+    // ADR 0016: link mode of a board with its own Ethernet port and Wi-Fi
     void handleGetLinkMode();
     void handleSetLinkMode();
-    // ADR 0015 section 5: upload of the Wi-Fi coprocessor firmware
+    // ADR 0016 section 5: upload of the Wi-Fi coprocessor firmware
     void handleCoprocessorUpload();
     void handleCoprocessorUploadDone();
     void coprocessorUploadFail(int status, const char* message);

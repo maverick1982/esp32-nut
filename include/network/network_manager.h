@@ -84,16 +84,16 @@ private:
     String ethHostnameSeed(bool has_wifi) const;
     // The Ethernet link, with the station MAC on a W5500 of a board with Wi-Fi (issue #64)
     // and the static IP when the session uses it (US-163). A board's own Ethernet port keeps
-    // its MAC (ADR 0015)
+    // its MAC (ADR 0016)
     EthLink* newEthLink(const EthConfig& cfg, bool has_wifi) const;
     // The station, with the static IP when the session uses it (US-162) and the name of the
-    // Ethernet MAC on a board with its own Ethernet port (ADR 0015)
+    // Ethernet MAC on a board with its own Ethernet port (ADR 0016)
     WifiStaLink* newStaLink() const;
     // The static IP for a link, or a disabled one (DHCP) when the link does not use it
     StaticIpConfig staticIpFor(BootLink link) const;
     // The MAC of the default name of every link: the station MAC (US-127), or the Ethernet MAC
     // on a board with its own Ethernet port, whose Wi-Fi is a coprocessor with a MAC of its
-    // own (ADR 0015). False when it cannot be read
+    // own (ADR 0016). False when it cannot be read
     bool nameMac(uint8_t mac[6]) const;
     void switchLink(AutoAction action);
 
@@ -107,7 +107,7 @@ private:
     EthConfig m_ethCfg;
     bool m_hasEthCfg;
     bool m_hasWifi;
-    bool m_ownEthPort = false;  // the board has its own Ethernet port (ADR 0015)
+    bool m_ownEthPort = false;  // the board has its own Ethernet port (ADR 0016)
     EthProbeOutcome m_ethProbe;
     NetAutoSwitch m_autoSwitcher;
     bool m_autoSwitch;

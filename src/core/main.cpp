@@ -284,7 +284,7 @@ void setup() {
     // W5500 wired by the user (US-126): off on every board until enabled in the Network page
     EthSpiSettings eth_spi = eth_spi_store.load(board());
     // Link to use with the W5500 on (US-127): AUTO until the user picks one. A board with its
-    // own Ethernet port starts with the link of its profile (ADR 0015, PDR 0002 D3)
+    // own Ethernet port starts with the link of its profile (ADR 0016, PDR 0002 D3)
     const NetworkMode net_mode =
         eth_spi_store.loadMode(board().has_ethernet ? board().defaults.network_mode : NetworkMode::AUTO);
 
@@ -307,7 +307,7 @@ void setup() {
     // Inizializzazione di ConfigManager
     bool config_ok = config_mgr.begin() && config_mgr.isValid();
 
-    // ADR 0015: the Wi-Fi of a board with a coprocessor exists only once the coprocessor
+    // ADR 0016: the Wi-Fi of a board with a coprocessor exists only once the coprocessor
     // answered. One bounded start before the plan; without an answer the board is planned as
     // a board without Wi-Fi (Ethernet, recovery window), so it can never lock the user out
     if (board().wifi_coprocessor.present) {
@@ -351,7 +351,7 @@ void setup() {
         // Wi-Fi (or the access point when Wi-Fi is not configured) depends on the mode
         // (needsFallback, US-127): a silent module always, a cable without link or address
         // only in AUTO, where the W5500 stays on standby to come back to Ethernet
-        // The W5500 (US-126) or the board's own port (ADR 0015)
+        // The W5500 (US-126) or the board's own port (ADR 0016)
         network_mgr.setEthernetConfig(eth_spi.enabled ? toEthConfig(eth_spi) : board().eth);
         const EthProbeOutcome outcome = network_mgr.probeEthernet(saved_hostname, closeManualApWindow);
         if (needsFallback(net_plan, outcome)) {

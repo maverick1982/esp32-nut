@@ -44,11 +44,11 @@ test.describe('ESP Web Installer', () => {
     await expect(v1).toContainText('Tested on a v1.3 board');
     await expect(section.locator('esp-web-install-button')).toHaveCount(2);
     // S3 (main button), two P4 revisions, the Arduino Nano ESP32 (#149) and the two
-    // P4-NANO revisions (ADR 0015)
+    // P4-NANO revisions (ADR 0016)
     await expect(page.locator('esp-web-install-button')).toHaveCount(6);
   });
 
-  // ADR 0015: the Waveshare ESP32-P4-NANO has its own profile and its own two images
+  // ADR 0016: the Waveshare ESP32-P4-NANO has its own profile and its own two images
   test('Waveshare ESP32-P4-NANO section: one button per silicon revision', async ({ page }) => {
     await page.goto(indexUrl);
 

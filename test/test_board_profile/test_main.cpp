@@ -15,7 +15,7 @@ void test_identity_and_capabilities(void) {
     TEST_ASSERT_TRUE(board().eth.type == EthType::NONE);
 }
 
-// ADR 0015: the S3 radio is in the chip, no coprocessor
+// ADR 0016: the S3 radio is in the chip, no coprocessor
 void test_no_wifi_coprocessor(void) {
     TEST_ASSERT_FALSE(board().wifi_coprocessor.present);
 }

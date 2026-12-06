@@ -6,7 +6,7 @@
 #include "board/board.h"
 
 /**
- * @brief The Wi-Fi coprocessor of the board at boot (ADR 0015, sections 2 and 5).
+ * @brief The Wi-Fi coprocessor of the board at boot (ADR 0016, sections 2 and 5).
  *
  * `net` adapter of the ESP-Hosted support of the Arduino core: gives the SDIO pins of the
  * profile to WiFi.setPins() and starts the link to the coprocessor once, in a task of its own,
@@ -39,7 +39,7 @@ const WifiCoprocessorStatus& status();
 }  // namespace WifiCoprocessorProbe
 
 /**
- * @brief Writes a new firmware to the coprocessor (ADR 0015, section 5): the ESP-Hosted update
+ * @brief Writes a new firmware to the coprocessor (ADR 0016, section 5): the ESP-Hosted update
  * API of the core. The coprocessor writes it to its other OTA partition, so an interrupted
  * update leaves the old firmware running; activate() makes it boot the new one. Only while
  * the coprocessor answers; the caller checks the image first (CoprocessorImage). loopTask.

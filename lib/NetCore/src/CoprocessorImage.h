@@ -7,7 +7,7 @@
 #include <string.h>
 
 /**
- * @brief Check of a Wi-Fi coprocessor image before anything is written (ADR 0015, section 5).
+ * @brief Check of a Wi-Fi coprocessor image before anything is written (ADR 0016, section 5).
  *
  * Pure logic on the first bytes of the uploaded file. An ESP application image starts with
  * esp_image_header_t (magic 0xE9, chip_id at byte 12) and, 32 bytes in, the application

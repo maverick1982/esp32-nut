@@ -40,7 +40,7 @@ void WifiStaLink::begin() {
     // as WiFi.macAddress() once the station runs, so name and device ID match
     uint8_t mac[6];
     if (m_hasNameMac) {
-        memcpy(mac, m_nameMac, sizeof(mac));  // ADR 0015: the name of the Ethernet port
+        memcpy(mac, m_nameMac, sizeof(mac));  // ADR 0016: the name of the Ethernet port
     } else if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
         WiFi.macAddress(mac);
     }

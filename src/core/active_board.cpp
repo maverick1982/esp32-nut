@@ -1,6 +1,6 @@
 #include "board/board.h"
 
-// The profile with the capabilities found at boot (ADR 0010 section 3, ADR 0015 section 2).
+// The profile with the capabilities found at boot (ADR 0010 section 3, ADR 0016 section 2).
 // Built on first use, not as a static initializer: it reads board() of another translation
 // unit
 namespace {

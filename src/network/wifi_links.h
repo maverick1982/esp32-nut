@@ -14,7 +14,7 @@ public:
     // saved_hostname: the name chosen in the Network page, "" for the default (US-113).
     // static_ip: the address to use instead of DHCP, when enabled (US-162).
     // name_mac: the MAC of the default name, nullptr for the station MAC; a board with its own
-    // Ethernet port passes the Ethernet MAC, so both links have one name (ADR 0015)
+    // Ethernet port passes the Ethernet MAC, so both links have one name (ADR 0016)
     WifiStaLink(const String& ssid, const String& password, const String& saved_hostname,
                 const StaticIpConfig& static_ip, const uint8_t* name_mac = nullptr);
 

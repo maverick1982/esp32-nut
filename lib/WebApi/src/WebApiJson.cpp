@@ -520,7 +520,7 @@ String WebApiJson::boardSettingsJson(const BoardConfig& board, const BoardSettin
     JsonDocument doc;
     doc["id"] = board.name;
     doc["label"] = board.label;
-    // ADR 0015: which chip revision runs which image, so the right image can be checked
+    // ADR 0016: which chip revision runs which image, so the right image can be checked
     // without a serial cable (PDR 0002 D2)
     if (chip) {
         JsonObject c = doc["chip"].to<JsonObject>();
@@ -530,7 +530,7 @@ String WebApiJson::boardSettingsJson(const BoardConfig& board, const BoardSettin
         c["revision"] = rev;
         c["image"] = chip->image ? chip->image : "";
     }
-    // ADR 0015: whether the Wi-Fi coprocessor answered at boot, and its firmware
+    // ADR 0016: whether the Wi-Fi coprocessor answered at boot, and its firmware
     if (coprocessor) {
         JsonObject w = doc["wifi_coprocessor"].to<JsonObject>();
         w["answered"] = coprocessor->answered;

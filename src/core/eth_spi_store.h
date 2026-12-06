@@ -12,7 +12,7 @@
  * The same namespace keeps the link mode chosen with the W5500 on (US-127): key "mode",
  * string "auto", "ethernet" or "wifi" (networkModeName). Missing or not valid → AUTO, or the
  * fallback given to loadMode(): the initial link of a board with its own Ethernet port and
- * Wi-Fi (ADR 0015, BoardDefaults::network_mode).
+ * Wi-Fi (ADR 0016, BoardDefaults::network_mode).
  */
 class EthSpiStore {
 public:
