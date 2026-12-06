@@ -12,7 +12,7 @@
 #include "core/mem_diag.h"
 #include "core/task_stack_probe.h"
 #include "core/log_dispatcher.h"
-#include "core/chip_temperature.h"
+#include "core/chip_temp_sampler.h"
 #include "network/web_assets.h"
 #include <Update.h>
 #include "esp_task_wdt.h"
@@ -286,8 +286,8 @@ void WebConfigServer::setNetwork(AppNetworkManager* net) {
     network = net;
 }
 
-void WebConfigServer::setChipTemperature(ChipTemperature* temperature) {
-    chip_temperature = temperature;
+void WebConfigServer::setChipTemperature(const ChipTemperatureReading* reading) {
+    chip_temperature = reading;
 }
 
 void WebConfigServer::setBoardSettings(BoardSettingsStore* store, const BoardSettings& settings) {
@@ -939,8 +939,8 @@ void WebConfigServer::handleSystemStatus() {
         WebApiJson::taskStacksJson(doc["diagnostics"]["task_stack_free"].to<JsonObject>(), stacks,
                                    TASK_STACKS_COUNT);
     }
-    if (chip_temperature && chip_temperature->reading().valid) {
-        doc["diagnostics"]["chip_temperature_celsius"] = chip_temperature->reading().celsius;
+    if (chip_temperature && chip_temperature->valid) {
+        doc["diagnostics"]["chip_temperature_celsius"] = chip_temperature->celsius;
     }
 
     String response;
