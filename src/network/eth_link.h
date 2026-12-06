@@ -31,16 +31,17 @@ public:
     bool started() const { return m_started; }
     // Link up, with or without an address (startup probe, US-126)
     bool linkUp() const;
-    // A real IPv4 address: ETH.hasIP() alone stays true after setDhcp(false), which posts
+    // A real IPv4 address: ETH.hasIP() alone stays true after setActive(false), which posts
     // no IP-lost event
     bool hasIP() const;
     // Issue #64: the MAC the W5500 uses instead of the one derived from ESP_MAC_ETH. Set
     // before begin(); only for an SPI module, which has no MAC of its own
     void setMac(const uint8_t mac[6]);
-    // Issue #64: DHCP client of the running link. Off on a W5500 kept on standby, so it
-    // never holds an address (with the station MAC) while the station is on; on again
-    // when the board comes back to Ethernet. Off clears the address at once
-    void setDhcp(bool on);
+    // Issue #64: address of the running link. Inactive on a W5500 kept on standby (DHCP
+    // client off), so it never holds an address (with the station MAC) while the station
+    // is on; active again when the board comes back to Ethernet. Inactive clears the
+    // address at once
+    void setActive(bool active);
     // "No Ethernet link for N s" while the cable is missing (issue #136), on by default.
     // Off when the automatic switch falls back to Wi-Fi (US-127): the switch comes after
     // the same 10 s and says why, the reminder before it would only read as a fault

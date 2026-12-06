@@ -31,7 +31,7 @@ EthLink* AppNetworkManager::newEthLink(const EthConfig& cfg, bool has_wifi) cons
     EthLink* eth = new EthLink(cfg, ethHostnameSeed(has_wifi));
     // Issue #64: on a board with Wi-Fi the W5500 takes the station MAC, so the router sees
     // one device on both links and gives it the same address (a DHCP reservation works).
-    // Safe only because the two never hold an address together (setDhcp, switchLink)
+    // Safe only because the two never hold an address together (setActive, switchLink)
     uint8_t mac[6];
     if (has_wifi && esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) eth->setMac(mac);
     return eth;
@@ -120,7 +120,7 @@ EthProbeOutcome AppNetworkManager::probeEthernet(const String& saved_hostname, v
 void AppNetworkManager::leaveEthernet(bool standby) {
     if (standby && m_eth && m_eth->started() && m_selector.active() == m_eth) {
         // Issue #64: no address on the standby W5500 while the station runs (same MAC)
-        m_eth->setDhcp(false);
+        m_eth->setActive(false);
         m_selector.activate(nullptr, true);
         m_ethStandby = true;
         AppLogger::log("INFO", "[NETWORK] W5500 kept on standby: back to Ethernet when the cable is connected");
@@ -136,7 +136,7 @@ void AppNetworkManager::switchLink(AutoAction action) {
     const uint32_t now = millis();
     if (action == AutoAction::TO_WIFI) {
         AppLogger::log("WARN", "[NETWORK] Ethernet lost: switching to Wi-Fi");
-        m_eth->setDhcp(false);
+        m_eth->setActive(false);
         if (!m_sta) m_sta = newStaLink();
         m_selector.activate(m_sta, true);
         m_ethStandby = true;
@@ -151,7 +151,7 @@ void AppNetworkManager::switchLink(AutoAction action) {
         // Stops the station (radio off) first; the W5500 is already running, its begin()
         // does nothing. Only then its DHCP asks for the address
         m_selector.activate(m_eth);
-        m_eth->setDhcp(true);
+        m_eth->setActive(true);
         m_ethStandby = false;
         m_autoSwitcher.switched(now, AutoLink::ETHERNET);
     } else {

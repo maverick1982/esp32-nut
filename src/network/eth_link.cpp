@@ -42,10 +42,10 @@ void EthLink::applyMac() {
     }
 }
 
-void EthLink::setDhcp(bool on) {
+void EthLink::setActive(bool active) {
     if (!m_started) return;
     esp_netif_t* netif = ETH.netif();
-    if (on) {
+    if (active) {
         const esp_err_t err = esp_netif_dhcpc_start(netif);
         if (err != ESP_OK && err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED) {
             AppLogger::log("WARN", "[NETWORK] Ethernet DHCP could not start: %s", esp_err_to_name(err));
