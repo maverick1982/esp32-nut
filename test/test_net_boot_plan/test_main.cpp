@@ -489,6 +489,39 @@ void test_coprocessor_not_answering_plans_a_board_without_wifi(void) {
     }
 }
 
+// The static IP (US-162, US-163) on a board with its own Ethernet port and Wi-Fi: the same
+// session configuration as with the W5500, in every mode, configuration and double reset
+void test_builtin_port_static_ip_like_an_enabled_w5500(void) {
+    for (int m = 0; m < 3; m++) {
+        for (int valid = 0; valid < 2; valid++) {
+            for (int ssid = 0; ssid < 2; ssid++) {
+                for (int manual = 0; manual < 2; manual++) {
+                    const NetBootPlan p = planNetwork(withStaticIp(both(MODES[m], valid, ssid && valid, manual)));
+                    const NetBootPlan w = planNetwork(withStaticIp(s3m(MODES[m], valid, ssid && valid, manual)));
+                    TEST_ASSERT_EQUAL(w.static_ip, p.static_ip);
+                    TEST_ASSERT_EQUAL(fallbackPlan(w).static_ip, fallbackPlan(p).static_ip);
+                }
+            }
+        }
+    }
+}
+
+// The P4-NANO with a static IP: Ethernet uses it, and so does the station the automatic
+// switch moves to; the access point of the double reset does not
+void test_builtin_port_uses_the_static_ip_on_both_links(void) {
+    NetBootPlan p = planNetwork(withStaticIp(both(NetworkMode::AUTO, true, true, false)));
+    TEST_ASSERT_TRUE(p.link == BootLink::ETHERNET);
+    TEST_ASSERT_TRUE(p.static_ip);
+    TEST_ASSERT_TRUE(fallbackPlan(p).link == BootLink::WIFI_STATION);
+    TEST_ASSERT_TRUE(fallbackPlan(p).static_ip);
+    p = planNetwork(withStaticIp(both(NetworkMode::WIFI, true, true, false)));
+    TEST_ASSERT_TRUE(p.link == BootLink::WIFI_STATION);
+    TEST_ASSERT_TRUE(p.static_ip);
+    p = planNetwork(withStaticIp(both(NetworkMode::ETHERNET, true, true, true)));
+    TEST_ASSERT_TRUE(p.link == BootLink::WIFI_ACCESS_POINT);
+    TEST_ASSERT_FALSE(p.static_ip);
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
     RUN_TEST(test_station_uses_the_static_ip);
@@ -516,6 +549,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_builtin_port_wifi_mode_uses_the_station);
     RUN_TEST(test_builtin_port_double_reset_starts_the_ap);
     RUN_TEST(test_coprocessor_not_answering_plans_a_board_without_wifi);
+    RUN_TEST(test_builtin_port_static_ip_like_an_enabled_w5500);
+    RUN_TEST(test_builtin_port_uses_the_static_ip_on_both_links);
     RUN_TEST(test_w5500_with_valid_config_tries_ethernet_then_station);
     RUN_TEST(test_w5500_without_config_tries_ethernet_then_ap);
     RUN_TEST(test_w5500_double_reset_starts_ap);
