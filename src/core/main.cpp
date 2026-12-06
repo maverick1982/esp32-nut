@@ -213,12 +213,13 @@ void setup() {
     bool config_ok = config_mgr.begin() && config_mgr.isValid();
     // Which link to start, from the board capabilities (US-090, ADR 0010 §3), the W5500
     // enabled by the user (US-126), the link mode of the Network page (US-127) and the
-    // static IP of the station (US-162)
+    // static IP of the station (US-162) and of Ethernet (US-163)
     const NetBootInput net_input = { board().has_wifi, board().has_ethernet, eth_spi.enabled, config_ok,
                                      config_ok && config_mgr.getWifiConfig().ssid.length() > 0,
                                      manual_ap_triggered, net_mode, static_ip.enabled };
     NetBootPlan net_plan = planNetwork(net_input);
-    network_mgr.setStaticIp(static_ip);
+    // Before the probe: the Ethernet link is created there (US-163)
+    network_mgr.setStaticIp(static_ip, net_plan.static_ip);
     if (eth_spi.enabled && board().has_wifi) {
         AppLogger::log("INFO", "[MAIN] W5500 enabled, link mode %s", networkModeName(net_mode));
     }
@@ -256,7 +257,7 @@ void setup() {
     web_server.setChipTemperature(&chip_temperature.reading());
     web_server.setBoardSettings(&board_settings_store, board_settings);
     web_server.setHostnameStore(&hostname_store, saved_hostname);
-    web_server.setStaticIpStore(&static_ip_store, static_ip);
+    web_server.setStaticIpStore(&static_ip_store, static_ip, net_plan.static_ip);
     web_server.setEthSpi(&eth_spi_store, eth_spi, net_mode);
     web_server.setStatusLed(&diagnostic_led);
     web_server.setAutoShutdown(&auto_shutdown);

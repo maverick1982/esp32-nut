@@ -1,0 +1,562 @@
+schema: archetipo/plan/v2
+spec_code: US-163
+body: |
+  ---
+  type: plan
+  title: "US-163: IP statico sul collegamento Ethernet (porta integrata e W5500), con standby del W5500 senza indirizzo (#170) — Piano di implementazione"
+  description: "Piano di implementazione per US-163"
+  tags: [plan, implementation, US-163]
+  ---
+  # US-163: IP statico sul collegamento Ethernet (porta integrata e W5500), con standby del W5500 senza indirizzo (#170) — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-06
+
+  ---
+
+  ## Storia
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 3
+  **Bloccato da:** US-162 (DONE)
+
+  **User Story**
+  Come utente che collega la scheda via cavo, con la porta Ethernet della ESP32-P4 o con un W5500,
+  voglio che l'IP statico della pagina Network valga anche sull'Ethernet,
+  in modo da avere lo stesso indirizzo, gateway e DNS qualunque sia il collegamento attivo.
+
+  **Criteri di Accettazione**
+  Vedi la spec US-163 nel backlog: sezione su tutte le schede con una sola configurazione, niente DHCP sull'Ethernet con la riga INFO di US-162, probe del W5500 con il solo link, cambio di collegamento in Automatico, W5500 in standby senza indirizzo, doppio reset sulle schede senza Wi-Fi, test nativi ed e2e, prova su hardware, fuori ambito.
+
+  ---
+
+  ## Soluzione tecnica
+
+  US-162 ha già il modulo puro `StaticIp`, lo store NVS, l'API e la sezione della pagina; la stazione applica la configurazione con `NetworkInterface::config()`. US-163 estende la stessa configurazione al link Ethernet. La scelta del link che la usa resta in `NetBootPlan` (puro); le regole del probe e dell'indirizzo del W5500 in standby diventano codice puro con test; `EthLink` chiama lo stesso adattatore della stazione.
+
+  - **ADR.** Rispetta ADR 0010: logica pura in `lib/NetCore`, adattatori sottili, un solo link attivo, refactoring e comportamento in commit separati. Rispetta il vincolo della issue #64 ripreso da US-127: il W5500 ha il MAC della stazione, quindi mai un indirizzo su due interfacce insieme. Rispetta ADR 0009: la route resta protetta dal login. Nessun ADR nuovo, nessuna dipendenza nuova.
+  - **Fatti dal core** (`~/.platformio/packages/framework-arduinoespressif32/libraries`):
+    - `NetworkInterface::config()` (`Network/src/NetworkInterface.cpp:377-548`) vale per `WiFi.STA` e per `ETH`. Ferma il client DHCP, imposta indirizzo, maschera, gateway e DNS (MAIN e BACKUP) e alza `ESP_NETIF_HAS_STATIC_IP_BIT`. Con indirizzo 0 riavvia il client DHCP.
+    - `NetworkInterface::hasIP()` (riga 320) è vero anche con il solo `ESP_NETIF_HAS_STATIC_IP_BIT`. L'evento di link giù di `ETH` (`Ethernet/src/ETH.cpp:139`) azzera `HAS_IP_BIT` ma non il bit statico. Quindi `EthLink::hasIP()`, che controlla anche `localIP() != 0`, è vero con l'indirizzo statico impostato, con o senza cavo; `isConnected()` resta legato al link.
+    - `esp_netif_dhcpc_stop()` libera l'indirizzo solo se il client era attivo (è il `setDhcp(false)` di oggi). Con l'IP statico il client è già fermo e l'indirizzo resterebbe: per lo standby serve anche `esp_netif_set_ip_info()` con tutti zeri, ammesso solo con il client DHCP fermo.
+  - **Ipotesi da verificare sull'hardware** (ESP-IDF è precompilato, il sorgente di `esp_netif` non è nel pacchetto):
+    - `ETH.config()` subito dopo `ETH.begin()`, prima del link, lascia il client DHCP fermo anche quando il link sale. Verifica: nessun lease nel router e riga INFO dell'indirizzo statico sulla P4. Se fosse falsa, `EthLink::loop()` riapplica la configurazione sul fronte di salita del link (già rilevato per il log).
+    - Il W5500 in standby con indirizzo 0.0.0.0 non risponde all'ARP per l'indirizzo statico. Verifica: tabella ARP del router durante i passaggi in Automatico.
+  - **Decisione all'avvio (`lib/NetCore/src/NetBootPlan.h`)**:
+    - Nuova `inline bool linkUsesStaticIp(bool session_static_ip, BootLink link)`: vero solo con `session_static_ip` e link `WIFI_STATION` o `ETHERNET`; mai per l'access point né per `NONE`.
+    - In `planNetwork()`, in tutti e due i rami (con e senza Wi-Fi): `plan.static_ip = linkUsesStaticIp(in.static_ip && !in.manual_trigger, plan.link)`. Sostituisce `stationUsesStaticIp()`, che si toglie.
+    - Nuovo significato di `NetBootPlan::static_ip`: la sessione usa l'IP statico sul link attivo, Wi-Fi o Ethernet, e sul link verso cui passa in Automatico.
+    - `fallbackPlan()` non cambia: verso la stazione conserva il flag, verso l'access point lo spegne.
+    - Cambiano due attese di US-162. W5500 in Automatico con l'access point di ripiego → vero, perché l'Ethernet lo usa (il ripiego in AP lo spegne con `fallbackPlan()`). Scheda senza Wi-Fi → vero. Il doppio reset senza Wi-Fi (sessione con la finestra di recupero) → falso.
+    - Commento di testa aggiornato (via "Ethernet keeps DHCP (US-163)").
+  - **Probe del W5500 (`lib/NetCore/src/EthBootProbe.h`)**:
+    - `begin(uint32_t now, bool started, bool static_ip = false)`.
+    - Con `static_ip`, `step()` restituisce `CONNECTED` appena `link_up`, qualunque sia `has_ip`, e non arriva mai a `NO_IP`.
+    - Senza link: `NO_LINK` dopo 5 s, come in US-127. Modulo che non risponde: `NO_CHIP`.
+  - **Indirizzo del netif Ethernet (`lib/NetCore/src/EthAddressing.h`, nuovo, header-only)**:
+    - `enum class EthAddressing : uint8_t { NONE, DHCP, STATIC };`
+    - `inline EthAddressing ethAddressing(bool active, bool static_ip)`: `NONE` se il link non è attivo (W5500 in standby), altrimenti `STATIC` o `DHCP`.
+    - Commento: lo standby non ha nessun indirizzo, né statico né DHCP, perché ha il MAC della stazione (issue #64).
+  - **Refactoring senza cambi di comportamento (commit separato, prima del resto)**:
+    - `StaticIp::describe(const StaticIpConfig&)` in `StaticIp.h` restituisce `"192.168.1.50/24, gateway 192.168.1.254, DNS 1.1.1.1, 8.8.8.8"`, senza `, 8.8.8.8` quando `dns2` è 0. Toglie la composizione del testo da `WifiStaLink`.
+    - Adattatore condiviso `src/network/netif_static_ip.{h,cpp}`: `bool applyStaticIp(NetworkInterface& netif, const StaticIpConfig& cfg, bool netif_ready = true)`.
+      - Riuscita (`netif_ready` e `netif.config(...)` veri): riga INFO `[NETWORK] Static IP <describe>`, restituisce true.
+      - Fallimento: riga ERROR `[NETWORK] Could not set the static IP: using DHCP`, poi `netif.config(IPAddress(), IPAddress(), IPAddress())` per riavviare il DHCP, restituisce false.
+      - Ospita `toIPAddress()` (oggi in `wifi_links.cpp`) e il commento sul perché mai `WiFi.config()`.
+    - `WifiStaLink`: `m_static.enabled = applyStaticIp(WiFi.STA, m_static, WiFi.STA.begin());` al posto del corpo di `applyStaticIp()`. Stesse righe di log, stesso comportamento.
+    - `EthLink::setDhcp(bool on)` si rinomina `setActive(bool active)`, con lo stesso comportamento (DHCP acceso o spento); si aggiornano le due chiamate in `network_manager.cpp`.
+  - **Ethernet (`src/network/eth_link.{h,cpp}`)**:
+    - Il costruttore riceve `const StaticIpConfig& static_ip` (disabilitato = DHCP), membro `m_static`; accessor `bool usesStaticIp() const`.
+    - `begin()`, porta integrata (RMII) e W5500, dopo `ETH.setHostname()`: con `m_static.enabled`, `m_static.enabled = applyStaticIp(ETH, m_static);`. Il netif esiste solo dopo `ETH.begin()`.
+    - `setActive(bool active)` applica `ethAddressing(active, m_static.enabled)`:
+      - `NONE`: `esp_netif_dhcpc_stop()` (già fermo va bene), poi `esp_netif_set_ip_info()` con indirizzo, maschera e gateway a zero; ogni altro errore va in un WARN;
+      - `DHCP`: `esp_netif_dhcpc_start()` come oggi;
+      - `STATIC`: `applyStaticIp(ETH, m_static)`. La riga INFO a ogni ritorno all'Ethernet è la riga del cambio di collegamento; se fallisce, `m_static.enabled = false` e il link resta in DHCP.
+    - `linkInfo()`: `out.dhcp = !m_static.enabled;` (la sezione Ethernet mostra già On/Off).
+    - Commenti dell'header aggiornati (non più "Address by DHCP").
+  - **`AppNetworkManager`**:
+    - `setStaticIp(const StaticIpConfig& config, bool use)` sostituisce `setStaticIp(config)`; `use` è `plan.static_ip` del piano iniziale. Si chiama prima di `probeEthernet()`, perché il link Ethernet nasce lì. `begin()` non riassegna più `m_useStaticIp`.
+    - Helper privato `StaticIpConfig staticIpFor(BootLink link) const`: la configurazione se `linkUsesStaticIp(m_useStaticIp, link)`, altrimenti una disabilitata. Lo usano `newStaLink()` e `newEthLink()`.
+    - `probeEthernet()`: `probe.begin(millis(), m_eth->started(), m_eth->usesStaticIp())`.
+    - `leaveEthernet(true)` e `switchLink()` chiamano `setActive(false)` e `setActive(true)`. L'ordine resta quello di US-127: il vecchio link lascia l'indirizzo prima che il nuovo lo prenda.
+    - `NetAutoSwitch` non cambia: sull'Ethernet con l'IP statico `hasIP()` è vero appena la configurazione è applicata (fatto dal core), quindi decide il solo link; sul Wi-Fi decide già il solo link.
+  - **`main.cpp`**:
+    - `network_mgr.setStaticIp(static_ip, net_plan.static_ip)` subito dopo `planNetwork()`, prima del probe (al posto della chiamata di oggi).
+    - `web_server.setStaticIpStore(&static_ip_store, static_ip, net_plan.static_ip)` con il piano finale, dopo un eventuale `fallbackPlan()`.
+  - **API e `/api/config`**:
+    - `POST /api/network/static-ip` registrata su tutte le schede (via la condizione `board().has_wifi`), sempre con `guarded`. Contratto del corpo invariato.
+    - `WebApiJson::staticIpJson(JsonObject out, const StaticIpConfig&, bool paused = false)` aggiunge `"paused": bool`.
+    - `WebConfigServer::setStaticIpStore(StaticIpStore*, const StaticIpConfig& saved, bool in_use)`, nuovo membro `static_ip_in_use`.
+    - `handleGetConfig()` scrive `network.static_ip` su tutte le schede con `paused = saved_static_ip.enabled && !static_ip_in_use`: access point del doppio reset o di ripiego, sessione con la finestra di recupero.
+  - **Web UI (`data/www/index.html`, `data/www/bundle.js`)**, senza mockup: la sezione di US-162 resta com'è, cambiano testi e visibilità.
+    - La sezione compare con `network.static_ip`, come oggi: ora anche sulla P4.
+    - Nota blu: "Applies to the active connection, Wi-Fi or Ethernet: one configuration for both." Sulle schede senza Wi-Fi (`network.type == 'ethernet'` di `/api/config`): "Applies to the Ethernet connection."
+    - Nota ambra con `static_ip.paused`, testo di US-162 ("Static IP paused for this session" ...). `renderStaticIp(s)` legge `s.paused` al posto di `wifi.mode == 'AP'`.
+    - Via `staticIpOnEthernet`, `renderStaticIpLink()` e la sua chiamata in `renderNetworkStatus()`: niente codice morto.
+    - Aiuto sul doppio reset (`static-ip-help`): con Wi-Fi il testo di oggi; senza Wi-Fi "Reset the board twice within 3 seconds: it restarts with DHCP and opens the recovery window, so you can turn this off from the address your router gives it."
+    - Dopo le modifiche: `python scripts/embed_web.py`.
+  - **NTP**: con l'IP statico sull'Ethernet non c'è DHCP, quindi niente server NTP dall'opzione 42; vale la regola di US-162 (server delle impostazioni).
+  - **Fuori dal piano**: due link attivi insieme, configurazioni per link, IPv6, manuale utente, note di rilascio.
+
+  ---
+
+  ## Strategia di test
+
+  Tutte le decisioni sono codice puro con test nativi Unity (`pio test -e native`), scritti prima del codice. Il netif ESP-IDF, `EthLink` e il manager non girano in nativo (`test_network_manager` è in `test_ignore`): si verificano con le build di tutte le schede e con la prova su hardware.
+
+  - **`test/test_static_ip` (esteso):** `describe()` con e senza `dns2`, su /24 e /8.
+  - **`test/test_net_boot_plan` (esteso, due attese aggiornate):**
+    - `linkUsesStaticIp()`: stazione ed Ethernet sì, access point e `NONE` no, sessione senza IP statico mai;
+    - W5500 in Automatico e in modo Ethernet con IP statico → vero; W5500 con l'access point di ripiego → vero, e `fallbackPlan()` verso l'AP → falso (attesa di US-162 aggiornata);
+    - scheda senza Wi-Fi con IP statico → vero (attesa di US-162 aggiornata); stessa scheda col doppio reset → falso, con `recovery_window` vero;
+    - stazione, doppio reset con Wi-Fi e configurazione non valida: invariati;
+    - senza IP statico il flag resta spento su tutte le schede.
+  - **`test/test_eth_boot_probe` (esteso):** con `static_ip`, link presente → `CONNECTED` al primo `step()` anche con `has_ip` falso; link per più di 15 s senza indirizzo → mai `NO_IP`; senza link → `NO_LINK` dopo 5 s; modulo spento → `NO_CHIP`. I test senza IP statico restano invariati.
+  - **`test/test_eth_addressing` (nuovo):** le quattro combinazioni di `ethAddressing()`, in particolare standby con IP statico → `NONE`.
+  - **`test/test_web_api` (esteso):** `staticIpJson` con `paused` vero, falso e di default.
+  - **Regressione:** suite nativa completa; `npm run e2e`; build `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`; dimensione dell'immagine esp32-s3-standard prima e dopo nella PR (#93).
+  - **Prova su hardware, solo dopo un sì esplicito del maintainer:**
+    - ESP32-S3 con W5500 in Automatico e IP statico: avvio col cavo (Ethernet, riga INFO, nessun lease nel router); cavo staccato (Wi-Fi con lo stesso indirizzo entro i tempi di US-127, righe nel log, `upsc` ritrova la scheda); cavo riattaccato (Ethernet con lo stesso indirizzo); tabella ARP del router senza doppioni. Le azioni sul cavo le fa il maintainer.
+    - ESP32-P4 con la porta integrata: IP statico, riavvio, raggiungibilità e riga INFO; poi indirizzo sbagliato, doppio reset, finestra di recupero col DHCP, spegnimento dalla pagina. Se il maintainer non ha una P4, la build di prova va al reporter di #170 (`.zip` nella root con nome e indice).
+
+  ### Test E2E — Simulazione utente
+
+  **Framework:** Playwright (`e2e/`, API simulate con `page.route`, `serveIndex` di `e2e/support/webui.ts`), file esistente `e2e/static-ip.spec.ts`
+  **Video demo:** previsto (registrato poi da `archetipo-review`, non durante l'implementazione)
+
+  | Scenario | Flusso utente |
+  |---|---|
+  | Scheda senza Wi-Fi: passa all'IP statico | Profilo P4 (`network.type: 'ethernet'`) con `static_ip` spento: la sezione compare, la nota parla dell'Ethernet, l'aiuto della finestra di recupero. L'utente accende l'interruttore, compila i campi e salva: il POST contiene i valori, compaiono "Saved" e il conto alla rovescia verso il nuovo indirizzo |
+  | Scheda senza Wi-Fi: sessione del doppio reset | Profilo P4 con `static_ip` acceso e `paused: true`: nota ambra "Static IP paused for this session". L'utente spegne l'interruttore e salva: il POST contiene `enabled:false` |
+  | Scheda con Wi-Fi sull'Ethernet | Profilo S3 con lo stato `type: 'ethernet'` (W5500 attivo) e l'IP statico acceso: la nota resta blu e dice che vale per il collegamento attivo (sostituisce il test di US-162 "uses DHCP there") |
+  | Sessione in access point | Profilo S3 con `paused: true`: nota ambra (test di US-162 adattato alla nuova fonte del dato) |
+  | Regressione US-162 | Gli altri scenari di `static-ip.spec.ts` passano invariati |
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-12-06_
+tasks:
+  - id: TASK-01
+    title: Test di StaticIp::describe()
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare il testo comune della riga INFO prima di spostarlo fuori da `WifiStaLink` (TDD del refactoring).
+
+      **Da leggere:** `lib/NetCore/src/StaticIp.h`; `src/network/wifi_links.cpp` (`applyStaticIp()`, composizione del testo); `test/test_static_ip/test_main.cpp`.
+
+      **Modifiche:** solo il file di test.
+
+      **Passi:**
+      1. Aggiungi `test_describe_with_two_dns` (`"192.168.1.50/24, gateway 192.168.1.254, DNS 1.1.1.1, 8.8.8.8"`), `test_describe_without_dns2` (niente `, ` finale) e un caso /8.
+      2. Registra i test in `main`.
+      3. `pio test -e native -f test_static_ip` deve fallire perché `StaticIp::describe` non esiste.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - test/test_static_ip/test_main.cpp — nuovi test
+
+      ## Verifica
+      `pio test -e native -f test_static_ip` fallisce in compilazione per `describe` mancante.
+
+      ## Criteri di Completamento
+      - [ ] Casi con e senza `dns2` e con un prefisso diverso da /24
+      - [ ] Il testo atteso coincide con la riga di US-162 dopo `Static IP `
+      - [ ] Il test fallisce per il motivo atteso
+    ref: TASK-01
+  - id: TASK-02
+    title: 'Refactoring: describe(), adattatore applyStaticIp condiviso e EthLink::setActive'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** preparare il codice comune a stazione ed Ethernet senza cambiare comportamento (commit di solo refactoring, ADR 0010).
+
+      **Da leggere:** sezione "Refactoring senza cambi di comportamento" del piano; `src/network/wifi_links.{h,cpp}`; `src/network/eth_link.{h,cpp}` (`setDhcp`); `src/network/network_manager.cpp` (chiamate a `setDhcp`).
+
+      **Modifiche:**
+      - `StaticIp::describe()` in `StaticIp.h`;
+      - nuovo adattatore `src/network/netif_static_ip.{h,cpp}` con `bool applyStaticIp(NetworkInterface& netif, const StaticIpConfig& cfg, bool netif_ready = true)` e `toIPAddress()`;
+      - `WifiStaLink` usa l'adattatore;
+      - `EthLink::setDhcp(bool)` rinominato `setActive(bool)`, stesso corpo.
+
+      **Passi:**
+      1. Scrivi `describe()` (usa `format()` e `prefixLength()`); `pio test -e native -f test_static_ip` passa.
+      2. Crea `netif_static_ip.h/.cpp` (include `<Network.h>` per `NetworkInterface`): riuscita → INFO `[NETWORK] Static IP %s` con `describe()`; fallimento o `!netif_ready` → ERROR `[NETWORK] Could not set the static IP: using DHCP` e `netif.config(IPAddress(), IPAddress(), IPAddress())`. Sposta lì il commento sul perché mai `WiFi.config()`.
+      3. In `WifiStaLink::begin()`: `m_static.enabled = applyStaticIp(WiFi.STA, m_static, WiFi.STA.begin());`; togli `WifiStaLink::applyStaticIp()` e `toIPAddress()` da `wifi_links.cpp`.
+      4. Rinomina `setDhcp` in `setActive` in `eth_link.h/.cpp` e in `network_manager.cpp`; aggiorna il commento.
+      5. Lancia tutta la suite nativa e `pio run -e esp32-s3-standard` e `-e esp32-p4-eth`.
+
+      **Bloccanti:** TASK-01. Gli adattatori non girano in nativo: si verificano con le build.
+
+      ## File Coinvolti
+      - lib/NetCore/src/StaticIp.h — describe()
+      - src/network/netif_static_ip.h — nuovo
+      - src/network/netif_static_ip.cpp — nuovo
+      - src/network/wifi_links.h — via la dichiarazione di applyStaticIp()
+      - src/network/wifi_links.cpp — usa l'adattatore
+      - src/network/eth_link.h — setActive()
+      - src/network/eth_link.cpp — setActive()
+      - src/network/network_manager.cpp — chiamate rinominate
+
+      ## Verifica
+      `pio test -e native` verde; build esp32-s3-standard ed esp32-p4-eth riuscite.
+
+      ## Criteri di Completamento
+      - [ ] Le righe di log della stazione sono identiche a US-162
+      - [ ] Nessun riferimento a `setDhcp` rimasto (`grep -rn setDhcp src include`)
+      - [ ] Commit separato `refactor(net): ...` senza cambi di comportamento
+    ref: TASK-02
+  - id: TASK-03
+    title: Test del flag static_ip per i link Ethernet in NetBootPlan
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare quali link usano l'IP statico, compreso l'Ethernet e la sessione del doppio reset senza Wi-Fi.
+
+      **Da leggere:** `lib/NetCore/src/NetBootPlan.h`; `test/test_net_boot_plan/test_main.cpp` (test di US-162 dalla riga 305); sezione "Decisione all'avvio" del piano.
+
+      **Modifiche:** solo il file di test.
+
+      **Passi:**
+      1. Aggiungi i test di `linkUsesStaticIp()` (stazione ed Ethernet sì; AP e `NONE` no; flag di sessione falso → sempre no).
+      2. Aggiungi: W5500 in modo Ethernet con IP statico → vero; scheda senza Wi-Fi col doppio reset → `static_ip` falso e `recovery_window` vero.
+      3. Aggiorna `test_w5500_static_ip_only_for_a_station_fallback`: con l'AP di ripiego il piano iniziale ora ha `static_ip` vero e `fallbackPlan()` lo spegne. Rinominalo (per esempio `test_w5500_uses_the_static_ip_and_its_ap_fallback_does_not`).
+      4. Aggiorna `test_boards_without_wifi_ignore_the_static_ip` in `test_boards_without_wifi_use_the_static_ip_on_ethernet` (attesa vera; via il commento "Ethernet comes with US-163").
+      5. Registra i test e lancia `pio test -e native -f test_net_boot_plan`: deve fallire per `linkUsesStaticIp` mancante.
+
+      **Bloccanti:** TASK-02.
+
+      ## File Coinvolti
+      - test/test_net_boot_plan/test_main.cpp — nuovi casi e due attese aggiornate
+
+      ## Verifica
+      `pio test -e native -f test_net_boot_plan` fallisce per la funzione mancante.
+
+      ## Criteri di Completamento
+      - [ ] Coperti stazione, Ethernet del W5500 (Automatico e modo Ethernet), scheda senza Wi-Fi, doppio reset con e senza Wi-Fi, ripiego in AP
+      - [ ] Cambiano solo le due attese di US-162 indicate nel piano
+    ref: TASK-03
+  - id: TASK-04
+    title: linkUsesStaticIp e static_ip sull'Ethernet in NetBootPlan
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** far valere il flag di sessione per la stazione e per l'Ethernet, mai per l'access point né nella sessione del doppio reset.
+
+      **Da leggere:** `lib/NetCore/src/NetBootPlan.h`; sezione "Decisione all'avvio" del piano.
+
+      **Modifiche:** `NetBootPlan.h`.
+
+      **Passi:**
+      1. Aggiungi `inline bool linkUsesStaticIp(bool session_static_ip, BootLink link)` con un commento (US-163).
+      2. Togli `stationUsesStaticIp()`; in `planNetwork()` calcola `plan.static_ip = linkUsesStaticIp(in.static_ip && !in.manual_trigger, plan.link)` alla fine di tutti e due i rami (con Wi-Fi e senza).
+      3. Aggiorna i commenti di `NetBootPlan::static_ip`, di `NetBootInput::static_ip` e il commento di testa (via "Ethernet keeps DHCP (US-163)").
+      4. `fallbackPlan()` resta com'è.
+      5. `pio test -e native -f test_net_boot_plan` passa; `grep -rn stationUsesStaticIp src lib test` vuoto.
+
+      **Bloccanti:** TASK-03.
+
+      ## File Coinvolti
+      - lib/NetCore/src/NetBootPlan.h — funzione, regola, commenti
+
+      ## Verifica
+      `pio test -e native -f test_net_boot_plan` passa.
+
+      ## Criteri di Completamento
+      - [ ] Tutti i test di `test_net_boot_plan` passano
+      - [ ] Senza IP statico in ingresso il piano è identico a prima per ogni scheda
+    ref: TASK-04
+  - id: TASK-05
+    title: Test del probe con IP statico e di ethAddressing()
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare il probe che non aspetta il DHCP e l'assenza di indirizzo del W5500 in standby.
+
+      **Da leggere:** `lib/NetCore/src/EthBootProbe.h`; `test/test_eth_boot_probe/test_main.cpp`; sezioni "Probe del W5500" e "Indirizzo del netif Ethernet" del piano; un `test/*/test_main.cpp` piccolo per la struttura di una cartella nuova.
+
+      **Modifiche:** test esistente esteso e una cartella di test nuova.
+
+      **Passi:**
+      1. In `test_eth_boot_probe`: `begin(0, true, true)` con link e `has_ip` falso → `CONNECTED` al primo `step()`; link fermo per 20 s senza indirizzo → mai `NO_IP`; senza link → `NO_LINK` dopo 5 s; `begin(0, false, true)` → `NO_CHIP`.
+      2. Crea `test/test_eth_addressing/test_main.cpp` (`#include "EthAddressing.h"`): `(false,false)` e `(false,true)` → `NONE`; `(true,false)` → `DHCP`; `(true,true)` → `STATIC`.
+      3. Lancia `pio test -e native -f test_eth_boot_probe -f test_eth_addressing`: deve fallire per la firma di `begin` e per l'header mancante.
+
+      **Bloccanti:** TASK-02.
+
+      ## File Coinvolti
+      - test/test_eth_boot_probe/test_main.cpp — nuovi casi
+      - test/test_eth_addressing/test_main.cpp — nuovo
+
+      ## Verifica
+      I due test falliscono in compilazione per i motivi attesi.
+
+      ## Criteri di Completamento
+      - [ ] I test esistenti del probe non cambiano
+      - [ ] Lo standby con IP statico è coperto (`NONE`)
+    ref: TASK-05
+  - id: TASK-06
+    title: EthBootProbe con IP statico ed EthAddressing.h
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** scrivere le due decisioni pure dell'Ethernet.
+
+      **Da leggere:** `lib/NetCore/src/EthBootProbe.h`; sezioni "Probe del W5500" e "Indirizzo del netif Ethernet" del piano.
+
+      **Modifiche:** `EthBootProbe.h` e il nuovo `EthAddressing.h`.
+
+      **Passi:**
+      1. `EthBootProbe`: membro `_static`, `begin(uint32_t now, bool started, bool static_ip = false)`; in `step()` `if (link_up && (has_ip || _static)) return EthProbeOutcome::CONNECTED;`. Aggiorna il commento di testa (US-163: con l'IP statico basta il link).
+      2. Crea `lib/NetCore/src/EthAddressing.h` (header-only, solo `<stdint.h>`) con enum, funzione e commento sul perché lo standby non ha indirizzo (issue #64).
+      3. `pio test -e native -f test_eth_boot_probe -f test_eth_addressing` passa.
+
+      **Bloccanti:** TASK-05.
+
+      ## File Coinvolti
+      - lib/NetCore/src/EthBootProbe.h — flag statico
+      - lib/NetCore/src/EthAddressing.h — nuovo
+
+      ## Verifica
+      I due test nativi passano.
+
+      ## Criteri di Completamento
+      - [ ] Senza `static_ip` il probe si comporta come prima
+      - [ ] Nessun include di piattaforma in `EthAddressing.h`
+    ref: TASK-06
+  - id: TASK-07
+    title: Test di staticIpJson con paused
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare il campo `paused` di `/api/config` prima di scriverlo.
+
+      **Da leggere:** `test/test_web_api/test_main.cpp` (`test_static_ip_json`); `lib/WebApi/src/WebApiJson.h`; sezione "API e /api/config" del piano.
+
+      **Modifiche:** solo il file di test.
+
+      **Passi:**
+      1. Aggiungi `test_static_ip_json_paused`: con `paused` vero il JSON ha `"paused":true`; con falso `"paused":false`; senza argomento `"paused":false`.
+      2. Registra il test; `pio test -e native -f test_web_api` deve fallire per la firma mancante.
+
+      **Bloccanti:** TASK-02.
+
+      ## File Coinvolti
+      - test/test_web_api/test_main.cpp — nuovo test
+
+      ## Verifica
+      `pio test -e native -f test_web_api` fallisce in compilazione.
+
+      ## Criteri di Completamento
+      - [ ] Tre casi: vero, falso, default
+      - [ ] `test_static_ip_json` esistente invariato salvo il nuovo campo atteso
+    ref: TASK-07
+  - id: TASK-08
+    title: paused in staticIpJson, route e /api/config su tutte le schede
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** esporre la sezione e il salvataggio anche alle schede senza Wi-Fi, con il dato della sessione in pausa.
+
+      **Da leggere:** `lib/WebApi/src/WebApiJson.{h,cpp}` (`staticIpJson`); `src/network/web_config_server.cpp` (registrazione intorno alla riga 133, `setStaticIpStore`, `handleGetConfig` intorno alla riga 910); `include/network/web_config_server.h`; sezione "API e /api/config" del piano.
+
+      **Modifiche:** WebApiJson e WebConfigServer.
+
+      **Passi:**
+      1. `staticIpJson(JsonObject out, const StaticIpConfig& c, bool paused = false)` scrive anche `paused`; commento del contratto aggiornato. `pio test -e native -f test_web_api` passa.
+      2. `setStaticIpStore(StaticIpStore*, const StaticIpConfig& saved, bool in_use)` e membro `bool static_ip_in_use = false;`.
+      3. Registra `POST /api/network/static-ip` senza la condizione `board().has_wifi`; aggiorna il commento (US-163, tutte le schede, protetta dal login).
+      4. `handleGetConfig()`: `network.static_ip` su tutte le schede con `paused = saved_static_ip.enabled && !static_ip_in_use`.
+      5. In `main.cpp` la chiamata diventa `web_server.setStaticIpStore(&static_ip_store, static_ip, net_plan.static_ip);` (resta dopo il ripiego).
+
+      **Bloccanti:** TASK-07.
+
+      ## File Coinvolti
+      - lib/WebApi/src/WebApiJson.h — firma e commento
+      - lib/WebApi/src/WebApiJson.cpp — campo paused
+      - include/network/web_config_server.h — firma e membro
+      - src/network/web_config_server.cpp — route, /api/config
+      - src/core/main.cpp — chiamata a setStaticIpStore
+
+      ## Verifica
+      `pio test -e native -f test_web_api` passa; `pio run -e esp32-p4-eth` compila.
+
+      ## Criteri di Completamento
+      - [ ] La route e `network.static_ip` esistono anche sulla P4
+      - [ ] `paused` è vero solo con l'IP statico salvato e non usato in questa sessione
+      - [ ] Nessuna regola di validazione nuova
+    ref: TASK-08
+  - id: TASK-09
+    title: IP statico su EthLink, standby senza indirizzo e cablaggio in AppNetworkManager e main
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-04
+      - TASK-06
+      - TASK-08
+    body: |-
+      ## Descrizione
+      **Obiettivo:** applicare l'IP statico alla porta integrata e al W5500, togliere ogni indirizzo al W5500 in standby e passare la configurazione a ogni link creato o riattivato.
+
+      **Da leggere:** sezioni "Fatti dal core", "Ethernet", "AppNetworkManager" e "main.cpp" del piano; `src/network/eth_link.{h,cpp}`; `src/network/netif_static_ip.h`; `include/network/network_manager.h`; `src/network/network_manager.cpp`; `src/core/main.cpp` (righe 185-245).
+
+      **Modifiche:** EthLink, AppNetworkManager, main.cpp.
+
+      **Passi:**
+      1. `EthLink`: parametro del costruttore `const StaticIpConfig& static_ip`, membro `m_static`, `usesStaticIp()`. In `begin()` (RMII e `beginW5500()`), dopo `ETH.setHostname()`: con `m_static.enabled`, `m_static.enabled = applyStaticIp(ETH, m_static);`.
+      2. `EthLink::setActive(bool active)` con `ethAddressing(active, m_static.enabled)`: `NONE` → `esp_netif_dhcpc_stop()` (tollera già fermo) e `esp_netif_set_ip_info()` a zero (WARN su errore); `DHCP` → `esp_netif_dhcpc_start()` come oggi; `STATIC` → `applyStaticIp(ETH, m_static)`, e se fallisce `m_static.enabled = false` e `esp_netif_dhcpc_start()`. Resta l'aggiornamento di `m_lastConnected`.
+      3. `EthLink::linkInfo()`: `out.dhcp = !m_static.enabled;`; aggiorna i commenti dell'header.
+      4. `AppNetworkManager`: `setStaticIp(const StaticIpConfig& config, bool use)`; helper privato `staticIpFor(BootLink)` con `linkUsesStaticIp()`; `newStaLink()` usa `staticIpFor(BootLink::WIFI_STATION)` e `newEthLink()` passa `staticIpFor(BootLink::ETHERNET)` al costruttore; `begin()` non assegna più `m_useStaticIp`; `probeEthernet()` chiama `probe.begin(millis(), m_eth->started(), m_eth->usesStaticIp())`.
+      5. `main.cpp`: `network_mgr.setStaticIp(static_ip, net_plan.static_ip);` al posto della chiamata di oggi (prima del probe); aggiorna il commento di `net_input`.
+      6. Build delle quattro schede.
+
+      **Bloccanti:** TASK-04, TASK-06, TASK-08. Il codice ESP-IDF non gira in nativo: verifica con le build e con la prova su hardware (TASK-12), dove si controllano anche le due ipotesi del piano.
+
+      ## File Coinvolti
+      - src/network/eth_link.h — costruttore, membro, accessor, commenti
+      - src/network/eth_link.cpp — begin, setActive, linkInfo
+      - include/network/network_manager.h — setStaticIp, staticIpFor
+      - src/network/network_manager.cpp — creazione dei link, probe
+      - src/core/main.cpp — setStaticIp con il flag del piano
+
+      ## Verifica
+      `pio run -e esp32-s3-standard`, `-e arduino-nano-esp32`, `-e esp32-p4-eth`, `-e esp32-p4-eth-v1` compilano; `pio test -e native` verde.
+
+      ## Criteri di Completamento
+      - [ ] Stazione ed Ethernet ricevono la stessa configurazione in `begin()`, nel probe e in `switchLink()`
+      - [ ] Il W5500 in standby non ha indirizzo né client DHCP, con e senza IP statico
+      - [ ] Senza IP statico il comportamento è identico a prima
+      - [ ] Un `ETH.config()` fallito lascia l'Ethernet in DHCP con una riga ERROR
+    ref: TASK-09
+  - id: TASK-10
+    title: Test e2e della sezione Static IP sulle schede senza Wi-Fi e con paused
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-08
+    body: |-
+      ## Descrizione
+      **Obiettivo:** descrivere con Playwright la sezione sulla P4, la nota sul collegamento attivo e la sessione in pausa, prima di cambiare la UI.
+
+      **Da leggere:** `e2e/static-ip.spec.ts` (fixture `s3Config`, `p4Config`, `openNetwork`, test dalla riga 196); tabella "Test E2E" del piano.
+
+      **Modifiche:** solo `e2e/static-ip.spec.ts`.
+
+      **Passi:**
+      1. `p4Config` riceve `static_ip` (parametro, come `s3Config`); `s3Config` accetta `paused`.
+      2. Sostituisci `a board without Wi-Fi has no Static IP section` con il flusso P4: sezione visibile, nota con "Ethernet connection", aiuto con "recovery window", accensione, compilazione, POST con i valori, "Saved" e conto alla rovescia.
+      3. Nuovo test P4 con `paused: true`: nota ambra "Static IP paused for this session"; spegnimento e POST con `enabled:false`.
+      4. Sostituisci `on Ethernet the note says the board uses DHCP there` con: S3 con stato `ETH_UP` → nota `info` con "active connection".
+      5. Il test dell'access point usa `paused: true` nella fixture.
+      6. Aggiorna il commento di testa (US-163, tutte le schede, `paused`).
+      7. `npx playwright test e2e/static-ip.spec.ts` deve fallire sui test nuovi o cambiati.
+
+      **Bloccanti:** TASK-08 (contratto di `/api/config` fissato).
+
+      ## File Coinvolti
+      - e2e/static-ip.spec.ts — fixture e scenari
+
+      ## Verifica
+      I test nuovi falliscono perché la UI non è ancora cambiata; gli altri passano.
+
+      ## Criteri di Completamento
+      - [ ] Un test per ogni scenario della tabella del piano
+      - [ ] Gli scenari di US-162 non toccati restano invariati
+    ref: TASK-10
+  - id: TASK-11
+    title: 'Sezione Static IP: testi per il collegamento attivo, paused e aiuto senza Wi-Fi'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-10
+    body: |-
+      ## Descrizione
+      **Obiettivo:** adattare la sezione di US-162 a tutte le schede e far passare `e2e/static-ip.spec.ts`.
+
+      **Da leggere:** in `data/www/bundle.js` il blocco "Static IP section of the Network page" (righe 1806-2040), `renderNetworkStatus()` (riga 1637), la chiamata a `renderStaticIp` (riga 2336); in `data/www/index.html` `static-ip-note-text` e `static-ip-help` (righe 492-582); sezione "Web UI" del piano. Nessun mockup: layout invariato.
+
+      **Modifiche:** `bundle.js`, `index.html`, pagine incorporate rigenerate.
+
+      **Passi:**
+      1. `renderStaticIp(s, boardHasWifi)`: `paused` da `s.paused === true`; `boardHasWifi` da `data.network.type !== 'ethernet'`.
+      2. `renderStaticIpNote()`: ambra con `paused` (testo di US-162); altrimenti blu, "Applies to the active connection, Wi-Fi or Ethernet: one configuration for both." oppure, senza Wi-Fi, "Applies to the Ethernet connection."
+      3. Aiuto `static-ip-help`: testo di oggi con Wi-Fi; senza Wi-Fi quello del piano (riavvio col DHCP e finestra di recupero). Aggiorna il testo predefinito in `index.html`.
+      4. Togli `staticIpOnEthernet`, `staticIpApSession`, `renderStaticIpLink()` e la sua chiamata in `renderNetworkStatus()`; aggiorna il commento del blocco (US-163).
+      5. `python scripts/embed_web.py`.
+      6. `npx playwright test e2e/static-ip.spec.ts e2e/network-page.spec.ts e2e/ethernet.spec.ts e2e/eth-spi.spec.ts` passa.
+
+      **Bloccanti:** TASK-10.
+
+      ## File Coinvolti
+      - data/www/bundle.js — note, aiuto, paused, codice tolto
+      - data/www/index.html — testi predefiniti
+      - data/www/index_inlined.html, include/network/web_assets.h, include/network/.web_assets.hash — rigenerati da scripts/embed_web.py
+
+      ## Verifica
+      `npm run e2e` passa.
+
+      ## Criteri di Completamento
+      - [ ] Tutti i test di `e2e/static-ip.spec.ts` passano
+      - [ ] Nessun riferimento rimasto a `staticIpOnEthernet` o a `renderStaticIpLink`
+      - [ ] Pagine incorporate rigenerate
+    ref: TASK-11
+  - id: TASK-12
+    title: Suite completa, build di tutte le schede e prova su hardware
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-09
+      - TASK-11
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare regressione, build e comportamento reale, comprese le due ipotesi del piano.
+
+      **Da leggere:** "Strategia di test" e "Ipotesi da verificare sull'hardware" del piano; AGENTS.md (Build and test).
+
+      **Modifiche:** nessuna nel codice, salvo correzioni emerse.
+
+      **Passi:**
+      1. `pio test -e native` (GCC di MSYS2 nel PATH): tutta la suite verde.
+      2. `npm run e2e`: tutto verde.
+      3. `pio run` per `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`; annota la dimensione dell'immagine esp32-s3-standard prima (main) e dopo.
+      4. `git diff --numstat`: nessun `-	-` sui sorgenti.
+      5. Solo dopo un sì esplicito del maintainer: OTA sulla ESP32-S3 con W5500 in Automatico e IP statico; avvio col cavo (riga INFO, nessun lease nel router); il maintainer stacca il cavo (Wi-Fi con lo stesso indirizzo, righe nel log, `upsc` ritrova la scheda) e lo riattacca (Ethernet con lo stesso indirizzo); tabella ARP del router senza doppioni.
+      6. ESP32-P4: prova del maintainer se ha la scheda, altrimenti build di prova in uno `.zip` nella root (per esempio `test_static_ip_eth_v1.zip`) per il reporter di #170; il testo del commento si mostra prima al maintainer.
+
+      **Bloccanti:** TASK-09, TASK-11; consenso del maintainer per la prova sull'hardware.
+
+      ## File Coinvolti
+      - nessun file nuovo: solo esecuzione e risultati (eventuale `.zip` della build di prova, non versionato)
+
+      ## Verifica
+      Output di test e build; esito della prova e delle due ipotesi riportato nella PR.
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa ed e2e verdi
+      - [ ] Quattro build riuscite, dimensioni annotate
+      - [ ] Prova sulla S3 col W5500 eseguita con consenso, oppure dichiarata come da fare nella PR
+      - [ ] Prova sulla P4 eseguita o build di prova pronta per il reporter
+    ref: TASK-12

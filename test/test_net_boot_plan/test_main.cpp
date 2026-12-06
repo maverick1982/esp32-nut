@@ -305,7 +305,7 @@ void test_boards_without_wifi_ignore_the_mode(void) {
     }
 }
 
-// --- Static IP of the station (US-162) ---
+// --- Static IP of the station (US-162) and of Ethernet (US-163) ---
 
 static NetBootInput withStaticIp(NetBootInput in) {
     in.static_ip = true;
@@ -333,15 +333,27 @@ void test_invalid_config_ignores_the_static_ip(void) {
     TEST_ASSERT_FALSE(p.static_ip);
 }
 
-void test_w5500_static_ip_only_for_a_station_fallback(void) {
+void test_w5500_uses_the_static_ip_and_its_ap_fallback_does_not(void) {
     NetBootPlan p = planNetwork(withStaticIp(s3m(NetworkMode::AUTO, true, true, false)));
     TEST_ASSERT_TRUE(p.link == BootLink::ETHERNET);
     TEST_ASSERT_TRUE(p.fallback == BootLink::WIFI_STATION);
     TEST_ASSERT_TRUE(p.static_ip);
-    // Fallback to the access point: no station, so no static IP
+    // Fallback to the access point (US-163): Ethernet uses the static IP, the access point
+    // it falls back to does not
     p = planNetwork(withStaticIp(s3m(NetworkMode::AUTO, true, false, false)));
     TEST_ASSERT_TRUE(p.fallback == BootLink::WIFI_ACCESS_POINT);
-    TEST_ASSERT_FALSE(p.static_ip);
+    TEST_ASSERT_TRUE(p.static_ip);
+    TEST_ASSERT_FALSE(fallbackPlan(p).static_ip);
+}
+
+void test_w5500_ethernet_mode_uses_the_static_ip(void) {
+    NetBootPlan p = planNetwork(withStaticIp(s3m(NetworkMode::ETHERNET, true, true, false)));
+    TEST_ASSERT_TRUE(p.link == BootLink::ETHERNET);
+    TEST_ASSERT_TRUE(p.static_ip);
+    // Wi-Fi mode: the W5500 is not used, the station is
+    p = planNetwork(withStaticIp(s3m(NetworkMode::WIFI, true, true, false)));
+    TEST_ASSERT_TRUE(p.link == BootLink::WIFI_STATION);
+    TEST_ASSERT_TRUE(p.static_ip);
 }
 
 void test_fallback_plan_keeps_the_static_ip_only_towards_the_station(void) {
@@ -353,17 +365,50 @@ void test_fallback_plan_keeps_the_static_ip_only_towards_the_station(void) {
     TEST_ASSERT_FALSE(fallbackPlan(ap).static_ip);
 }
 
-void test_boards_without_wifi_ignore_the_static_ip(void) {
-    // Ethernet comes with US-163
+void test_boards_without_wifi_use_the_static_ip_on_ethernet(void) {
     NetBootInput in = { false, true, false, true, true, false, NetworkMode::AUTO };
     in.static_ip = true;
+    NetBootPlan p = planNetwork(in);
+    TEST_ASSERT_TRUE(p.link == BootLink::ETHERNET);
+    TEST_ASSERT_TRUE(p.static_ip);
+    // Without a valid configuration too: the default one is saved, the address stays (US-092)
+    in.config_valid = false;
+    TEST_ASSERT_TRUE(planNetwork(in).static_ip);
+}
+
+void test_double_reset_without_wifi_uses_dhcp(void) {
+    // US-091: the session with the recovery window uses DHCP; the saved values stay
+    NetBootInput in = { false, true, false, true, true, true, NetworkMode::AUTO };
+    in.static_ip = true;
+    NetBootPlan p = planNetwork(in);
+    TEST_ASSERT_TRUE(p.link == BootLink::ETHERNET);
+    TEST_ASSERT_TRUE(p.recovery_window);
+    TEST_ASSERT_FALSE(p.static_ip);
+}
+
+void test_board_without_network_never_uses_the_static_ip(void) {
+    NetBootInput in = { false, false, false, true, true, false, NetworkMode::AUTO };
+    in.static_ip = true;
     TEST_ASSERT_FALSE(planNetwork(in).static_ip);
+}
+
+void test_links_that_use_the_static_ip(void) {
+    // The one configuration of the session goes to the station and to Ethernet, also when
+    // the automatic switch moves between them (US-163); never to the access point
+    TEST_ASSERT_TRUE(linkUsesStaticIp(true, BootLink::WIFI_STATION));
+    TEST_ASSERT_TRUE(linkUsesStaticIp(true, BootLink::ETHERNET));
+    TEST_ASSERT_FALSE(linkUsesStaticIp(true, BootLink::WIFI_ACCESS_POINT));
+    TEST_ASSERT_FALSE(linkUsesStaticIp(true, BootLink::NONE));
+    TEST_ASSERT_FALSE(linkUsesStaticIp(false, BootLink::WIFI_STATION));
+    TEST_ASSERT_FALSE(linkUsesStaticIp(false, BootLink::ETHERNET));
 }
 
 void test_without_static_ip_the_flag_stays_off(void) {
     TEST_ASSERT_FALSE(planNetwork(s3(false, true, true, false)).static_ip);
     TEST_ASSERT_FALSE(planNetwork(s3m(NetworkMode::AUTO, true, true, false)).static_ip);
     TEST_ASSERT_FALSE(fallbackPlan(planNetwork(s3m(NetworkMode::AUTO, true, true, false))).static_ip);
+    const NetBootInput p4 = { false, true, false, true, true, false, NetworkMode::AUTO };
+    TEST_ASSERT_FALSE(planNetwork(p4).static_ip);
 }
 
 int main(int argc, char **argv) {
@@ -371,9 +416,13 @@ int main(int argc, char **argv) {
     RUN_TEST(test_station_uses_the_static_ip);
     RUN_TEST(test_double_reset_ignores_the_static_ip);
     RUN_TEST(test_invalid_config_ignores_the_static_ip);
-    RUN_TEST(test_w5500_static_ip_only_for_a_station_fallback);
+    RUN_TEST(test_w5500_uses_the_static_ip_and_its_ap_fallback_does_not);
+    RUN_TEST(test_w5500_ethernet_mode_uses_the_static_ip);
     RUN_TEST(test_fallback_plan_keeps_the_static_ip_only_towards_the_station);
-    RUN_TEST(test_boards_without_wifi_ignore_the_static_ip);
+    RUN_TEST(test_boards_without_wifi_use_the_static_ip_on_ethernet);
+    RUN_TEST(test_double_reset_without_wifi_uses_dhcp);
+    RUN_TEST(test_board_without_network_never_uses_the_static_ip);
+    RUN_TEST(test_links_that_use_the_static_ip);
     RUN_TEST(test_without_static_ip_the_flag_stays_off);
     RUN_TEST(test_auto_with_wifi_configured_switches_while_running);
     RUN_TEST(test_auto_without_ssid_falls_back_to_ap_without_switching);

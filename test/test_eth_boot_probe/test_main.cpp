@@ -79,8 +79,40 @@ void test_reasons(void) {
     TEST_ASSERT_EQUAL_STRING("", ethProbeReason(EthProbeOutcome::WAITING));
 }
 
+// --- Static IP on Ethernet (US-163): the link is enough, no DHCP to wait for ---
+
+void test_static_ip_connects_with_the_link_alone(void) {
+    EthBootProbe p;
+    p.begin(0, true, true);
+    TEST_ASSERT_TRUE(p.step(1000, true, false) == EthProbeOutcome::CONNECTED);
+}
+
+void test_static_ip_never_gives_up_for_the_address(void) {
+    EthBootProbe p;
+    p.begin(0, true, true);
+    TEST_ASSERT_TRUE(p.step(1000, false, false) == EthProbeOutcome::WAITING);
+    TEST_ASSERT_TRUE(p.step(20000, true, false) == EthProbeOutcome::CONNECTED);
+}
+
+void test_static_ip_without_link_times_out_after_5_seconds(void) {
+    EthBootProbe p;
+    p.begin(0, true, true);
+    TEST_ASSERT_TRUE(p.step(4900, false, false) == EthProbeOutcome::WAITING);
+    TEST_ASSERT_TRUE(p.step(5100, false, false) == EthProbeOutcome::NO_LINK);
+}
+
+void test_static_ip_module_not_started_fails_at_once(void) {
+    EthBootProbe p;
+    p.begin(1000, false, true);
+    TEST_ASSERT_TRUE(p.step(1000, true, false) == EthProbeOutcome::NO_CHIP);
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
+    RUN_TEST(test_static_ip_connects_with_the_link_alone);
+    RUN_TEST(test_static_ip_never_gives_up_for_the_address);
+    RUN_TEST(test_static_ip_without_link_times_out_after_5_seconds);
+    RUN_TEST(test_static_ip_module_not_started_fails_at_once);
     RUN_TEST(test_module_not_started_fails_at_once);
     RUN_TEST(test_link_and_address_connect);
     RUN_TEST(test_no_link_times_out_after_5_seconds);

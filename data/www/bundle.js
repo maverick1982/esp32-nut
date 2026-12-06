@@ -1642,7 +1642,6 @@ document.addEventListener('DOMContentLoaded', () => {
         netLastOkAt = Date.now();
         if (network.state === 'connected' && network.type) netLastUp[network.type] = network;
         renderNetworkSections(network);
-        renderStaticIpLink(network);
         updateNetworkLive();
     }
 
@@ -1804,8 +1803,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Static IP section of the Network page (US-162, docs/mockups/US-162) ---
-    // Shown when /api/config has network.static_ip (boards with Wi-Fi). POST {enabled, ip,
-    // mask, gateway, dns1, dns2} saves, {enabled:false} goes back to DHCP; the board restarts.
+    // Shown when /api/config has network.static_ip (every board, US-163): one configuration
+    // for the active link, Wi-Fi or Ethernet. POST {enabled, ip, mask, gateway, dns1, dns2}
+    // saves, {enabled:false} goes back to DHCP; the board restarts.
     // Same parsing, rules and messages as StaticIp::parse() and StaticIp::validate()
     const STATIC_IP_FIELDS = ['ip', 'mask', 'gateway', 'dns1', 'dns2'];
     const STATIC_IP_ID = { ip: 'address', mask: 'mask', gateway: 'gateway', dns1: 'dns1', dns2: 'dns2' };
@@ -1828,8 +1828,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnStaticIp = document.getElementById('btn-static-ip');
     const STATIC_IP_BTN_IDLE = btnStaticIp ? btnStaticIp.innerHTML : '';
     let staticIpSaved = null;            // network.static_ip of /api/config
-    let staticIpApSession = false;       // double reset: the station, and its static IP, are off
-    let staticIpOnEthernet = false;      // the active link uses DHCP until US-163
     let staticIpNoChangeTimer = null;
 
     const staticIpInput = (f) => document.getElementById('static-ip-' + STATIC_IP_ID[f]);
@@ -1919,43 +1917,45 @@ document.addEventListener('DOMContentLoaded', () => {
         if (STATIC_IP_ID[field]) setStaticIpFieldError(field, message, true);
     }
 
-    // Scope note: Wi-Fi only for now; amber on Ethernet and in the access point session
-    function renderStaticIpNote() {
-        if (!staticIpSection || !staticIpSaved) return;
+    // Scope note: the active link (Ethernet only on boards without Wi-Fi); amber when the
+    // session does not use the saved static IP (access point or recovery window, US-163)
+    function renderStaticIpNote(paused, hasWifi) {
         let cls = 'info';
-        let parts = ['Applies to the Wi-Fi connection for now. On Ethernet the board keeps using DHCP.'];
-        if (staticIpApSession && staticIpSaved.enabled) {
+        let parts = [hasWifi ? 'Applies to the active connection, Wi-Fi or Ethernet: one configuration for both.'
+            : 'Applies to the Ethernet connection.'];
+        if (paused) {
             cls = 'warning';
             parts = [{ b: 'Static IP paused for this session' }, ' (double reset). Correct the values or turn the switch' +
                 ' off, then save; otherwise the next restart uses them again.'];
-        } else if (staticIpOnEthernet) {
-            cls = 'warning';
-            parts = [{ b: 'The board is on Ethernet, which uses DHCP.' }, ' These settings apply when it connects through Wi-Fi.'];
         }
         document.getElementById('static-ip-note').className = 'auth-alert static-ip-note ' + cls;
         setRichText(document.getElementById('static-ip-note-text'), parts);
     }
 
-    function renderStaticIp(s, apSession) {
+    // The way back from a wrong address: the access point with Wi-Fi, the recovery window
+    // with DHCP without it (US-091, US-163)
+    function renderStaticIpHelp(hasWifi) {
+        setRichText(document.getElementById('static-ip-help'), ['Saving restarts the board. ', { b: 'Wrong address?' },
+            hasWifi ? ' Reset the board twice within 3 seconds: it opens the access point and you can turn this off.'
+                : ' Reset the board twice within 3 seconds: it restarts with DHCP and opens the recovery window, so' +
+                ' you can turn this off from the address your router gives it.']);
+    }
+
+    // s: network.static_ip of /api/config; hasWifi: the board has Wi-Fi (network.type)
+    function renderStaticIp(s, hasWifi) {
         if (!staticIpSection || !s) return;
         staticIpSaved = {
             enabled: s.enabled === true,
             ip: s.ip || '', mask: s.mask || '', gateway: s.gateway || '', dns1: s.dns1 || '', dns2: s.dns2 || ''
         };
-        staticIpApSession = apSession;
         const mode = document.getElementById('static-ip-mode');
         mode.textContent = staticIpSaved.enabled ? 'Static' : 'DHCP';
         mode.classList.toggle('custom', staticIpSaved.enabled);
         STATIC_IP_FIELDS.forEach(f => { staticIpInput(f).value = staticIpSaved[f]; });
         setStaticIpToggle(staticIpSaved.enabled);
-        renderStaticIpNote();
+        renderStaticIpNote(s.paused === true, hasWifi);
+        renderStaticIpHelp(hasWifi);
         staticIpSection.hidden = false;
-    }
-
-    // Called with every network status: the note follows the active link
-    function renderStaticIpLink(network) {
-        staticIpOnEthernet = network.type === 'ethernet';
-        renderStaticIpNote();
     }
 
     function setStaticIpBusy(busy) {
@@ -2331,9 +2331,10 @@ document.addEventListener('DOMContentLoaded', () => {
             showNetworkSections(data.network);
             // Hostname in use, saved and default (US-113)
             if (data.network && data.network.hostname) renderHostname(data.network.hostname);
-            // Saved static IP (US-162): only boards with Wi-Fi send it
+            // Saved static IP (US-162), every board (US-163); network.type is "ethernet" only
+            // on boards without Wi-Fi
             if (data.network && data.network.static_ip) {
-                renderStaticIp(data.network.static_ip, !!(data.wifi && data.wifi.mode === 'AP'));
+                renderStaticIp(data.network.static_ip, data.network.type !== 'ethernet');
             }
             if (data.wifi && data.wifi.mode === 'STA' && data.wifi.ssid) {
                 if (!ssidInput.value) {

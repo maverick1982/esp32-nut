@@ -1,5 +1,7 @@
 #include "network/eth_link.h"
+#include "network/netif_static_ip.h"
 #include "core/app_logger.h"
+#include "EthAddressing.h"
 #include "NetHostname.h"
 #include <esp_mac.h>
 #include <esp_eth.h>
@@ -16,9 +18,9 @@
 #define NUT_HAS_EMAC 0
 #endif
 
-EthLink::EthLink(const EthConfig& cfg, const String& saved_hostname)
-    : m_cfg(cfg), m_savedHostname(saved_hostname), m_started(false), m_lastConnected(false), m_lastLinkUp(false),
-      m_linkReminder(true), m_hasMac(false), m_mac{0, 0, 0, 0, 0, 0} {}
+EthLink::EthLink(const EthConfig& cfg, const String& saved_hostname, const StaticIpConfig& static_ip)
+    : m_cfg(cfg), m_savedHostname(saved_hostname), m_static(static_ip), m_started(false), m_lastConnected(false),
+      m_lastLinkUp(false), m_linkReminder(true), m_hasMac(false), m_mac{0, 0, 0, 0, 0, 0} {}
 
 void EthLink::setMac(const uint8_t mac[6]) {
     if (m_cfg.type != EthType::SPI) return;
@@ -44,26 +46,51 @@ void EthLink::applyMac() {
 
 void EthLink::setActive(bool active) {
     if (!m_started) return;
-    esp_netif_t* netif = ETH.netif();
-    if (active) {
-        const esp_err_t err = esp_netif_dhcpc_start(netif);
+    switch (ethAddressing(active, m_static.enabled)) {
+    case EthAddressing::NONE:
+        clearAddress();
+        break;
+    case EthAddressing::DHCP: {
+        const esp_err_t err = esp_netif_dhcpc_start(ETH.netif());
         if (err != ESP_OK && err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED) {
             AppLogger::log("WARN", "[NETWORK] Ethernet DHCP could not start: %s", esp_err_to_name(err));
         }
-    } else {
-        const esp_err_t err = esp_netif_dhcpc_stop(netif);
-        if (err != ESP_OK && err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
-            AppLogger::log("WARN", "[NETWORK] Ethernet DHCP could not stop: %s", esp_err_to_name(err));
-        }
+        break;
+    }
+    case EthAddressing::STATIC:
+        // Back to Ethernet: this is the line of the link change in the System Log
+        setStaticAddress();
+        break;
     }
     // The "lost its IP address" line belongs to an active link, not to a standby
     m_lastConnected = isConnected();
 }
 
+void EthLink::setStaticAddress() {
+    m_static.enabled = applyStaticIp(ETH, m_static);
+}
+
+// esp_netif_dhcpc_stop() clears the address only when the client was running: with the
+// static IP it is already stopped, so the address is cleared by hand. set_ip_info() needs
+// the client stopped, hence the order
+void EthLink::clearAddress() {
+    esp_netif_t* netif = ETH.netif();
+    esp_err_t err = esp_netif_dhcpc_stop(netif);
+    if (err != ESP_OK && err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
+        AppLogger::log("WARN", "[NETWORK] Ethernet DHCP could not stop: %s", esp_err_to_name(err));
+        return;
+    }
+    esp_netif_ip_info_t none = {};
+    err = esp_netif_set_ip_info(netif, &none);
+    if (err != ESP_OK) {
+        AppLogger::log("WARN", "[NETWORK] Could not clear the Ethernet address: %s", esp_err_to_name(err));
+    }
+}
+
 void EthLink::begin() {
     // US-127: a W5500 kept on standby while the board was on Wi-Fi becomes the active link
-    // again without restarting: its link is already there, the network manager turns its
-    // DHCP back on (issue #64)
+    // again without restarting: its link is already there, the network manager gives it
+    // its address back with setActive() (issue #64)
     if (m_started) return;
     m_lastConnected = false;
     m_lastLinkUp = false;
@@ -108,14 +135,7 @@ void EthLink::begin() {
         return;
     }
     m_linkWait.begin(millis());
-    // The netif exists only after ETH.begin(): before it setHostname() fails. DHCP starts
-    // when the link comes up, so the first request already carries the name
-    if (ETH.setHostname(hostname)) {
-        AppLogger::log("INFO", "[NETWORK] Ethernet started, hostname %s, waiting for link and DHCP", hostname);
-    } else {
-        AppLogger::log("WARN", "[NETWORK] Could not set the Ethernet hostname %s", hostname);
-        AppLogger::log("INFO", "[NETWORK] Ethernet started, waiting for link and DHCP");
-    }
+    configureNetif(hostname);
 #else
     AppLogger::log("ERROR", "[NETWORK] RMII Ethernet not available on this chip");
 #endif
@@ -137,16 +157,26 @@ void EthLink::beginW5500(const char* hostname) {
                    (int)m_cfg.sck, (int)m_cfg.mosi, (int)m_cfg.miso, (int)m_cfg.cs, (int)m_cfg.irq, (int)m_cfg.rst,
                    polling ? "polling" : "interrupt");
     applyMac();
-    if (ETH.setHostname(hostname)) {
-        AppLogger::log("INFO", "[NETWORK] Ethernet started, hostname %s, waiting for link and DHCP", hostname);
-    } else {
-        AppLogger::log("WARN", "[NETWORK] Could not set the Ethernet hostname %s", hostname);
-        AppLogger::log("INFO", "[NETWORK] Ethernet started, waiting for link and DHCP");
-    }
+    configureNetif(hostname);
 #else
     (void)hostname;
     AppLogger::log("ERROR", "[NETWORK] W5500 driver not available in this image");
 #endif
+}
+
+// The netif exists only after ETH.begin(): before it setHostname() and config() fail. DHCP
+// starts when the link comes up, so the first request already carries the name. With the
+// static IP (US-163) config() stops the DHCP client before the link: no request at all
+void EthLink::configureNetif(const char* hostname) {
+    const bool named = ETH.setHostname(hostname);
+    if (!named) AppLogger::log("WARN", "[NETWORK] Could not set the Ethernet hostname %s", hostname);
+    if (m_static.enabled) setStaticAddress();
+    const char* waiting = m_static.enabled ? "link" : "link and DHCP";
+    if (named) {
+        AppLogger::log("INFO", "[NETWORK] Ethernet started, hostname %s, waiting for %s", hostname, waiting);
+    } else {
+        AppLogger::log("INFO", "[NETWORK] Ethernet started, waiting for %s", waiting);
+    }
 }
 
 // ETH.end() stops the driver and deletes the W5500 device, but leaves the SPI bus
@@ -227,7 +257,7 @@ void EthLink::linkInfo(NetLinkInfo& out) const {
     }
     out.link_speed_mbps = (uint16_t)ETH.linkSpeed();
     out.full_duplex = ETH.fullDuplex();
-    out.dhcp = true; // address by DHCP only
+    out.dhcp = !m_static.enabled; // static IP of the Network page (US-163)
     if (!hasIP()) {
         out.state = NetLinkState::CONNECTING;
         return;

@@ -28,7 +28,7 @@ String AppNetworkManager::ethHostnameSeed(bool has_wifi) const {
 }
 
 EthLink* AppNetworkManager::newEthLink(const EthConfig& cfg, bool has_wifi) const {
-    EthLink* eth = new EthLink(cfg, ethHostnameSeed(has_wifi));
+    EthLink* eth = new EthLink(cfg, ethHostnameSeed(has_wifi), staticIpFor(BootLink::ETHERNET));
     // Issue #64: on a board with Wi-Fi the W5500 takes the station MAC, so the router sees
     // one device on both links and gives it the same address (a DHCP reservation works).
     // Safe only because the two never hold an address together (setActive, switchLink)
@@ -38,7 +38,11 @@ EthLink* AppNetworkManager::newEthLink(const EthConfig& cfg, bool has_wifi) cons
 }
 
 WifiStaLink* AppNetworkManager::newStaLink() const {
-    return new WifiStaLink(m_ssid, m_password, m_savedHostname, m_useStaticIp ? m_staticIp : StaticIpConfig());
+    return new WifiStaLink(m_ssid, m_password, m_savedHostname, staticIpFor(BootLink::WIFI_STATION));
+}
+
+StaticIpConfig AppNetworkManager::staticIpFor(BootLink link) const {
+    return linkUsesStaticIp(m_useStaticIp, link) ? m_staticIp : StaticIpConfig();
 }
 
 void AppNetworkManager::begin(const BoardConfig& board, const NetBootPlan& plan, const String& ssid,
@@ -48,7 +52,6 @@ void AppNetworkManager::begin(const BoardConfig& board, const NetBootPlan& plan,
     // Kept for a station created later by the automatic switch (US-127)
     m_ssid = ssid;
     m_password = password;
-    m_useStaticIp = plan.static_ip;
     switch (plan.link) {
     case BootLink::WIFI_STATION:
         if (!m_sta) m_sta = newStaLink();
@@ -99,7 +102,8 @@ EthProbeOutcome AppNetworkManager::probeEthernet(const String& saved_hostname, v
     if (!m_eth) m_eth = newEthLink(m_hasEthCfg ? m_ethCfg : EthConfig(), m_hasWifi);
     m_selector.activate(m_eth);
     EthBootProbe probe;
-    probe.begin(millis(), m_eth->started());
+    // With the static IP the link is enough: no DHCP address to wait for (US-163)
+    probe.begin(millis(), m_eth->started(), m_eth->usesStaticIp());
     EthProbeOutcome outcome = probe.step(millis(), m_eth->linkUp(), m_eth->hasIP());
     while (outcome == EthProbeOutcome::WAITING) {
         m_selector.loop(millis());

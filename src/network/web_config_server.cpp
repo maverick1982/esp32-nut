@@ -130,11 +130,9 @@ void WebConfigServer::begin(bool isAPMode) {
     server.on("/api/board", HTTP_POST, guarded([this]() { handleSetBoard(); }));
     // Hostname (US-113), on every board; not public in AuthPolicy, so protected by the login
     server.on("/api/network/hostname", HTTP_POST, guarded([this]() { handleSetHostname(); }));
-    // Static IP of the station (US-162), only on boards with Wi-Fi (Ethernet: US-163); in AP
-    // and in station, protected by the login like the hostname
-    if (board().has_wifi) {
-        server.on("/api/network/static-ip", HTTP_POST, guarded([this]() { handleSetStaticIp(); }));
-    }
+    // Static IP of the Wi-Fi station (US-162) and of Ethernet (US-163), on every board; in AP
+    // and in the recovery window too, protected by the login like the hostname
+    server.on("/api/network/static-ip", HTTP_POST, guarded([this]() { handleSetStaticIp(); }));
     // W5500 wired by the user (US-126), only on boards that offer it (404 on the P4); in AP
     // and in station, protected by the login like the hostname
     if (board().spi_eth.available) {
@@ -386,9 +384,10 @@ void WebConfigServer::setHostnameStore(HostnameStore* store, const String& saved
     saved_hostname = saved;
 }
 
-void WebConfigServer::setStaticIpStore(StaticIpStore* store, const StaticIpConfig& saved) {
+void WebConfigServer::setStaticIpStore(StaticIpStore* store, const StaticIpConfig& saved, bool in_use) {
     static_ip_store = store;
     saved_static_ip = saved;
+    static_ip_in_use = in_use;
 }
 
 void WebConfigServer::setNutOverrides(NvsNutOverrideStore* store, std::vector<NutOverride>* list, bool* ignorelb) {
@@ -906,8 +905,10 @@ void WebConfigServer::handleGetConfig() {
     // Name in use, saved name and default (US-113)
     WebApiJson::hostnameJson(doc["network"]["hostname"].to<JsonObject>(), network ? network->hostname() : String(),
                              saved_hostname, network ? network->defaultHostname() : String());
-    // Saved static IP (US-162), only on boards with Wi-Fi: the section of the Network page
-    if (board().has_wifi) WebApiJson::staticIpJson(doc["network"]["static_ip"].to<JsonObject>(), saved_static_ip);
+    // Saved static IP (US-162), on every board (US-163): the section of the Network page.
+    // Paused when saved but not used by this session (access point, recovery window)
+    WebApiJson::staticIpJson(doc["network"]["static_ip"].to<JsonObject>(), saved_static_ip,
+                             saved_static_ip.enabled && !static_ip_in_use);
 
     JsonObject nutObj = doc["nut"].to<JsonObject>();
     nutObj["username"] = config_mgr.getNutConfig().username;
