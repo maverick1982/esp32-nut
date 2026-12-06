@@ -241,6 +241,7 @@ body {
     align-items: center;
     gap: 0.75rem;
 }
+.status-item[hidden] { display: none; }
 
 .status-indicator {
     width: 8px;
@@ -288,6 +289,11 @@ body {
     background: var(--info);
     box-shadow: 0 0 8px rgba(0, 191, 255, 0.5);
     animation: pulse 2s infinite;
+}
+
+/* A measured value, not an operation in progress: same colours, no pulse (PR #177) */
+.status-indicator.steady {
+    animation: none;
 }
 
 @keyframes pulse {
@@ -3857,6 +3863,10 @@ body.auth-page {
                 <div class="status-item" id="status-uptime">
                     <div class="status-indicator off"></div>
                     <span id="lbl-uptime">Uptime: --</span>
+                </div>
+                <div class="status-item" id="chip-temp-item" hidden>
+                    <div class="status-indicator off" id="ind-chip-temp"></div>
+                    <span id="lbl-chip-temp" title="Internal chip temperature, not ambient temperature">Chip: --</span>
                 </div>
             </div>
 
@@ -8950,6 +8960,26 @@ document.addEventListener('DOMContentLoaded', () => {
     let statusInFlight = false;
     // "Ethernet" on boards without Wi-Fi, from /api/system-status (US-092)
     let networkLabel = 'Wi-Fi';
+    // PR #177: die temperature, sent only with a valid reading (boards without the sensor
+    // never send it). Steady colours: green, amber from 70 °C, red from 85 °C.
+    const CHIP_TEMP_WARM_C = 70;
+    const CHIP_TEMP_HOT_C = 85;
+
+    function chipTemperatureLevel(celsius) {
+        if (celsius >= CHIP_TEMP_HOT_C) return 'danger';
+        if (celsius >= CHIP_TEMP_WARM_C) return 'warning';
+        return 'success';
+    }
+
+    function renderChipTemperature(celsius) {
+        const item = document.getElementById('chip-temp-item');
+        if (!item) return;
+        item.hidden = !Number.isFinite(celsius);
+        if (item.hidden) return;
+        document.getElementById('lbl-chip-temp').textContent = 'Chip: ' + celsius.toFixed(1) + ' °C';
+        document.getElementById('ind-chip-temp').className =
+            'status-indicator ' + chipTemperatureLevel(celsius) + ' steady';
+    }
 
     async function fetchSystemStatus() {
         if (sessionExpired) return;
@@ -8985,6 +9015,8 @@ document.addEventListener('DOMContentLoaded', () => {
             renderTime(data);
             checkFirmwareRelease();
             renderNetworkStatus(data.network);
+
+            renderChipTemperature(data.diagnostics && data.diagnostics.chip_temperature_celsius);
 
             if (lblUps && data.ups) {
                 lblUps.textContent = 'UPS: ' + data.ups.status + (data.ups.stale ? ' (stale)' : '');

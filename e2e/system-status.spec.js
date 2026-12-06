@@ -39,6 +39,50 @@ async function expectIndicator(page, id, expected) {
   await expect(page.locator(`#ind-${id}`)).toHaveClass(`status-indicator ${expected.level}`);
 }
 
+// PR #177: chip temperature from diagnostics.chip_temperature_celsius, sent only with a
+// valid reading. Green below 70 °C, amber from 70 °C, red from 85 °C, never pulsing.
+const CHIP_CASES = [
+  { celsius: 42.3, label: 'Chip: 42.3 °C', level: 'success' },
+  { celsius: 69.9, label: 'Chip: 69.9 °C', level: 'success' },
+  { celsius: 70, label: 'Chip: 70.0 °C', level: 'warning' },
+  { celsius: 84.9, label: 'Chip: 84.9 °C', level: 'warning' },
+  { celsius: 85, label: 'Chip: 85.0 °C', level: 'danger' },
+];
+
+async function serveChipTemperature(page, diagnostics) {
+  await serveIndex(page);
+  await page.route('**/api/system-status', route => route.fulfill({
+    json: { ...CASES[0].status, diagnostics },
+  }));
+  await page.goto('http://esp32.local/');
+}
+
+test.describe('Chip temperature', () => {
+  for (const c of CHIP_CASES) {
+    test(`${c.celsius} °C is a steady ${c.level} indicator`, async ({ page }) => {
+      await serveChipTemperature(page, { chip_temperature_celsius: c.celsius });
+      await expect(page.locator('#lbl-chip-temp')).toHaveText(c.label);
+      const dot = page.locator('#ind-chip-temp');
+      await expect(dot).toHaveClass(`status-indicator ${c.level} steady`);
+      await expect(dot).toHaveCSS('animation-name', 'none');
+    });
+  }
+
+  test('hidden without a valid reading', async ({ page }) => {
+    await serveChipTemperature(page, { heap_free: 140000 });
+    await expect(page.locator('#lbl-wifi')).toHaveText('Wi-Fi: HomeNetwork');
+    await expect(page.locator('#chip-temp-item')).toHaveCount(1);
+    await expect(page.locator('#chip-temp-item')).toBeHidden();
+  });
+
+  test('shown in degrees Celsius, with no unit setting', async ({ page }) => {
+    await serveChipTemperature(page, { chip_temperature_celsius: 42.3 });
+    await expect(page.locator('#chip-temp-item')).toBeVisible();
+    await page.locator('[data-target="board"]').click();
+    await expect(page.locator('#temperature-unit')).toHaveCount(0);
+  });
+});
+
 test.describe('Status indicators', () => {
   for (const c of CASES) {
     test(c.name, async ({ page }) => {

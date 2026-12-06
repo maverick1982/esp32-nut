@@ -29,6 +29,7 @@
 #include "network/ntp_clock.h"
 
 class LogDispatcher;
+struct ChipTemperatureReading;
 
 class WebConfigServer {
 public:
@@ -65,6 +66,8 @@ public:
     void setUpdateSettings(UpdateSettings* settings);
     // Network time of Board Settings (US-117): settings in NVS, applied live to the clock
     void setTime(TimeSettingsStore* store, NtpClock* clock);
+    // Last chip temperature read by loop() (ChipTemperature); the requests only copy it
+    void setChipTemperature(const ChipTemperatureReading* reading);
 
 private:
     WebServer server;
@@ -108,6 +111,7 @@ private:
     void handleSetLogging();
     TimeSettingsStore* time_store = nullptr;
     NtpClock* ntp_clock = nullptr;
+    const ChipTemperatureReading* chip_temperature = nullptr;
     void handleGetTime();
     void handleSetTime();
 
