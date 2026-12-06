@@ -128,6 +128,15 @@ inline bool isUnicastHost(uint32_t addr) {
     return first != 0 && first != 127 && first < 224;
 }
 
+// "192.168.1.50/24, gateway 192.168.1.254, DNS 1.1.1.1, 8.8.8.8" (no secondary DNS when
+// dns2 is 0): the text of the "[NETWORK] Static IP" line, the same on Wi-Fi and Ethernet
+inline String describe(const StaticIpConfig& c) {
+    String text = format(c.ip) + "/" + String(prefixLength(c.mask)) + ", gateway " + format(c.gateway) + ", DNS " +
+                  format(c.dns1);
+    if (c.dns2 != 0) text += ", " + format(c.dns2);
+    return text;
+}
+
 // The first rule that fails, with its field; always NONE when the static IP is off
 inline Error validate(const StaticIpConfig& c, Field& field) {
     field = Field::NONE;

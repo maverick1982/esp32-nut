@@ -207,6 +207,27 @@ void test_equality(void) {
     TEST_ASSERT_TRUE(a != b);
 }
 
+// Text of the "[NETWORK] Static IP ..." line, the same on Wi-Fi and Ethernet (US-163)
+void test_describe_with_two_dns(void) {
+    TEST_ASSERT_EQUAL_STRING("192.168.1.50/24, gateway 192.168.1.254, DNS 1.1.1.1, 8.8.8.8",
+                             StaticIp::describe(validConfig()).c_str());
+}
+
+void test_describe_without_dns2(void) {
+    StaticIpConfig c = validConfig();
+    c.dns2 = 0;
+    TEST_ASSERT_EQUAL_STRING("192.168.1.50/24, gateway 192.168.1.254, DNS 1.1.1.1", StaticIp::describe(c).c_str());
+}
+
+void test_describe_other_prefix(void) {
+    StaticIpConfig c = validConfig();
+    c.ip = ip4(10, 0, 0, 50);
+    c.mask = ip4(255, 0, 0, 0);
+    c.gateway = ip4(10, 0, 0, 1);
+    c.dns2 = 0;
+    TEST_ASSERT_EQUAL_STRING("10.0.0.50/8, gateway 10.0.0.1, DNS 1.1.1.1", StaticIp::describe(c).c_str());
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_parse_valid_addresses);
@@ -227,5 +248,8 @@ int main(int argc, char** argv) {
     RUN_TEST(test_field_names);
     RUN_TEST(test_error_messages);
     RUN_TEST(test_equality);
+    RUN_TEST(test_describe_with_two_dns);
+    RUN_TEST(test_describe_without_dns2);
+    RUN_TEST(test_describe_other_prefix);
     return UNITY_END();
 }

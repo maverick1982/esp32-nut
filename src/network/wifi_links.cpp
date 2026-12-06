@@ -1,11 +1,8 @@
 #include "network/wifi_links.h"
+#include "network/netif_static_ip.h"
 #include "core/app_logger.h"
 #include "NetHostname.h"
 #include <esp_mac.h>
-
-static IPAddress toIPAddress(uint32_t addr) {
-    return IPAddress((uint8_t)(addr >> 24), (uint8_t)(addr >> 16), (uint8_t)(addr >> 8), (uint8_t)addr);
-}
 
 WifiStaLink::WifiStaLink(const String& ssid, const String& password, const String& saved_hostname,
                          const StaticIpConfig& static_ip)
@@ -45,35 +42,13 @@ void WifiStaLink::begin() {
     } else {
         AppLogger::log("WARN", "[NETWORK] Could not set the Wi-Fi hostname %s", m_hostname.c_str());
     }
-    if (m_static.enabled) applyStaticIp();
+    // Static address on the STA netif before WiFi.begin(); DHCP if the core refuses it (US-162)
+    if (m_static.enabled) m_static.enabled = applyStaticIp(WiFi.STA, m_static, WiFi.STA.begin());
 
     AppLogger::log("INFO", "[NETWORK] Connecting to SSID: %s...\n", m_ssid.c_str());
     WiFi.begin(m_ssid.c_str(), m_password.c_str());
     m_lastConnectionAttempt = millis();
     m_lastDisconnectTime = m_lastConnectionAttempt;
-}
-
-// US-162: WiFi.STA.config(), never WiFi.config(): WiFiSTA.cpp of the core takes a mask whose
-// first octet is not 255 (a /7, 254.0.0.0) for the Arduino order ip, dns, gateway, subnet and
-// swaps the parameters. STA.config() stops the DHCP client, sets address and DNS (main and
-// backup) and raises ESP_NETIF_HAS_STATIC_IP_BIT, so STAClass::connect() does not start DHCP
-// again; WiFi.disconnect() of the reconnection keeps it, end() + begin() set it again
-void WifiStaLink::applyStaticIp() {
-    const bool ok = WiFi.STA.begin() &&
-                    WiFi.STA.config(toIPAddress(m_static.ip), toIPAddress(m_static.gateway),
-                                    toIPAddress(m_static.mask), toIPAddress(m_static.dns1),
-                                    toIPAddress(m_static.dns2));
-    if (!ok) {
-        AppLogger::log("ERROR", "[NETWORK] Could not set the static IP: using DHCP");
-        m_static.enabled = false;
-        // An address of 0 starts the DHCP client again, in case config() stopped it first
-        WiFi.STA.config(IPAddress(), IPAddress(), IPAddress());
-        return;
-    }
-    String dns = StaticIp::format(m_static.dns1);
-    if (m_static.dns2 != 0) dns += ", " + StaticIp::format(m_static.dns2);
-    AppLogger::log("INFO", "[NETWORK] Static IP %s/%d, gateway %s, DNS %s", StaticIp::format(m_static.ip).c_str(),
-                   StaticIp::prefixLength(m_static.mask), StaticIp::format(m_static.gateway).c_str(), dns.c_str());
 }
 
 void WifiStaLink::end() {

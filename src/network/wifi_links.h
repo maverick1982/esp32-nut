@@ -28,9 +28,6 @@ public:
     String hostname() const override { return m_hostname; }
 
 private:
-    // Static address on the STA netif before WiFi.begin(); back to DHCP if the core refuses it
-    void applyStaticIp();
-
     String m_ssid;
     String m_password;
     String m_savedHostname;
