@@ -1,15 +1,20 @@
 #include "core/chip_temperature.h"
 
 #include "core/app_logger.h"
+#include "soc/soc_caps.h"
 
-#if CONFIG_IDF_TARGET_ESP32S3
+#if SOC_TEMP_SENSOR_SUPPORTED
 #include "driver/temperature_sensor.h"
 #include "esp_err.h"
 
+// Starting range, the most accurate one (±1 °C) at room temperature. The driver moves to
+// a higher range by itself when the chip gets hotter.
+static constexpr int kStartRangeMinC = -10;
+static constexpr int kStartRangeMaxC = 80;
+
 bool ChipTemperature::begin() {
     temperature_sensor_handle_t sensor = nullptr;
-    temperature_sensor_config_t config =
-        TEMPERATURE_SENSOR_CONFIG_DEFAULT(CHIP_TEMP_RANGE_MIN_C, CHIP_TEMP_RANGE_MAX_C);
+    temperature_sensor_config_t config = TEMPERATURE_SENSOR_CONFIG_DEFAULT(kStartRangeMinC, kStartRangeMaxC);
     esp_err_t err = temperature_sensor_install(&config, &sensor);
     if (err == ESP_OK) err = temperature_sensor_enable(sensor);
     if (err != ESP_OK) {

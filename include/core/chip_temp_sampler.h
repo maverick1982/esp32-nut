@@ -4,10 +4,6 @@
 #include <math.h>
 #include <stdint.h>
 
-// Range the temperature sensor driver is configured for; a value outside it is a failed read
-#define CHIP_TEMP_RANGE_MIN_C (-10)
-#define CHIP_TEMP_RANGE_MAX_C 80
-
 struct ChipTemperatureReading {
     bool valid = false;
     float celsius = 0.0f;
@@ -18,6 +14,8 @@ struct ChipTemperatureReading {
  *
  * - The first read is due at once, then one every INTERVAL_MS, failed or not.
  * - A failed read clears the value: the web server never shows an old temperature.
+ * - No range check here: the ESP-IDF driver changes range by itself and fails a read
+ *   only outside -40..125 °C, so a hot chip is still reported.
  * - record() reports the first failed read and the first good read after it, so the
  *   caller logs each change once.
  * - Unsigned arithmetic: correct across the millis() wraparound.
@@ -38,9 +36,7 @@ public:
     Event record(uint32_t now, bool read_ok, float celsius) {
         _sampled = true;
         _last_ms = now;
-        const bool ok = read_ok && isfinite(celsius) &&
-                        celsius >= CHIP_TEMP_RANGE_MIN_C && celsius <= CHIP_TEMP_RANGE_MAX_C;
-        if (!ok) {
+        if (!read_ok || !isfinite(celsius)) {
             _reading.valid = false;
             if (_failing) return Event::NONE;
             _failing = true;

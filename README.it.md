@@ -194,7 +194,7 @@ L'UPS richiede VBUS dall'host oltre a D+, D- e GND. **Provato su hardware:** un 
 
 ### Temperatura del chip
 
-Nelle build ESP32-S3 l'indicatore **Chip** della Web UI mostra la temperatura interna del chip in gradi Celsius, non quella ambientale. Il firmware la rileva ogni 30 secondi senza interferire con l'USB Host dell'UPS.
+Sulle schede ESP32-S3 ed ESP32-P4 l'indicatore **Chip** della Web UI mostra la temperatura interna del chip in gradi Celsius, non quella ambientale. Il firmware la rileva ogni 30 secondi senza interferire con l'USB Host dell'UPS.
 
 ### ESP32-P4 (Ethernet)
 

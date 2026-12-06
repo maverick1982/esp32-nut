@@ -59,10 +59,13 @@ void test_not_finite_value_is_a_failed_read(void) {
     TEST_ASSERT_FALSE(s.reading().valid);
 }
 
-void test_value_outside_the_range_is_a_failed_read(void) {
+// The driver switches to a higher range by itself and fails only outside -40..125 °C:
+// a hot chip is the reading that matters most
+void test_value_above_the_starting_range_is_kept(void) {
     ChipTempSampler s;
-    TEST_ASSERT_EQUAL(ChipTempSampler::Event::FAILED, s.record(0, true, CHIP_TEMP_RANGE_MAX_C + 0.5f));
-    TEST_ASSERT_FALSE(s.reading().valid);
+    TEST_ASSERT_EQUAL(ChipTempSampler::Event::NONE, s.record(0, true, 95.5f));
+    TEST_ASSERT_TRUE(s.reading().valid);
+    TEST_ASSERT_EQUAL_FLOAT(95.5f, s.reading().celsius);
 }
 
 void test_failure_and_recovery_reported_once(void) {
@@ -85,7 +88,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_failed_read_clears_the_value);
     RUN_TEST(test_failed_read_waits_for_the_interval);
     RUN_TEST(test_not_finite_value_is_a_failed_read);
-    RUN_TEST(test_value_outside_the_range_is_a_failed_read);
+    RUN_TEST(test_value_above_the_starting_range_is_kept);
     RUN_TEST(test_failure_and_recovery_reported_once);
     return UNITY_END();
 }

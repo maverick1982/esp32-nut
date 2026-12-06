@@ -194,7 +194,7 @@ The UPS needs host VBUS as well as D+, D- and GND. **Hardware tested:** a USB-C 
 
 ### Chip temperature
 
-On ESP32-S3 builds the **Chip** indicator in the Web UI shows the internal die temperature in degrees Celsius, not the ambient temperature. The firmware samples it every 30 seconds without touching the UPS USB host.
+On ESP32-S3 and ESP32-P4 boards the **Chip** indicator in the Web UI shows the internal die temperature in degrees Celsius, not the ambient temperature. The firmware samples it every 30 seconds without touching the UPS USB host.
 
 ### ESP32-P4 (Ethernet)
 
