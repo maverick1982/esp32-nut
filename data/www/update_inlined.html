@@ -236,6 +236,7 @@ body {
     align-items: center;
     gap: 0.75rem;
 }
+.status-item[hidden] { display: none; }
 
 .status-indicator {
     width: 8px;
@@ -283,6 +284,11 @@ body {
     background: var(--info);
     box-shadow: 0 0 8px rgba(0, 191, 255, 0.5);
     animation: pulse 2s infinite;
+}
+
+/* A measured value, not an operation in progress: same colours, no pulse (PR #177) */
+.status-indicator.steady {
+    animation: none;
 }
 
 @keyframes pulse {

@@ -3335,17 +3335,25 @@ document.addEventListener('DOMContentLoaded', () => {
     let statusInFlight = false;
     // "Ethernet" on boards without Wi-Fi, from /api/system-status (US-092)
     let networkLabel = 'Wi-Fi';
+    // PR #177: die temperature, sent only with a valid reading (boards without the sensor
+    // never send it). Steady colours: green, amber from 70 °C, red from 85 °C.
+    const CHIP_TEMP_WARM_C = 70;
+    const CHIP_TEMP_HOT_C = 85;
+
+    function chipTemperatureLevel(celsius) {
+        if (celsius >= CHIP_TEMP_HOT_C) return 'danger';
+        if (celsius >= CHIP_TEMP_WARM_C) return 'warning';
+        return 'success';
+    }
+
     function renderChipTemperature(celsius) {
-        const label = document.getElementById('lbl-chip-temp');
-        const indicator = document.getElementById('ind-chip-temp');
-        if (!label) return;
-        if (Number.isFinite(celsius)) {
-            label.textContent = 'Chip: ' + celsius.toFixed(1) + ' °C';
-            if (indicator) indicator.className = 'status-indicator info';
-        } else {
-            label.textContent = 'Chip: unavailable';
-            if (indicator) indicator.className = 'status-indicator warning';
-        }
+        const item = document.getElementById('chip-temp-item');
+        if (!item) return;
+        item.hidden = !Number.isFinite(celsius);
+        if (item.hidden) return;
+        document.getElementById('lbl-chip-temp').textContent = 'Chip: ' + celsius.toFixed(1) + ' °C';
+        document.getElementById('ind-chip-temp').className =
+            'status-indicator ' + chipTemperatureLevel(celsius) + ' steady';
     }
 
     async function fetchSystemStatus() {
