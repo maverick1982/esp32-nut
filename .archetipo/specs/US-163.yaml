@@ -1,0 +1,36 @@
+schema: archetipo/spec/v2
+code: US-163
+title: IP statico sul collegamento Ethernet (porta integrata e W5500), con standby del W5500 senza indirizzo (#170)
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 3
+status: TODO
+body: |-
+  #### US-163: IP statico sul collegamento Ethernet (porta integrata e W5500), con standby del W5500 senza indirizzo (#170)
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** US-162
+
+  **User Story**
+  Come utente che collega la scheda via cavo, con la porta Ethernet della ESP32-P4 o con un W5500,
+  voglio che l'IP statico della pagina Network valga anche sull'Ethernet,
+  in modo da avere lo stesso indirizzo, gateway e DNS qualunque sia il collegamento attivo.
+
+  **Dimostrazione**
+  Su una ESP32-P4 con Ethernet si accende **Static IP** nella pagina Network e si salva: dopo il riavvio la scheda risponde sull'indirizzo statico e il System Log scrive la riga con indirizzo, gateway e DNS. Su una ESP32-S3 con W5500 in modo **Automatico**, staccando il cavo la scheda passa al Wi-Fi con lo stesso indirizzo statico, e ricollegandolo torna all'Ethernet con lo stesso indirizzo; in nessun momento il W5500 in standby ha un indirizzo sulla propria interfaccia. Su una ESP32-P4 con un indirizzo statico sbagliato, un doppio reset apre la finestra di recupero con l'indirizzo ottenuto dal DHCP, da cui si spegne l'interruttore.
+
+  **Criteri di Accettazione**
+  - [ ] La sezione **Static IP** compare anche sulle schede senza Wi-Fi, e la configurazione vale per il collegamento attivo: Wi-Fi, porta Ethernet integrata o W5500. Una sola configurazione per tutti i collegamenti.
+  - [ ] Con l'IP statico sull'Ethernet la scheda non avvia il client DHCP e il System Log scrive la stessa riga INFO di US-162.
+  - [ ] Il probe del W5500 all'avvio considera connesso il cavo con il link attivo, senza aspettare un indirizzo dal DHCP. Senza link il comportamento resta quello di US-127 (ritorno al Wi-Fi in Automatico, attesa in modo Ethernet).
+  - [ ] **Automatico:** a ogni cambio di collegamento la configurazione statica passa al nuovo collegamento entro i tempi di US-127, con una riga nel System Log; i client NUT ritrovano la scheda sullo stesso indirizzo.
+  - [ ] Il W5500 in standby (stesso MAC della stazione, issue #64) non ha alcun indirizzo IPv4 sulla propria interfaccia, né statico né dal DHCP: lo stesso indirizzo non è mai su due interfacce insieme. Prende l'indirizzo statico solo quando torna collegamento attivo.
+  - [ ] Doppio reset sulle schede senza Wi-Fi: la sessione con la finestra di recupero (US-091) usa il DHCP e ignora l'IP statico senza cancellarlo; la pagina Network permette di spegnerlo o correggerlo. Al riavvio normale successivo torna la configurazione salvata. Sulle schede con Wi-Fi il doppio reset apre l'access point come in US-162.
+  - [ ] Test nativi per le decisioni senza hardware (probe con IP statico, configurazione nel cambio di collegamento, indirizzo del W5500 in standby, sessione del doppio reset senza Wi-Fi); test e2e della sezione con il profilo di una scheda senza Wi-Fi.
+  - [ ] Verifica su hardware con una build di prova: porta integrata della ESP32-P4 e W5500 su ESP32-S3 in modo Automatico.
+  - [ ] Fuori ambito: due collegamenti attivi insieme, configurazioni diverse per collegamento, IPv6.
+history:
+  - status: TODO
+    at: "2026-12-06T12:42:29Z"

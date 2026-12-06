@@ -1,0 +1,41 @@
+schema: archetipo/spec/v2
+code: US-162
+title: IP statico nella pagina Network sul collegamento Wi-Fi, con ritorno al DHCP tramite doppio reset (#170)
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 5
+status: PLANNED
+body: |-
+  #### US-162: IP statico nella pagina Network sul collegamento Wi-Fi, con ritorno al DHCP tramite doppio reset (#170)
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 5 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente che collega la scheda a una rete con un gateway o un DNS diversi da quelli del DHCP,
+  voglio assegnarle un indirizzo IP statico con maschera, gateway e DNS dalla pagina Network,
+  in modo che la scheda abbia sempre lo stesso indirizzo e usi il gateway e i DNS che scelgo io.
+
+  **Dimostrazione**
+  Su una ESP32-S3 collegata al Wi-Fi si apre la pagina Network, si accende **Static IP** e si inseriscono `192.168.1.50`, `255.255.255.0`, gateway `192.168.1.254`, DNS `1.1.1.1` e `8.8.8.8`. Il salvataggio riavvia la scheda, che torna raggiungibile su `192.168.1.50` senza chiedere un lease al DHCP. Il System Log scrive una riga INFO con indirizzo, maschera, gateway e DNS, e il controllo aggiornamenti e l'NTP su `pool.ntp.org` risolvono i nomi con i DNS inseriti. Con un IP fuori dalla subnet del gateway la pagina rifiuta il salvataggio e spiega perché. Con un indirizzo sbagliato salvato, un doppio reset apre l'access point come oggi: la pagina Network mostra i valori salvati e si torna al DHCP spegnendo l'interruttore.
+
+  **Criteri di Accettazione**
+  - [ ] La pagina Network ha una sezione **Static IP** sulle schede con Wi-Fi, spenta per impostazione predefinita: spenta, la scheda usa il DHCP come oggi.
+  - [ ] Accesa, la sezione chiede indirizzo IP, maschera di sottorete, gateway, DNS primario (obbligatori) e DNS secondario (facoltativo). Si configura tutto: non esiste una modalità "DHCP con soli DNS personalizzati".
+  - [ ] La pagina e l'API rifiutano valori non validi con un messaggio che indica il campo: indirizzi IPv4 non validi, maschera non contigua o fuori da /1-/30, IP fuori dalla subnet del gateway, IP uguale all'indirizzo di rete, al broadcast o al gateway, DNS non validi. Un rifiuto non cambia la configurazione salvata.
+  - [ ] Il salvataggio riavvia la scheda, come per il nome host. Al riavvio la stazione Wi-Fi usa i valori salvati senza client DHCP, e il System Log scrive una riga INFO con indirizzo/prefisso, gateway e DNS.
+  - [ ] I nomi (controllo aggiornamenti, server NTP, syslog per nome) si risolvono con i DNS configurati.
+  - [ ] Con l'IP statico l'opzione "NTP server from DHCP" usa subito il server configurato, come già previsto da US-145 per l'IP statico.
+  - [ ] L'API della configurazione restituisce lo stato dell'interruttore e i valori salvati, e la pagina li mostra alla riapertura. I valori restano dopo un aggiornamento OTA.
+  - [ ] Doppio reset: la sessione aperta dal doppio reset ignora l'IP statico senza cancellarlo. Sulle schede con Wi-Fi apre l'access point come oggi; la pagina Network mostra i valori salvati e permette di spegnere l'interruttore o correggerli. Al riavvio normale successivo (anche dopo il timeout dell'access point) la scheda usa di nuovo la configurazione salvata.
+  - [ ] L'access point della prima configurazione e del doppio reset mantiene il proprio indirizzo: l'IP statico vale solo per la stazione.
+  - [ ] Quando il collegamento attivo è l'Ethernet (porta integrata o W5500) la scheda resta in DHCP; l'estensione all'Ethernet è US-163.
+  - [ ] Test nativi per la validazione e per la scelta della configurazione all'avvio (statica, DHCP, sessione del doppio reset); test e2e della sezione nella pagina Network.
+  - [ ] Fuori ambito: Ethernet (US-163), IPv6, configurazioni diverse per Wi-Fi ed Ethernet, DHCP con soli DNS personalizzati.
+history:
+  - status: TODO
+    at: "2026-12-06T12:42:29Z"
+  - status: PLANNED
+    at: "2026-12-06T12:51:05Z"
