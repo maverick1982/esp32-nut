@@ -192,10 +192,6 @@ Build it with `pio run -e arduino-nano-esp32`. The USB-C serial port and Arduino
 
 The UPS needs host VBUS as well as D+, D- and GND. **Hardware tested:** a USB-C OTG adapter with a USB-A host port and USB-C power input, powered by an Apple 5 W USB-A power adapter, enumerated and reported data from CyberPower CP1500PFCLCDa and CP685AVRG UPSes. Use a power supply suitable for both the Nano and the UPS; this result does not guarantee the current capacity of every adapter or UPS combination.
 
-### Chip temperature
-
-On ESP32-S3 and ESP32-P4 boards the **Chip** indicator in the Web UI shows the internal die temperature in degrees Celsius, not the ambient temperature. The firmware samples it every 30 seconds without touching the UPS USB host.
-
 ### ESP32-P4 (Ethernet)
 
 An ESP32-P4 board with a wired Ethernet port can take the place of the ESP32-S3:
@@ -320,6 +316,7 @@ The Web UI is protected by a username and password.
 ### 4. Usage
 - Once connected to your home network, the board gets an IP address from your DHCP server. The **Network** tab shows it; to always find the board at the same address, reserve one for its MAC address in the router.
 - **Web Dashboard**: Navigate to the board's IP address in your browser to see real-time UPS stats (Battery level, Voltage, Load, etc.).
+- **Chip temperature**: the sidebar shows the internal temperature of the ESP32-S3 or ESP32-P4 (**Chip**), not the ambient temperature, read every 30 seconds: green below 70 °C, amber from 70 °C, red from 85 °C. It is hidden while the board has no valid reading.
 - **NUT Client**: Configure your Home Assistant or NAS to connect to the board's IP on port `3493`.
 - **NUT credentials**: set them in the **NUT Server** tab, together with the UPS name. They apply at once, with no restart: connected NUT clients are disconnected and reconnect with the new settings. NUT clients need them to run commands and change settings (`upscmd`, `upsrw`, Home Assistant commands); reading the data works without them, as with NUT. They are optional: with no NUT credentials set, NUT clients can only read the data, and commands and setting changes are refused (`ERR ACCESS-DENIED`), as NUT does with no users in `upsd.users`. Username and password go together; leave Password empty to keep the current one, and use **Remove NUT credentials** to clear both.
 - **UPS name**: NUT clients address the UPS by the **UPS Name** of the NUT tab (default `ups`), not by its model, e.g. `upsc ups@192.168.1.50`.

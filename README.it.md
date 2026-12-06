@@ -192,10 +192,6 @@ Compila con `pio run -e arduino-nano-esp32`. Durante l'esecuzione non sono dispo
 
 L'UPS richiede VBUS dall'host oltre a D+, D- e GND. **Provato su hardware:** un adattatore USB-C OTG con porta host USB-A e ingresso di alimentazione USB-C, alimentato da un adattatore Apple USB-A da 5 W, ha enumerato e letto i dati dagli UPS CyberPower CP1500PFCLCDa e CP685AVRG. Usa un'alimentazione adatta sia al Nano sia all'UPS; questo risultato non garantisce la corrente disponibile con ogni combinazione di adattatore e UPS.
 
-### Temperatura del chip
-
-Sulle schede ESP32-S3 ed ESP32-P4 l'indicatore **Chip** della Web UI mostra la temperatura interna del chip in gradi Celsius, non quella ambientale. Il firmware la rileva ogni 30 secondi senza interferire con l'USB Host dell'UPS.
-
 ### ESP32-P4 (Ethernet)
 
 Al posto dell'ESP32-S3 si può usare una scheda ESP32-P4 con porta Ethernet:
@@ -320,6 +316,7 @@ La Web UI è protetta da nome utente e password.
 ### 4. Utilizzo Quotidiano
 - Una volta connessa alla rete di casa, la scheda ottiene un indirizzo IP dal tuo router. La scheda **Network** lo mostra; per trovarla sempre allo stesso indirizzo, riservane uno al suo indirizzo MAC nel router.
 - **Dashboard Web**: Naviga verso l'indirizzo IP della scheda nel tuo browser per vedere in tempo reale le statistiche dell'UPS (Batteria, Tensione, Carico, ecc.).
+- **Temperatura del chip**: la barra laterale mostra la temperatura interna dell'ESP32-S3 o dell'ESP32-P4 (**Chip**), non quella ambientale, letta ogni 30 secondi: verde sotto i 70 °C, ambra da 70 °C, rossa da 85 °C. Resta nascosta finché la scheda non ha una lettura valida.
 - **Client NUT**: Configura Home Assistant o il tuo NAS per connettersi all'IP della scheda sulla porta `3493`.
 - **Credenziali NUT**: si impostano nella scheda **NUT Server**, insieme al nome dell'UPS. Valgono subito, senza riavvio: i client NUT collegati vengono scollegati e si ricollegano con le impostazioni nuove. Ai client NUT servono per eseguire comandi e cambiare impostazioni (`upscmd`, `upsrw`, comandi di Home Assistant); la lettura dei dati funziona anche senza, come in NUT. Sono facoltative: senza credenziali NUT impostate i client NUT possono solo leggere i dati, e comandi e modifiche delle impostazioni vengono rifiutati (`ERR ACCESS-DENIED`), come fa NUT senza utenti in `upsd.users`. Username e password vanno insieme; lascia vuota la password per conservare quella attuale e usa **Remove NUT credentials** per cancellarle entrambe.
 - **Nome dell'UPS**: i client NUT indicano l'UPS con il campo **UPS Name** della scheda NUT (predefinito `ups`), non con il modello, per esempio `upsc ups@192.168.1.50`.
