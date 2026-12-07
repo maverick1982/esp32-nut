@@ -1274,7 +1274,7 @@ void test_powercom_quick_test_value() {
 void test_ecoflow_commands_from_table() {
     // ecoflow-hid.c has its beeper.* and shutdown.* rows only in a comment: no command, whatever
     // the device has. EcoFlowDriver also says beeper not controllable and no shutdown commands
-    // (US-054, US-058). Without a table the catalog offered the battery tests of UPS.Battery.Test
+    // (US-058). Without a table the catalog offered the battery tests of UPS.Battery.Test
     std::vector<HIDUsageDef> u = { mk("UPS.PowerSummary.AudibleAlarmControl", 0x0084005a, 0x03),
                                    mk("UPS.Battery.Test", 0x00840058, 0x03),
                                    mk("UPS.OutletSystem.Outlet.DelayBeforeShutdown", 0x00840057, 0x03),

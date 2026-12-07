@@ -228,7 +228,7 @@ void test_ecoflow_mfr_keeps_reported_vendor(void) {
     TEST_ASSERT_EQUAL_STRING("A", ups_data.get("ups.mfr").c_str());
 }
 
-// ecoflow-hid.c leaves the beeper commands commented out: the device ignores them (US-054)
+// ecoflow-hid.c leaves the beeper commands commented out: the device ignores them
 void test_ecoflow_beeper_not_controllable(void) {
     TEST_ASSERT_FALSE(driver.beeperControllable());
 }

@@ -1850,7 +1850,8 @@ inline void applyDelayValues(UPSData& data, int32_t off_delay, int32_t on_delay,
 
 // Subdriver tables, rows in upstream order with their source line. mgeHid2Nut() holds every
 // row of mge_hid2nut (US-066, US-073, US-074, US-107), instant commands and ups.alarm rows
-// included, but the rows of the stateful mge functions (US-070); apcHid2Nut() (US-076),
+// included, but the rows of the stateful mge functions (bypass and ECO switching, not ported:
+// no known device declares those usages); apcHid2Nut() (US-076),
 // cpsHid2Nut() (US-075), powercomHid2Nut() (US-077), ecoflowHid2Nut(), openupsHid2Nut() (US-078),
 // legrandHid2Nut() and liebertHid2Nut() (US-106) every row of their upstream table. ups.delay.* is left to
 // NutTable::applyDefaultDelays.
@@ -2175,8 +2176,8 @@ inline const HidInfo* mgeHid2Nut(size_t& n) {
         { "input.bypass.frequency", 0, 0, "UPS.PowerConverter.Input.[2].Frequency", "%.1f", HU_FLAG_QUICK_POLL, Conv::Number, nullptr, 0 },
         // mge-hid.c:2229 UPS.Flow.[2].ConfigFrequency
         { "input.bypass.frequency.nominal", 0, 0, "UPS.Flow.[2].ConfigFrequency", "%.0f", HU_FLAG_STATIC, Conv::Number, nullptr, 0 },
-        // input.bypass.switch.on (mge-hid.c:2232) excluded: stateful mge function, US-070
-        // input.bypass.switch.off (mge-hid.c:2233) excluded: stateful mge function, US-070
+        // input.bypass.switch.on (mge-hid.c:2232) excluded: stateful mge function, not ported
+        // input.bypass.switch.off (mge-hid.c:2233) excluded: stateful mge function, not ported
         // mge-hid.c:2236 UPS.PowerConverter.Input.[2].Switchable
         { "input.bypass.switchable", ST_FLAG_RW | ST_FLAG_STRING, 8, "UPS.PowerConverter.Input.[2].Switchable", "%.0f", HU_FLAG_SEMI_STATIC, Conv::Lookup, NUT_LKP(kEnableDisable) },
 
@@ -2385,17 +2386,17 @@ inline const HidInfo* mgeHid2Nut(size_t& n) {
         { "experimental.essmode.stop", 0, 0, "UPS.PowerConverter.Input.[5].Switchable", "0", HU_TYPE_CMD, Conv::Number, nullptr, 0 },
 
         // --- Command to switch ECO(HE) Mode with switch to Automatic Bypass Mode on before
-        // experimental.bypass.ecomode.start (mge-hid.c:2375) excluded: stateful mge function, US-070
+        // experimental.bypass.ecomode.start (mge-hid.c:2375) excluded: stateful mge function, not ported
 
         // --- Command to switch from ECO(HE) Mode with switch from Automatic Bypass Mode on before
-        // experimental.bypass.ecomode.stop (mge-hid.c:2377) excluded: stateful mge function, US-070
+        // experimental.bypass.ecomode.stop (mge-hid.c:2377) excluded: stateful mge function, not ported
 
         // --- Command to switch Automatic Bypass Mode on/off
         // mge-hid.c:2380 UPS.PowerConverter.Input.[2].SwitchOnControl
         { "bypass.start", 0, 0, "UPS.PowerConverter.Input.[2].SwitchOnControl", "1", HU_TYPE_CMD, Conv::Number, nullptr, 0 },
         // mge-hid.c:2381 UPS.PowerConverter.Input.[2].SwitchOffControl
         { "bypass.stop", 0, 0, "UPS.PowerConverter.Input.[2].SwitchOffControl", "1", HU_TYPE_CMD, Conv::Number, nullptr, 0 },
-        // input.eco.switchable (mge-hid.c:2387) excluded: stateful mge function, US-070
+        // input.eco.switchable (mge-hid.c:2387) excluded: stateful mge function, not ported
     };
     n = sizeof(t) / sizeof(t[0]);
     return t;
@@ -2768,7 +2769,7 @@ inline const HidInfo* cpsHid2Nut(size_t& n) {
 // Every row of ecoflow_hid2nut (US-078, ADR 0011): values and status. The beeper.* and
 // shutdown.* commands are only in a comment above the upstream table (they do not work on the
 // River 3+ and Delta 3+): beeperControllable() and shutdownCommandsSupported() stay false
-// (US-054, US-058). battery.charge.low is the RW row of US-066.
+// (US-058). battery.charge.low is the RW row of US-066.
 inline const HidInfo* ecoflowHid2Nut(size_t& n) {
     static const HidInfo t[] = {
         // ecoflow-hid.c:117 UPS.PowerSummary.AudibleAlarmControl

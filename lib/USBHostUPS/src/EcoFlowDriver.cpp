@@ -21,7 +21,7 @@
  * ecoflow_hid2nut in nut_repo/drivers/ecoflow-hid.c (US-078, ADR 0011), vendor ID 0x3746.
  * What is left here are the hooks that are not table rows:
  * - no beeper control and no load/shutdown commands: upstream leaves them commented out
- *   (US-054, US-058);
+ *   (US-058);
  * - ecoflow_format_mfr (formatDeviceStrings): "EcoFlow" when the device has no manufacturer
  *   string, or an empty one.
  * Standard HID usages without an ecoflow-hid row keep the genericHid2Nut() rows

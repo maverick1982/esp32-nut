@@ -1181,7 +1181,7 @@ void test_ecoflow_table() {
 
 void test_tables_hold_only_rw_rows_without_ups_delay() {
     // US-066 scope: the RW rows of each subdriver, minus ups.delay.* (applyDefaultDelays)
-    // and the three stateful mge rows left to US-070. Since US-073 mgeHid2Nut() has its
+    // and the three stateful mge rows, not ported. Since US-073 mgeHid2Nut() has its
     // read-only and BOOL rows too, cpsHid2Nut() since US-075, apcHid2Nut() since US-076,
     // ecoflowHid2Nut() since US-078: only their RW rows are counted.
     const HidInfo* (*tables[])(size_t&) = { mgeHid2Nut, apcHid2Nut, cpsHid2Nut, ecoflowHid2Nut };
