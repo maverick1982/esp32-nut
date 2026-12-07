@@ -1,0 +1,42 @@
+schema: archetipo/spec/v2
+code: US-165
+title: Righe periodiche di stack, heap e traffico USB nel log solo quando servono, più un promemoria ogni ora
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 3
+status: TODO
+body: |
+  #### US-165: Righe periodiche di stack, heap e traffico USB nel log solo quando servono, più un promemoria ogni ora
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come manutentore che legge il System Log o il server syslog,
+  voglio che le righe `[DIAG] Stack free` e `[DIAG] Heap` siano scritte solo quando un minimo scende in modo significativo, e la riga `[USB] Last … s` solo quando il traffico USB ha errori, più un promemoria ogni ora,
+  in modo che il buffer di 50 righe della scheda copra ore invece di circa 15 minuti, senza perdere l'avviso quando la memoria si avvicina al limite o il collegamento con l'UPS dà errori.
+
+  **Dimostrazione**
+  Oggi le tre righe sono scritte ogni 60 secondi (circa 180 righe l'ora; misurate il 2026-12-07 sull'Eaton 3S nella prova di US-129). Dopo questa storia, su una scheda stabile, il System Log mostra una riga `[DIAG] Stack free`, una `[DIAG] Heap` e una `[USB] Last 60 s` un minuto dopo l'avvio, poi solo quando lo stack minimo libero di un task o la heap minima libera scendono oltre la soglia o il traffico USB ha errori, e comunque una volta l'ora (la riga USB allora riassume l'ora intera, per esempio `[USB] Last 3600 s: …`). Insieme a US-129, un'ora di log con UPS e scheda stabili sta in poche righe.
+
+  **Criteri di Accettazione**
+  - [ ] La riga `[DIAG] Stack free (…)` è scritta al primo controllo dopo l'avvio, poi quando lo stack minimo libero di un task scende di almeno 256 B dall'ultima riga scritta, o quando un task compare o scompare (per esempio `log_out`, che esiste solo con il syslog acceso); altrimenti una volta ogni 60 minuti.
+  - [ ] La riga `[DIAG] Heap` è scritta al primo controllo dopo l'avvio, poi quando la heap minima libera scende di almeno 4096 B dall'ultima riga scritta; altrimenti una volta ogni 60 minuti. Heap libera e blocco più grande compaiono nella riga, ma i loro cambiamenti non la fanno scrivere.
+  - [ ] La riga `[USB] Last N s: …` è scritta alla fine del primo intervallo di 60 secondi dopo l'avvio, poi alla fine di ogni intervallo di 60 secondi con almeno un errore (GET_REPORT falliti, trasferimenti Q* falliti, spegnimenti della porta USB, cancellazioni EP0); altrimenti i contatori si sommano e la riga è scritta una volta ogni 60 minuti, con N uguale ai secondi riassunti. Le risposte vuote della lettura per l'export non sono errori. Senza traffico né errori nell'intervallo la riga non è scritta, come oggi.
+  - [ ] Testo e formato delle tre righe non cambiano (nella riga USB cambia solo N); livello INFO come oggi.
+  - [ ] La riga `[DIAG] Stack free (before restart)` e la riga WARN `task snapshot failed` restano come oggi; quest'ultima al massimo una volta ogni 60 minuti.
+  - [ ] Test nativi della decisione: nessun calo per 60 minuti → una riga sola; calo di 255 B → nessuna riga, 256 B → riga; task che compare o scompare → riga; heap −4095 B → nessuna riga, −4096 B → riga; intervallo USB senza errori → nessuna riga fino ai 60 minuti, con un GET_REPORT fallito → riga alla fine dell'intervallo con i contatori sommati da quella precedente; giro di `millis()`.
+  - [ ] Su una scheda stabile, un'ora di log contiene al massimo 2 righe `[DIAG] Stack free`, 2 righe `[DIAG] Heap` e 2 righe `[USB] Last`.
+
+  **Assunzioni**
+  - I valori sono minimi dall'avvio (high water mark e `heap_caps_get_minimum_free_size`): possono solo scendere, quindi le righe nuove segnalano davvero un consumo nuovo.
+  - Soglie (256 B, 4096 B) e promemoria (60 minuti) sono costanti, non impostabili dalla UI. I valori correnti restano consultabili in `/api/system-status` e nell'export (US-152, US-156).
+  - Indipendente da US-129 (riga di stato dell'UPS) e da US-128 (console continua).
+  - La riga USB è la sola che conta errori nel tempo: per questo gli errori la fanno scrivere subito, mentre le righe `WARN` dello strato USB (disconnessioni, trasferimenti in errore) restano come oggi.
+  - Il cambio di frequenza va segnalato nelle note di rilascio.
+  - Origine: emersa il 2026-12-07 dalla pianificazione di US-129; riga USB aggiunta lo stesso giorno dopo la prova sulla scheda di US-129.
+history:
+  - status: TODO
+    at: "2026-12-07T15:44:13Z"
