@@ -1,0 +1,433 @@
+schema: archetipo/plan/v2
+spec_code: US-128
+body: |
+  ---
+  type: plan
+  title: "US-128: Console continua nel System Log — Piano di implementazione"
+  description: "Piano di implementazione per US-128"
+  tags: [plan, implementation, US-128]
+  ---
+  # US-128: Console continua nel System Log: righe accumulate finché la pagina resta aperta, con la data e il download in .log — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-07
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 5
+
+  **User Story**
+  Come utente che segue la scheda dalla Web UI, voglio che il System Log si comporti come un monitor seriale (ultime righe all'apertura, poi tutte le righe nuove finché la pagina resta aperta, anche su un'altra scheda della UI), con la data su ogni riga e un download in `.log`, in modo da seguire una prova o un blackout per ore senza perdere righe e allegare il log a una issue.
+
+  **Criteri di Accettazione**
+  Vedi la spec US-128 (14 criteri): buffer all'apertura, accumulo su tutte le schede della UI, `/api/logs?after=<id>` con `/api/logs` invariato, riga "N lines lost", data `[AAAA-MM-GG hh:mm:ss]`, tetto di 10.000 righe misurato, download `.log` (formato, a capo, nome del file), scroll che segue solo dal fondo, aggiunta in blocco senza disegnare le righe fuori schermo, riavvio e sessione scaduta come oggi, e2e.
+
+  ---
+
+  ## Soluzione tecnica
+
+  La scheda impara un solo parametro facoltativo di `GET /api/logs`; tutto il resto è nella pagina (`data/www/bundle.js`, sezione "Logs functionality"), che diventa una console con un proprio elenco di righe. Nessuna libreria nuova, nessun WebSocket/SSE, interrogazione ogni 2 s come oggi.
+
+  **Firmware (ADR 0010: decisione in un'unità senza hardware, adattatore sottile)**
+  - Nuovo header `lib/LogCore/src/LogSince.h`, logica pura con test nativi:
+    - `bool parseLogsAfter(const char* s, uint32_t& out)`: solo cifre decimali, niente segno né spazi, niente overflow oltre `UINT32_MAX`; stringa vuota o non valida → `false`.
+    - `bool logRowWanted(uint32_t id, uint32_t after, uint32_t next_id)`: `true` se `after >= next_id` (id del client più nuovo di qualsiasi riga: la scheda si è riavviata e gli id sono ripartiti da 1, si manda tutto il buffer) oppure `id > after`. Con `after == 0` passano tutte le righe.
+  - `AppLogger::getLogsJSON(BoardTimeFn fn = nullptr, void* ctx = nullptr, uint32_t after = 0)`: salta le righe per cui `logRowWanted(id, after, nextId)` è falso, sotto lo stesso mutex. Il buffer resta di 50 righe (`MAX_LOGS`).
+  - `WebConfigServer::handleLogs()`: se c'è l'argomento `after` e `parseLogsAfter` lo accetta, lo passa; altrimenti `after = 0`, cioè la risposta di oggi (JSON, header `X-Uptime-Ms`, campo `board_time` con l'ora della scheda). Un valore non valido non dà errore: risponde come senza parametro, così gli script non si rompono.
+
+  **Pagina: dati e interrogazione**
+  - Stato della console: `logEntries` (array di `{level, msg, date, time, ms}`), `lastLogId`, `lastUptimeMs`, `logsFollowing` (vero dopo la prima lista ricevuta). Costante `LOG_MAX_LINES = 10000`.
+  - `fetchLogs()` non controlla più che la scheda System Logs sia attiva: gira su ogni scheda della UI finché Auto-refresh è acceso. Restano `sessionExpired` (a sessione scaduta `apiFetch` va al login e il ciclo si ferma) e il flag `logsInFlight`.
+  - URL: `/api/logs` finché `lastLogId === 0`, poi `/api/logs?after=<lastLogId>`. Una risposta che non è un array (per esempio `{}`) si ignora.
+  - Riavvio della scheda (issue #60), stessa regola di oggi: uptime minore dell'ultimo visto oppure ultimo id minore di `lastLogId`. Se la richiesta aveva `after` e il riavvio è stato visto solo dall'uptime, la pagina rifà subito una richiesta senza `after` e usa quella lista (la scheda riavviata può aver già superato `lastLogId` con i nuovi id). Riga WARN "Device restarted", poi `lastLogId = 0`.
+  - Righe perse: per la prima riga nuova della lista, se `logsFollowing` e `id > lastLogId + 1`, prima di lei si aggiunge una riga WARN `N lines lost` con `N = id - lastLogId - 1`. Dopo un riavvio la base è 0, quindi si contano le righe del nuovo avvio già uscite dal buffer. All'apertura della pagina (`logsFollowing` falso) nessuna riga persa: il buffer è il punto di partenza.
+  - Ora di ogni riga, funzione `logStamp(entry, uptimeMs, receivedAt)` → `{date: 'AAAA-MM-GG', time: 'hh:mm:ss', ms: 'mmm'}`:
+    - con `board_time` (US-118) si prendono data, ora e millisecondi dal testo (`^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.(\d{3}))?`), senza passare da `Date` (resterebbe nel fuso del browser);
+    - altrimenti `new Date(receivedAt - max(0, uptimeMs - entry.time))` nell'ora locale del browser, come oggi;
+    - altrimenti l'ora del browser al momento della ricezione.
+  - Righe scritte dalla pagina: "N lines lost" e "Device restarted" prendono l'ora della prima riga della scheda che le segue, così restano nello stesso fuso; senza righe successive, e per le altre ("Auto-refresh enabled", "System logs cleared manually.", "Downloading USB diagnostics..."), l'ora del browser.
+  - Clear svuota `logEntries` e il terminale ma non azzera `lastLogId` (come oggi: le righe già viste non tornano).
+
+  **Pagina: disegno**
+  - `renderLogEntries(nuove)`: prima di aggiungere si guarda se l'utente è in fondo (`scrollHeight - scrollTop - clientHeight <= 4`); le righe di una risposta si costruiscono in un `DocumentFragment` e si aggiungono con un solo `appendChild`. Gli span si riempiono con `textContent` (niente `innerHTML`, niente escape a mano).
+  - Formato nel terminale: `[AAAA-MM-GG hh:mm:ss]` nello span `.terminal-time`, classi di livello come oggi.
+  - Tetto: oltre `LOG_MAX_LINES` si tolgono le righe più vecchie da `logEntries` e dal DOM. Se l'utente non è in fondo, `scrollTop` si corregge della differenza di `scrollHeight` dovuta alle righe tolte, così la vista non si sposta; se è in fondo, `scrollTop = scrollHeight`.
+  - Righe fuori schermo non disegnate: in `bundle.css` `.terminal-line { content-visibility: auto; contain-intrinsic-size: auto 1.4em; }`. Il browser salta layout e disegno delle righe non visibili; nessuna virtualizzazione scritta a mano.
+
+  **Pagina: download**
+  - Download non naviga più a `/api/logs`: costruisce un `Blob` `text/plain` da `logEntries` e lo scarica con un `<a download>` temporaneo (`URL.createObjectURL`, poi `revokeObjectURL`).
+  - Riga del file: `${date} ${time}.${ms} ${level.padEnd(5)} ${msg}`, con gli a capo del messaggio (`\r\n`, `\n`, `\r`) sostituiti da uno spazio; righe separate da `\n`, con un `\n` finale.
+  - Nome: `<hostname>-AAAA-MM-GG-hhmm.log`, con l'hostname in uso (`hostnameSaved.name`, da `/api/config` al caricamento; `esp32-nut` se manca) e data e ora del download nell'ora locale del browser.
+  - Dopo il download il terminale aggiunge `Logs downloaded: <nome del file>` (la riga non entra nel file appena scaricato).
+
+  **ADR:** rispetta ADR 0010 (decisione in `LogSince.h` con test nativi, `AppLogger` e `handleLogs` restano adattatori) e ADR 0003 non è toccato. Nessun ADR nuovo.
+
+  **Note di rilascio (alla release, non in questo piano):** il download diventa un file `.log` di testo; il JSON resta su `/api/logs`; nuovo parametro `after`.
+
+  **Assunzioni registrate**
+  - La misura della memoria del browser si fa con Chromium via Playwright sulla pagina vera con 10.000 righe simulate (il costo è tutto nel browser e non dipende dalla scheda), poi si conferma con la pagina servita dalla scheda di test durante la prova sull'hardware. Soglie per tenere 10.000: aumento dell'heap JS sotto 30 MB e aggiunta di un blocco di 50 righe a 10.000 righe sotto 50 ms; se una non regge, il valore scende a 5.000 (costante e test).
+  - I test e2e US-118 che si aspettano `[09:12:03]` passano a `[2026-11-05 09:12:03]`: è il nuovo formato chiesto dalla spec, non una regressione. Il test dell'export JSON si riscrive per il file `.log`, come previsto dalla spec.
+
+  ---
+
+  ## Strategia di test
+
+  TDD su due livelli: test nativi per la scelta delle righe sulla scheda, Playwright per tutto il comportamento della pagina con `/api/logs` simulato.
+
+  - **Nativi (`test/test_log_core`)**: `parseLogsAfter` (cifre, vuoto, segno, spazi, lettere, overflow, `4294967295`), `logRowWanted` (after 0, righe più nuove e più vecchie, `after >= next_id` dopo un riavvio, confine `after == next_id - 1`).
+  - **Mock e2e**: `mockLogs` in `e2e/logs-viewer.spec.ts` passa a `**/api/logs*`, legge `after` e lo applica come la scheda (`after >= maxId + 1` → tutte le righe, altrimenti `id > after`), e registra i valori di `after` ricevuti. Le route `**/api/logs` di `screenshot.spec.ts` e `version.spec.ts` passano a `**/api/logs*`.
+  - **Regressione**: tutto `e2e/logs-viewer.spec.ts` (con il formato della data aggiornato e il test di export riscritto), `e2e/responsive.spec.ts`, l'intera suite e2e e l'intera suite nativa.
+  - **Memoria**: misura con CDP (`Performance.getMetrics`: `JSHeapUsedSize`, `Nodes`) a 0 e 10.000 righe e tempo di un blocco da 50 righe; risultato in `docs/test-results/US-128/memory.md`.
+  - **Hardware**: firmware sulla scheda di test (OTA solo con il consenso del maintainer): `/api/logs` senza parametro invariato, `?after=N` solo righe nuove, console su più schede della UI, riavvio dalla Board Settings.
+
+  ### Test E2E — Simulazione utente
+
+  **Framework:** Playwright (`e2e/`, `npm run e2e`)
+  **Video demo:** sì, la Dimostrazione è filmabile (lo registra `archetipo-review`, non l'implementazione)
+
+  | Scenario | Flusso utente |
+  |---|---|
+  | Accumulo su altre schede | Apre System Logs (righe 1-3), passa a UPS Telemetry, la scheda scrive le righe 4-60 in più risposte, torna su System Logs: 60 righe, in ordine, nessun doppione; le richieste dopo la prima portano `after` |
+  | Più di 50 righe | Più risposte successive da 50 righe ciascuna: il terminale le tiene tutte |
+  | Righe perse | Dopo l'id 10 arriva una lista che parte da 25: compare `14 lines lost` (WARN) prima della riga 25 |
+  | Riavvio | Uptime che scende con una lista filtrata: la pagina rifà la richiesta senza `after`, scrive "Device restarted" e mostra il nuovo avvio |
+  | Data | Con `board_time` la riga mostra `[2026-11-05 09:12:03]` in un browser a New York; senza, la data e l'ora del browser; "N lines lost" prende l'ora della riga che segue |
+  | Tetto | Una risposta da 10.050 righe: restano 10.000, la prima è l'id 51 |
+  | Scroll | In fondo, le righe nuove spostano la vista; scrollato in alto, la vista resta ferma anche quando escono righe per il tetto |
+  | Download | Download produce `<hostname>-AAAA-MM-GG-hhmm.log` con righe `2026-11-05 09:12:03.007 WARN  UPS on battery`, un messaggio con a capo diventa una riga sola |
+  | Sessione scaduta | `/api/logs` risponde 401: la pagina va a `/login?expired=1` e non interroga più |
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-12-07_
+tasks:
+  - id: TASK-01
+    title: Test nativi della scelta delle righe dopo un id (LogSince)
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** descrivere con test nativi la logica pura che la scheda userà per `GET /api/logs?after=<id>`, prima di scriverla.
+
+      **Leggi:** `test/test_log_core/test_main.cpp` (struttura e registrazione dei test), `lib/LogCore/src/LogLevel.h` (stile degli header puri), `include/core/app_logger.h` (`nextId`, `MAX_LOGS`).
+
+      **Cambia:** solo `test/test_log_core/test_main.cpp`.
+
+      **Passi:**
+      1. Aggiungi `#include "LogSince.h"` e una sezione `// --- Lines after an id (US-128) ---`.
+      2. Test di `parseLogsAfter(const char*, uint32_t&)`: `"0"` → true/0; `"42"` → true/42; `"4294967295"` → true/UINT32_MAX; `"4294967296"` → false; `""`, `nullptr`, `"-1"`, `"+1"`, `" 1"`, `"1 "`, `"1a"`, `"abc"` → false; con false `out` non cambia.
+      3. Test di `logRowWanted(id, after, next_id)`: `after = 0` → tutte le righe (id 1..50, next 51); `after = 30`, next 51 → id 31 sì, id 30 e 29 no; `after = 50`, next 51 → nessuna riga (id 1..50); riavvio: `after = 120`, next 8 → tutte le righe 1..7; confine `after == next_id` → tutte.
+      4. Registra i test in `main`/`RUN_TEST`.
+
+      **Verifica:** `pio test -e native -f test_log_core` fallisce in compilazione perché `LogSince.h` non esiste (motivo atteso).
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_log_core/test_main.cpp — nuovi test di `parseLogsAfter` e `logRowWanted`
+
+      ## Criteri di Completamento
+      - [ ] I casi elencati ai passi 2 e 3 sono test separati e registrati
+      - [ ] La suite fallisce solo per l'header mancante
+    ref: TASK-01
+  - id: TASK-02
+    title: 'Parametro after di GET /api/logs: LogSince.h, AppLogger e handleLogs'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** la scheda risponde a `/api/logs?after=<id>` con le sole righe successive, e a `/api/logs` esattamente come oggi.
+
+      **Leggi:** `include/core/app_logger.h`, `src/core/app_logger.cpp` (`getLogsJSON`), `src/network/web_config_server.cpp` (`handleLogs`, riga ~834).
+
+      **Cambia:**
+      1. Crea `lib/LogCore/src/LogSince.h` (header-only, `#pragma once`, commenti in inglese che citano US-128):
+         - `inline bool parseLogsAfter(const char* s, uint32_t& out)`: rifiuta `nullptr`, stringa vuota e ogni carattere che non sia `0-9`; accumula in `uint64_t` e rifiuta oltre `UINT32_MAX`; scrive `out` solo in caso di successo.
+         - `inline bool logRowWanted(uint32_t id, uint32_t after, uint32_t next_id) { return after >= next_id || id > after; }` con un commento: `after >= next_id` vuol dire che il client ha visto id di un avvio precedente (gli id ripartono da 1 al riavvio, issue #60), quindi riceve tutto il buffer.
+      2. `AppLogger::getLogsJSON(BoardTimeFn fn = nullptr, void* ctx = nullptr, uint32_t after = 0)`: nel ciclo salta le righe con `!logRowWanted(logBuffer[idx].id, after, nextId)`. Aggiorna il commento della dichiarazione. `#include "LogSince.h"` nel `.cpp`.
+      3. `handleLogs()`: `uint32_t after = 0; if (server.hasArg("after")) parseLogsAfter(server.arg("after").c_str(), after);` e passa `after` in entrambe le chiamate a `getLogsJSON`. Header `X-Uptime-Ms` invariato. Commento: valore non valido = risposta completa come oggi.
+
+      **Verifica:** `pio test -e native -f test_log_core` verde; `pio run -e esp32-s3-standard` compila.
+
+      **Fatto quando:** i test di TASK-01 passano e il firmware compila.
+
+      **Blocchi:** se `LogCore` non fosse nel percorso di include del firmware, fermati e segnalalo (oggi `SyslogFormat.h` di LogCore è già usato dal firmware).
+
+      ## File Coinvolti
+      - lib/LogCore/src/LogSince.h — nuovo, logica pura
+      - include/core/app_logger.h — parametro `after` di `getLogsJSON`
+      - src/core/app_logger.cpp — filtro delle righe
+      - src/network/web_config_server.cpp — `handleLogs` legge `after`
+
+      ## Criteri di Completamento
+      - [ ] `pio test -e native -f test_log_core` verde
+      - [ ] `pio run -e esp32-s3-standard` senza errori
+      - [ ] Senza `after` o con un valore non valido il JSON è identico a quello di oggi
+    ref: TASK-02
+  - id: TASK-03
+    title: 'E2E: mock con after e test dell''interrogazione continua (accumulo, righe perse, riavvio, 401)'
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** preparare i mock e scrivere i test e2e del nuovo ciclo di interrogazione, che devono fallire sul codice di oggi.
+
+      **Leggi:** `e2e/logs-viewer.spec.ts` (`mockLogs`, `openLogs`, test US-118), `e2e/support/webui.ts` (catch-all che risponde `{}`), `e2e/screenshot.spec.ts:101`, `e2e/version.spec.ts:22`.
+
+      **Cambia:**
+      1. `mockLogs`: route `**/api/logs*`; legge `after` da `new URL(route.request().url()).searchParams`; applica la regola della scheda (`after >= maxId + 1` → tutte le righe, altrimenti `id > after`, con `maxId` della risposta corrente); salva in un array i valori di `after` (null se assente) ed esponi `afters()` oltre a `calls()`.
+      2. In `screenshot.spec.ts` e `version.spec.ts` la route `**/api/logs` diventa `**/api/logs*`. Il primo test di `logs-viewer.spec.ts` usa `**/api/logs*`.
+      3. Nuovo `test.describe('System Logs continuous console (US-128)')` con `page.clock.install()` dove serve far scorrere i 2 s:
+         - **accumulo su altre schede:** risposte con id 1-3, poi 4-30, poi 31-60; dopo l'apertura `click('[data-target="ups"]')` (UPS Telemetry), fai scorrere l'orologio, torna su logs: 60 righe `.terminal-line` con messaggi in ordine, nessun doppione; `afters()` contiene `null` per la prima richiesta e poi `3`, `30`;
+         - **più di 50 righe** tenute tutte (tre risposte da 50);
+         - **righe perse:** id 1-10, poi 25-30: una riga WARN `14 lines lost` subito prima della riga 25;
+         - **apertura senza righe perse:** prima lista con id 40-89: nessuna riga `lines lost`;
+         - **riavvio filtrato:** uptime 50000 con id 1-2, poi uptime 3000 con id 1-5 (`after=2` darebbe solo 3-5): compaiono "Device restarted" e le righe 1-5 del nuovo avvio, e c'è una richiesta senza `after` dopo il riavvio;
+         - **sessione scaduta:** `/api/logs*` risponde 401 → URL `/login?expired=1` (route `**/login*` come nel test US-119) e nessuna altra richiesta ai log.
+
+      **Verifica:** `npx playwright test e2e/logs-viewer.spec.ts` → i test nuovi falliscono (oggi la pagina interroga solo con la scheda attiva, senza `after`, senza righe perse); quelli vecchi restano verdi.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - e2e/logs-viewer.spec.ts — mock con `after`, nuovi test
+      - e2e/screenshot.spec.ts — route `**/api/logs*`
+      - e2e/version.spec.ts — route `**/api/logs*`
+
+      ## Criteri di Completamento
+      - [ ] `mockLogs` applica `after` come la scheda e registra i valori
+      - [ ] I sei scenari sono test distinti e falliscono per il motivo atteso
+      - [ ] I test esistenti restano verdi
+    ref: TASK-03
+  - id: TASK-04
+    title: 'Pagina: interrogazione continua con after, righe perse, riavvio e ora delle righe'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** il ciclo dei log di `data/www/bundle.js` segue la scheda su ogni scheda della UI, chiede solo le righe nuove e segnala buchi e riavvii.
+
+      **Leggi:** `data/www/bundle.js` righe ~954-1098 (sezione "Logs functionality": `addLogEntry`, `boardTimeText`, `fetchLogs`, Auto-refresh), `apiFetch` e `sessionExpired` (righe 5-20). Piano: "Pagina: dati e interrogazione".
+
+      **Cambia (solo questa sezione):**
+      1. Stato: `const LOG_MAX_LINES = 10000; const logEntries = []; let logsFollowing = false;` accanto a `lastLogId` e `lastUptimeMs`.
+      2. `logStamp(entry, uptimeMs, receivedAt)` al posto di `boardTimeText`: con `board_time` regex `^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.(\d{3}))?` → `{date, time, ms || '000'}`; altrimenti `browserStamp(new Date(...))` come oggi; altrimenti `browserStamp(new Date(receivedAt))`. `browserStamp(d)` formatta data, ora e millisecondi locali con zeri a sinistra.
+      3. `addLogEntry(level, msg, stamp)`: crea `{level, msg, ...stamp}` (stamp di default `browserStamp(new Date())`) e lo passa a `renderLogEntries([entry])`. Per ora `renderLogEntries` può limitarsi a un ciclo che disegna come oggi con il nuovo formato `[date time]`: TASK-06 lo completa.
+      4. `fetchLogs()`: togli il controllo `content-logs` attivo. Costruisci l'URL (`/api/logs` o `/api/logs?after=${lastLogId}`), ignora risposte non array. Rilevamento del riavvio come oggi; se riavviata e la richiesta aveva `after`, rifai la richiesta senza `after` e usa quella lista (stesso `receivedAt`/uptime della nuova risposta). Raccogli in un array le righe nuove (`id > lastLogId`), inserendo prima della prima di esse la riga WARN `N lines lost` quando `logsFollowing && id > lastLogId + 1`; "Device restarted" e "N lines lost" prendono lo stamp della prima riga nuova se c'è. Una sola chiamata `renderLogEntries(batch)` per risposta. Poi `lastLogId = maxId; logsFollowing = true;`.
+      5. Clear: svuota anche `logEntries` (`logEntries.length = 0`), poi la riga "System logs cleared manually." come oggi.
+
+      **Verifica:** `python scripts/embed_web.py`, poi `npx playwright test e2e/logs-viewer.spec.ts`: verdi i test di TASK-03; i test US-118 falliscono solo per il formato con la data (si aggiornano in TASK-05).
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - data/www/bundle.js — sezione "Logs functionality"
+
+      ## Criteri di Completamento
+      - [ ] Le richieste dopo la prima portano `after=<ultimo id>`
+      - [ ] L'interrogazione prosegue su ogni scheda della UI e si ferma a sessione scaduta
+      - [ ] `N lines lost` e "Device restarted" come da piano; nessuna riga persa all'apertura
+      - [ ] I test di TASK-03 passano
+    ref: TASK-04
+  - id: TASK-05
+    title: 'E2E: data nel terminale, tetto di 10.000 righe e scroll'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** test del disegno della console, che falliscono finché TASK-06 non è fatto (tetto, scroll).
+
+      **Leggi:** `e2e/logs-viewer.spec.ts` (test US-118 e quelli di TASK-03).
+
+      **Cambia:**
+      1. Test US-118: le attese diventano `[2026-11-05 09:12:03]`, `[2026-11-05 09:11:13]`, `[2026-11-05 03:12:04]` (New York), `[2026-11-05 09:12:11]`, `[2026-11-05 03:12:07]`; il resto dei test non cambia.
+      2. Nuovi test nel describe US-128:
+         - **riga della pagina con l'ora della scheda:** righe con `board_time` e un buco: `N lines lost` mostra la data e l'ora della riga che segue, non quella di New York;
+         - **tetto:** una risposta con 10.050 righe (id 1..10050, generate nel test): `.terminal-line` conta 10.000 e la prima contiene il messaggio dell'id 51;
+         - **scroll in fondo:** 100 righe, terminale in fondo, nuova risposta → `scrollTop + clientHeight` resta circa `scrollHeight`;
+         - **scroll in alto:** 100 righe, `scrollTop = 0` via `evaluate`, nuova risposta → `scrollTop` resta 0;
+         - **scroll in alto con il tetto:** 10.000 righe, scrollTop a metà, nuova risposta da 50 righe → il messaggio visibile in cima alla vista (primo `.terminal-line` con `getBoundingClientRect().top` ≥ top del contenitore) è lo stesso di prima, tolleranza di una riga.
+
+      **Verifica:** `npx playwright test e2e/logs-viewer.spec.ts`: i test aggiornati del punto 1 e il test della data passano; tetto e scroll falliscono (motivo atteso: nessun tetto, scroll sempre in fondo).
+
+      **Blocchi:** se 10.050 righe rendono il test più lento di 30 s, segnalalo prima di cambiare il numero.
+
+      ## File Coinvolti
+      - e2e/logs-viewer.spec.ts — attese con la data e nuovi test di disegno
+
+      ## Criteri di Completamento
+      - [ ] Attese US-118 aggiornate al formato con la data
+      - [ ] Test di tetto e scroll scritti e falliti per il motivo atteso
+    ref: TASK-05
+  - id: TASK-06
+    title: 'Pagina: aggiunta in blocco, tetto di righe, scroll che segue solo dal fondo, righe fuori schermo non disegnate'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** il terminale resta fluido fino a 10.000 righe e non sposta la vista di chi sta leggendo.
+
+      **Leggi:** `data/www/bundle.js` (`renderLogEntries` di TASK-04), `data/www/bundle.css` righe ~640-690 (`.terminal-container`, `.terminal-line`). Piano: "Pagina: disegno".
+
+      **Cambia:**
+      1. `renderLogEntries(entries)`:
+         - `atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 4` prima di toccare il DOM;
+         - per ogni voce un `div.terminal-line` con tre span (`.terminal-time` `[date time]`, classe di livello `[LEVEL]`, `.terminal-msg`) riempiti con `textContent`, dentro un `DocumentFragment`; un solo `appendChild`; `logEntries.push(...entries)`;
+         - se `logEntries.length > LOG_MAX_LINES`: `excess`, `before = el.scrollHeight`, togli `excess` voci con `splice(0, excess)` e i primi `excess` figli del terminale; se `!atBottom`, `el.scrollTop -= before - el.scrollHeight`;
+         - se `atBottom`, `el.scrollTop = el.scrollHeight`.
+      2. Elimina la funzione `escapeHtml` e l'`innerHTML` di `addLogEntry`.
+      3. `bundle.css`: in `.terminal-line` aggiungi `content-visibility: auto;` e `contain-intrinsic-size: auto 1.4em;` con un commento (US-128: lines off screen are not laid out nor painted).
+
+      **Verifica:** `python scripts/embed_web.py`; `npx playwright test e2e/logs-viewer.spec.ts e2e/responsive.spec.ts` tutti verdi.
+
+      **Fatto quando:** i test di TASK-05 passano.
+
+      **Blocchi:** se con `content-visibility` il test di scroll col tetto non regge la tolleranza, prova prima `contain-intrinsic-size: auto 1.5em`; se ancora no, fermati e riporta la misura.
+
+      ## File Coinvolti
+      - data/www/bundle.js — `renderLogEntries`, `addLogEntry`
+      - data/www/bundle.css — `.terminal-line`
+
+      ## Criteri di Completamento
+      - [ ] Una risposta = un solo `appendChild`
+      - [ ] Massimo 10.000 righe in `logEntries` e nel DOM
+      - [ ] Lo scroll segue solo dal fondo, anche quando escono righe per il tetto
+      - [ ] `logs-viewer` e `responsive` verdi
+    ref: TASK-06
+  - id: TASK-07
+    title: 'E2E: Download del file .log (formato, a capo, nome del file)'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** sostituire il test dell'export JSON di US-118 con test del file `.log`, che falliscono sul download di oggi.
+
+      **Leggi:** `e2e/logs-viewer.spec.ts` (test 'Export downloads the lines with the board time...').
+
+      **Cambia:**
+      1. Riscrivi quel test come 'Download saves the accumulated lines as a .log file with the board time': route `**/api/config` con `{ network: { hostname: { name: 'ups-lab', custom: 'ups-lab', default: 'esp32-nut' } } }`, `page.clock.setFixedTime` su una data nota, due risposte (id 1-2, poi 3) così il file contiene righe di più interrogazioni; `const download = page.waitForEvent('download'); click('#btn-download')`; leggi il file con `fs.readFileSync(await d.path(), 'utf8')`.
+      2. Attese: `suggestedFilename()` uguale a `ups-lab-AAAA-MM-GG-hhmm.log` dell'ora fissata nel fuso del test; righe `2026-11-05 09:11:13.000 INFO  Boot line` e `2026-11-05 09:12:03.007 WARN  UPS on battery` (livello allineato a 5 caratteri), la riga 3, ogni riga una riga di log, `\n` finale.
+      3. Nuovo test: un messaggio `'first\nsecond\r\nthird'` diventa nel file `first second third` su una riga sola.
+      4. Nuovo test: senza hostname in `/api/config` (catch-all `{}`) il nome inizia con `esp32-nut-`.
+      5. Nessuna navigazione a `/api/logs`: l'URL della pagina resta `http://esp32.local/`.
+
+      **Verifica:** `npx playwright test e2e/logs-viewer.spec.ts -g Download` → fallisce (oggi Download naviga a `/api/logs`).
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - e2e/logs-viewer.spec.ts — test del download
+
+      ## Criteri di Completamento
+      - [ ] Il test JSON è sostituito, il controllo sull'ora della scheda resta
+      - [ ] Formato, a capo, nome del file e fallback dell'hostname sono coperti
+      - [ ] I test falliscono per il motivo atteso
+    ref: TASK-07
+  - id: TASK-08
+    title: 'Pagina: Download come file di testo .log dalle righe accumulate'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-06
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** Download salva tutte le righe della console in `<hostname>-AAAA-MM-GG-hhmm.log`.
+
+      **Leggi:** `data/www/bundle.js` (handler di `btn-download` riga ~980, `hostnameSaved` riga ~1671). Piano: "Pagina: download".
+
+      **Cambia:**
+      1. `logFileLine(e)`: `` `${e.date} ${e.time}.${e.ms} ${e.level.padEnd(5)} ${e.msg.replace(/\r\n|\n|\r/g, ' ')}` ``.
+      2. `logFileName(now)`: `${(hostnameSaved && hostnameSaved.name) || 'esp32-nut'}-AAAA-MM-GG-hhmm.log` con l'ora locale del browser.
+      3. Handler di Download: testo = `logEntries.map(logFileLine).join('\n') + '\n'`; `Blob` `text/plain;charset=utf-8`; `<a>` temporaneo con `href = URL.createObjectURL(blob)` e `download = nome`, `click()`, rimozione e `URL.revokeObjectURL`; poi `addLogEntry('INFO', `Logs downloaded: ${nome}`)`. Niente più `window.location.href = '/api/logs'` né la riga "Downloading logs...".
+
+      **Verifica:** `python scripts/embed_web.py`; `npx playwright test e2e/logs-viewer.spec.ts` tutto verde.
+
+      **Blocchi:** se `hostnameSaved` non è visibile dalla sezione dei log (scope), leggilo al click da una funzione esposta nella sezione Network invece di spostare codice.
+
+      ## File Coinvolti
+      - data/www/bundle.js — handler di Download, `logFileLine`, `logFileName`
+
+      ## Criteri di Completamento
+      - [ ] Il file contiene tutte le righe di `logEntries` nel formato del piano
+      - [ ] Nome del file con hostname (o `esp32-nut`) e data e ora del download
+      - [ ] Test di TASK-07 verdi
+    ref: TASK-08
+  - id: TASK-09
+    title: Regressione completa e misura della memoria a 10.000 righe
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-08
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare che nulla si sia rotto e fissare il tetto con una misura.
+
+      **Passi:**
+      1. `python scripts/embed_web.py` (pagine incorporate aggiornate in `include/network/web_assets.h`).
+      2. Suite nativa completa: `pio test -e native` (PATH con `C:\msys64\ucrt64\bin`).
+      3. Suite e2e completa: `npm run e2e`.
+      4. Build: `pio run -e esp32-s3-standard`, `-e arduino-nano-esp32`, `-e esp32-p4-eth`; annota l'occupazione della flash rispetto a `main`.
+      5. Misura della memoria: script Playwright nello scratchpad (non nella suite) che serve la pagina con `serveIndex`, simula `/api/logs` con 10.000 righe da ~80 caratteri e legge con CDP `Performance.getMetrics` (`JSHeapUsedSize`, `Nodes`) prima e dopo, e il tempo di `renderLogEntries` per un blocco da 50 righe a 10.000 righe (`performance.now()` intorno a una risposta). Tre ripetizioni.
+      6. Scrivi il risultato in `docs/test-results/US-128/memory.md` (cartella locale): numeri, browser e versione, decisione. Soglie: aumento dell'heap < 30 MB e blocco < 50 ms → `LOG_MAX_LINES` resta 10.000; altrimenti 5.000 e aggiorna costante e test del tetto.
+
+      **Verifica:** tutto verde, misura registrata.
+
+      **Blocchi:** un test e2e instabile si ripete una volta; se fallisce di nuovo, fermati e riporta l'output.
+
+      ## File Coinvolti
+      - include/network/web_assets.h — rigenerato da `scripts/embed_web.py`
+      - docs/test-results/US-128/memory.md — misura (non versionato)
+
+      ## Criteri di Completamento
+      - [ ] Nativi, e2e e tre build verdi
+      - [ ] Misura registrata e valore di `LOG_MAX_LINES` deciso
+    ref: TASK-09
+  - id: TASK-10
+    title: 'Prova sulla scheda di test: API, console su più schede della UI, riavvio'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-09
+    body: |-
+      ## Descrizione
+      **Obiettivo:** confermare sull'hardware quello che i test non vedono (ADR 0008 non c'entra, ma la pagina è servita dalla scheda vera).
+
+      **Prima di iniziare:** chiedi il consenso esplicito del maintainer per l'OTA sulla scheda di test; vale solo per questa prova. Credenziali dal file JSON locale, mai stampate.
+
+      **Passi:**
+      1. OTA del firmware `esp32-s3-standard` di TASK-09.
+      2. `curl` autenticato a `/api/logs`: stesso formato di prima (array, `board_time` se sincronizzata, header `X-Uptime-Ms`).
+      3. `/api/logs?after=<id intermedio>`: solo righe con id maggiore; `?after=abc`: risposta completa.
+      4. Web UI: System Logs, poi un'altra scheda per qualche minuto, ritorno: righe accumulate senza doppioni, data su ogni riga.
+      5. Riavvio da Board Settings: riga "Device restarted", poi le righe del nuovo avvio.
+      6. Download: file `.log` con l'hostname della scheda; aprilo e controlla formato e righe.
+      7. Conferma della memoria con Chrome DevTools sulla pagina servita dalla scheda, se il maintainer lo chiede.
+
+      **Verifica:** esiti annotati in `docs/test-results/US-128/field.md` (locale) e nel tracking `docs/tracking/specs/US-128.md`.
+
+      **Blocchi:** senza consenso la prova non si fa: annotalo e lascia la verifica al review.
+
+      ## File Coinvolti
+      - docs/test-results/US-128/field.md — esiti della prova (non versionato)
+      - docs/tracking/specs/US-128.md — cronologia
+
+      ## Criteri di Completamento
+      - [ ] Consenso chiesto prima dell'OTA
+      - [ ] Passi 2-6 verificati sulla scheda e annotati
+    ref: TASK-10

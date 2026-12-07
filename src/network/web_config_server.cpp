@@ -12,6 +12,7 @@
 #include "core/mem_diag.h"
 #include "core/task_stack_probe.h"
 #include "core/log_dispatcher.h"
+#include "LogSince.h"
 #include "core/chip_temp_sampler.h"
 #include "network/web_assets.h"
 #include <Update.h>
@@ -836,7 +837,11 @@ void WebConfigServer::handleLogs() {
     // without it converts the field "time" (millis) to the browser clock (issue 60)
     WallClock ref;
     bool has_time = ntp_clock && ntp_clock->reference(ref);
-    String logs = has_time ? AppLogger::getLogsJSON(&boardTimeOf, &ref) : AppLogger::getLogsJSON();
+    // ?after=<id>: only the newer lines (US-128). Missing or invalid: every line, as before
+    uint32_t after = 0;
+    if (server.hasArg("after")) parseLogsAfter(server.arg("after").c_str(), after);
+    String logs = has_time ? AppLogger::getLogsJSON(&boardTimeOf, &ref, after)
+                           : AppLogger::getLogsJSON(nullptr, nullptr, after);
     server.sendHeader("X-Uptime-Ms", String(millis()));
     server.send(200, "application/json", logs);
 }

@@ -1,6 +1,7 @@
 #include "core/app_logger.h"
 #include <stdarg.h>
 #include <mutex>
+#include "LogSince.h"
 
 // Called by the loopTask and by the USB task (review A5b)
 static std::recursive_mutex s_log_mutex;
@@ -64,7 +65,7 @@ void AppLogger::log(const char* level, const char* format, ...) {
     log(String(level), String(buffer));
 }
 
-String AppLogger::getLogsJSON(BoardTimeFn fn, void* ctx) {
+String AppLogger::getLogsJSON(BoardTimeFn fn, void* ctx, uint32_t after) {
     std::lock_guard<std::recursive_mutex> lock(s_log_mutex);
     // After the lock: every line is written under it, so none is newer (US-118)
     const uint32_t list_uptime = millis();
@@ -75,6 +76,7 @@ String AppLogger::getLogsJSON(BoardTimeFn fn, void* ctx) {
     int startIdx = (count < MAX_LOGS) ? 0 : head;
     for (int i = 0; i < count; i++) {
         int idx = (startIdx + i) % MAX_LOGS;
+        if (!logRowWanted(logBuffer[idx].id, after, nextId)) continue;
         JsonObject obj = array.add<JsonObject>();
         obj["id"] = logBuffer[idx].id;
         obj["time"] = logBuffer[idx].time;

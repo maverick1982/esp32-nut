@@ -644,6 +644,8 @@ input[readonly] {
     padding: 1.25rem;
     height: 400px;
     overflow-y: auto;
+    /* US-128: the page keeps the view itself when old lines are dropped, in every browser */
+    overflow-anchor: none;
     font-family: var(--font-mono);
     font-size: 0.85rem;
     color: var(--text-primary);
@@ -670,6 +672,9 @@ input[readonly] {
     gap: 1rem;
     word-break: break-all;
     line-height: 1.4;
+    /* US-128: up to 5,000 lines; the ones off screen are not laid out nor painted */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 1.4em;
 }
 
 .terminal-time {

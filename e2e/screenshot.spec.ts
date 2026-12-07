@@ -98,7 +98,7 @@ test.describe('Generate Screenshots', () => {
       json: { connected: true, variables: EATON_3S_VARIABLES },
     }));
 
-    await page.route('**/api/logs', route => route.fulfill({
+    await page.route('**/api/logs*', route => route.fulfill({
       json: [
         { id: 1, level: 'INFO', msg: '--- ESP32 NUT Server Initialized ---' },
         { id: 2, level: 'INFO', msg: '[NETWORK] Connection established! IP Address: 192.168.1.100' },
