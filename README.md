@@ -72,7 +72,7 @@ The firmware uses the official Network UPS Tools (NUT) HID mappings and supports
 - CyberPower UT650EG, UT850EG
 - CyberPower CP 1350C / CP1350AVRLCD
 - CyberPower CP1500AVRLCDa
-- CyberPower CP1500EPFCLCD, CP1600EPFCLCD
+- CyberPower CP900EPFCLCD, CP1500EPFCLCD, CP1600EPFCLCD
 - CyberPower CP2000EIPFCRM2U
 - CyberPower CP1500PFCLCDa
 - CyberPower CP1500PFCRM2U
