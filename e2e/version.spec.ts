@@ -19,7 +19,7 @@ test.describe('Dynamic Firmware Version', () => {
     // Also mock other endpoints to prevent errors
     await page.route('**/api/config', route => route.fulfill({ json: {} }));
     await page.route('**/api/ups-vars', route => route.fulfill({ json: {} }));
-    await page.route('**/api/logs', route => route.fulfill({ json: [] }));
+    await page.route('**/api/logs*', route => route.fulfill({ json: [] }));
 
     // Load the mock HTTP URL
     await page.goto('http://esp32.local/');

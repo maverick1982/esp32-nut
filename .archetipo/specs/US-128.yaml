@@ -6,7 +6,7 @@ epic:
   title: Connettività di Rete e Configurazione
 priority: MEDIUM
 points: 5
-status: TODO
+status: DONE
 body: |
   #### US-128: Console continua nel System Log: righe accumulate finché la pagina resta aperta, con la data e il download in .log
 
@@ -47,3 +47,11 @@ body: |
 history:
   - status: TODO
     at: "2026-11-06T22:01:35Z"
+  - status: PLANNED
+    at: "2026-12-07T14:29:48Z"
+  - status: IN PROGRESS
+    at: "2026-12-07T14:35:21Z"
+  - status: REVIEW
+    at: "2026-12-07T15:30:22Z"
+  - status: DONE
+    at: "2026-12-07T15:33:41Z"

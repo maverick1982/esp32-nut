@@ -656,6 +656,8 @@ input[readonly] {
     padding: 1.25rem;
     height: 400px;
     overflow-y: auto;
+    /* US-128: the page keeps the view itself when old lines are dropped, in every browser */
+    overflow-anchor: none;
     font-family: var(--font-mono);
     font-size: 0.85rem;
     color: var(--text-primary);
@@ -682,6 +684,9 @@ input[readonly] {
     gap: 1rem;
     word-break: break-all;
     line-height: 1.4;
+    /* US-128: up to 5,000 lines; the ones off screen are not laid out nor painted */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 1.4em;
 }
 
 .terminal-time {
@@ -6797,8 +6802,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnRefresh = document.getElementById('btn-refresh');
     const btnDownload = document.getElementById('btn-download');
 
+    // US-128: the page keeps the lines it received while it stays open, up to this many.
+    // Measured in Chromium: at 10,000 lines a poll of 50 new lines cost 50-90 ms of layout
+    // and style, at 5,000 about half (docs/test-results/US-128/memory.md, not versioned)
+    const LOG_MAX_LINES = 5000;
+    const logEntries = [];      // {level, msg, date, time, ms}, oldest first
+
     if(btnClearLogs) {
         btnClearLogs.addEventListener('click', () => {
+            // lastLogId stays: the lines already seen do not come back
+            logEntries.length = 0;
             terminalOutput.innerHTML = '';
             addLogEntry('INFO', 'System logs cleared manually.');
         });
@@ -6817,99 +6830,178 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // US-128: Download saves the lines of the page as a text file, one log line per line
+    // ("2026-11-06 14:32:05.123 WARN  message"). The JSON stays on /api/logs for scripts
+    function logFileLine(e) {
+        return `${e.date} ${e.time}.${e.ms} ${e.level.padEnd(5)} ${e.msg.replace(/\r\n|\n|\r/g, ' ')}`;
+    }
+
+    // <hostname>-YYYY-MM-DD-hhmm.log, browser time, so downloads do not overwrite each other
+    function logFileName(now) {
+        const host = (hostnameSaved && hostnameSaved.name) || 'esp32-nut';
+        const s = browserStamp(now);
+        return `${host}-${s.date}-${s.time.slice(0, 2)}${s.time.slice(3, 5)}.log`;
+    }
+
     if(btnDownload) {
         btnDownload.addEventListener('click', () => {
-            addLogEntry('INFO', 'Downloading logs...');
-            window.location.href = '/api/logs';
+            const name = logFileName(new Date());
+            const text = logEntries.map(e => logFileLine(e) + '\n').join('');
+            const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = name;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            // Freed later: some browsers read the blob after click() returns
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            addLogEntry('INFO', `Logs downloaded: ${name}`);
         });
     }
 
     // The terminal lines of "Export USB Diagnostics" come from its handler below (US-119)
 
 
-    // when: time of the entry on the device, converted to the browser clock (issue #60).
-    // timeText: "hh:mm:ss" of the board time (US-118), shown as it is; it wins over when
-    function addLogEntry(level, msg, when, timeText) {
-        if(!terminalOutput) return;
-        const now = when || new Date();
-        const timeStr = timeText ? `[${timeText}]` :
-            `[${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}]`;
-        
-        let levelClass = 'terminal-level-info';
-        if(level === 'WARN') levelClass = 'terminal-level-warn';
-        if(level === 'ERROR') levelClass = 'terminal-level-err';
+    const pad2 = (n) => String(n).padStart(2, '0');
 
-        const line = document.createElement('div');
-        line.className = 'terminal-line';
-        
-        // Escape HTML to prevent XSS
-        const escapeHtml = (text) => {
-            const div = document.createElement('div');
-            div.innerText = text;
-            return div.innerHTML;
+    // Date, time and milliseconds of a line in the browser time zone
+    function browserStamp(d) {
+        return {
+            date: `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`,
+            time: `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`,
+            ms: String(d.getMilliseconds()).padStart(3, '0'),
         };
+    }
 
-        line.innerHTML = `<span class="terminal-time">${timeStr}</span><span class="${levelClass}">[${level}]</span> <span class="terminal-msg">${escapeHtml(msg)}</span>`;
-        
-        terminalOutput.appendChild(line);
-        terminalOutput.scrollTop = terminalOutput.scrollHeight;
+    // Time of a board line: the field board_time when the board has the time (US-118,
+    // "2026-11-05T09:12:03.007+01:00", time zone of Board Settings) taken as text, since a
+    // Date would bring it back to the browser zone; else its uptime turned into the browser
+    // clock (issue #60); else the time it was received
+    function logStamp(entry, uptimeMs, receivedAt) {
+        if (typeof entry.board_time === 'string') {
+            const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.(\d{3}))?/.exec(entry.board_time);
+            if (m) return { date: m[1], time: m[2], ms: m[3] || '000' };
+        }
+        if (Number.isFinite(uptimeMs) && typeof entry.time === 'number') {
+            return browserStamp(new Date(receivedAt - Math.max(0, uptimeMs - entry.time)));
+        }
+        return browserStamp(new Date(receivedAt));
+    }
+
+    // Draws the entries with one DOM append and keeps at most LOG_MAX_LINES (US-128). The view
+    // follows the new lines only when the user is already at the bottom
+    function renderLogEntries(entries) {
+        if (!terminalOutput || entries.length === 0) return;
+        const el = terminalOutput;
+        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 4;
+        const fragment = document.createDocumentFragment();
+        for (const e of entries) {
+            let levelClass = 'terminal-level-info';
+            if (e.level === 'WARN') levelClass = 'terminal-level-warn';
+            if (e.level === 'ERROR') levelClass = 'terminal-level-err';
+            const line = document.createElement('div');
+            line.className = 'terminal-line';
+            const time = document.createElement('span');
+            time.className = 'terminal-time';
+            time.textContent = `[${e.date} ${e.time}]`;
+            const level = document.createElement('span');
+            level.className = levelClass;
+            level.textContent = `[${e.level}]`;
+            const msg = document.createElement('span');
+            msg.className = 'terminal-msg';
+            msg.textContent = e.msg;
+            line.append(time, level, ' ', msg);
+            fragment.appendChild(line);
+        }
+        el.appendChild(fragment);
+        for (const e of entries) logEntries.push(e);
+
+        const excess = logEntries.length - LOG_MAX_LINES;
+        if (excess > 0) {
+            // Read only when the view must stay: each read lays out the whole terminal
+            const before = atBottom ? 0 : el.scrollHeight;
+            logEntries.splice(0, excess);
+            for (let i = 0; i < excess && el.firstElementChild; i++) el.firstElementChild.remove();
+            // The lines above the view are gone: the view moves up by their height
+            if (!atBottom) el.scrollTop -= before - el.scrollHeight;
+        }
+        if (atBottom) el.scrollTop = el.scrollHeight;
+    }
+
+    function logEntry(level, msg, stamp) {
+        return { level, msg, ...stamp };
+    }
+
+    // A line written by the page; stamp: time of the board line it stands for, else now
+    function addLogEntry(level, msg, stamp) {
+        renderLogEntries([logEntry(level, msg, stamp || browserStamp(new Date()))]);
     }
 
     let lastLogId = 0;
     let lastUptimeMs = null;
-
-    // US-118: "hh:mm:ss" of the field board_time ("2026-11-05T09:12:03.007+01:00", time zone
-    // of Board Settings), taken as text: a Date would bring it back to the browser zone
-    function boardTimeText(entry) {
-        if (typeof entry.board_time !== 'string') return null;
-        const m = /T(\d{2}):(\d{2}):(\d{2})/.exec(entry.board_time);
-        return m ? `${m[1]}:${m[2]}:${m[3]}` : null;
-    }
+    // US-128: true after the first list; before it, the board buffer is the starting point
+    // and the lines it no longer has are not "lost"
+    let logsFollowing = false;
 
     // US-065: one in-flight flag per poll loop, so a slow request delays only its own
     // loop (a shared flag skipped the first system-status poll behind /api/ups-vars)
     let logsInFlight = false;
 
+    // One GET /api/logs, only the lines after the id when it is not 0 (US-128): the list, the
+    // board uptime when it was built (X-Uptime-Ms) and when it arrived. null on a failed
+    // request or an answer that is not a list
+    async function requestLogs(after) {
+        const response = await apiFetch(after > 0 ? `/api/logs?after=${after}` : '/api/logs');
+        if (!response.ok) return null;
+        const rows = await response.json();
+        if (!Array.isArray(rows)) return null;
+        const uptimeHeader = response.headers.get('X-Uptime-Ms');
+        return {
+            rows: rows.filter(r => r && typeof r.id === 'number'),
+            uptimeMs: uptimeHeader !== null ? Number(uptimeHeader) : NaN,
+            receivedAt: Date.now(),
+        };
+    }
+
+    // US-128: runs on every tab of the UI while Auto-refresh is on, so the page keeps all the
+    // lines while it stays open
     async function fetchLogs() {
         if (sessionExpired) return;
-        if (!document.getElementById('content-logs').classList.contains('active')) return;
         if (logsInFlight) return;
-        
+
         logsInFlight = true;
         try {
-            const response = await apiFetch('/api/logs');
-            if (response.ok) {
-                const logs = await response.json();
-                const receivedAt = Date.now();
-                // Device uptime when the list was built: entry time (millis) -> wall clock
-                const uptimeHeader = response.headers.get('X-Uptime-Ms');
-                const uptimeMs = uptimeHeader !== null ? Number(uptimeHeader) : NaN;
+            let list = await requestLogs(lastLogId);
+            if (!list) return;
 
-                // After a device restart the IDs start again from 1 (issue #60)
-                const restarted = (Number.isFinite(uptimeMs) && lastUptimeMs !== null && uptimeMs < lastUptimeMs) ||
-                    (logs.length > 0 && logs[logs.length - 1].id < lastLogId);
-                if (Number.isFinite(uptimeMs)) lastUptimeMs = uptimeMs;
-                if (restarted) {
-                    addLogEntry('WARN', 'Device restarted');
-                    lastLogId = 0;
-                }
-
-                let maxId = lastLogId;
-                for (let i = 0; i < logs.length; i++) {
-                    if (logs[i].id > lastLogId) {
-                        // Board time when the board has it (US-118), else the browser clock
-                        const timeText = boardTimeText(logs[i]);
-                        const when = !timeText && Number.isFinite(uptimeMs) && typeof logs[i].time === 'number'
-                            ? new Date(receivedAt - Math.max(0, uptimeMs - logs[i].time))
-                            : undefined;
-                        addLogEntry(logs[i].level, logs[i].msg, when, timeText);
-                        if (logs[i].id > maxId) {
-                            maxId = logs[i].id;
-                        }
-                    }
-                }
-                lastLogId = maxId;
+            // After a device restart the IDs start again from 1 (issue #60)
+            const uptimeDropped = Number.isFinite(list.uptimeMs) && lastUptimeMs !== null && list.uptimeMs < lastUptimeMs;
+            const rows = list.rows;
+            const restarted = uptimeDropped || (rows.length > 0 && rows[rows.length - 1].id < lastLogId);
+            if (restarted && uptimeDropped && lastLogId > 0) {
+                // The new boot may already be past lastLogId: ?after gave only part of it
+                list = await requestLogs(0);
+                if (!list) return;
             }
+            if (Number.isFinite(list.uptimeMs)) lastUptimeMs = list.uptimeMs;
+
+            const base = restarted ? 0 : lastLogId;
+            const fresh = list.rows.filter(r => r.id > base);
+            const stamps = fresh.map(r => logStamp(r, list.uptimeMs, list.receivedAt));
+            // The lines of the page take the time of the board line that follows them
+            const pageStamp = stamps.length > 0 ? stamps[0] : browserStamp(new Date(list.receivedAt));
+
+            const batch = [];
+            if (restarted) batch.push(logEntry('WARN', 'Device restarted', pageStamp));
+            if (logsFollowing && fresh.length > 0 && fresh[0].id > base + 1) {
+                batch.push(logEntry('WARN', `${fresh[0].id - base - 1} lines lost`, pageStamp));
+            }
+            fresh.forEach((r, i) => batch.push(logEntry(String(r.level), String(r.msg ?? ''), stamps[i])));
+            renderLogEntries(batch);
+
+            lastLogId = fresh.reduce((max, r) => Math.max(max, r.id), base);
+            logsFollowing = true;
         } catch (error) {
             console.error('Error fetching logs:', error);
         } finally {

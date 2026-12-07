@@ -23,8 +23,9 @@ public:
     // that a logging task may hold
     typedef bool (*BoardTimeFn)(void* ctx, uint32_t row_uptime_ms, uint32_t list_uptime_ms, char* out,
                                 size_t len);
-    // [{id, time, level, msg}], plus "board_time" on each line when fn gives it
-    static String getLogsJSON(BoardTimeFn fn = nullptr, void* ctx = nullptr);
+    // [{id, time, level, msg}], plus "board_time" on each line when fn gives it. after: only
+    // the lines with a higher id, or every line when it is 0 or from a previous boot (US-128)
+    static String getLogsJSON(BoardTimeFn fn = nullptr, void* ctx = nullptr, uint32_t after = 0);
 
     // A change of the remote logging itself (enabled, minimum level changed): logged
     // like any line, and sent to the remote outputs past their minimum level and rate

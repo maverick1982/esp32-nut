@@ -5,6 +5,7 @@
 #include "SyslogFormat.h"
 #include "SyslogSettings.h"
 #include "SyslogChange.h"
+#include "LogSince.h"
 
 // Logging core (issue #69): levels, syslog format, per-output filter, syslog settings
 
@@ -394,8 +395,60 @@ void test_long_message_with_time_is_cut(void) {
     }
 }
 
+// --- Lines after an id (US-128) ---
+
+void test_after_parse_accepts_decimal_ids(void) {
+    uint32_t v = 7;
+    TEST_ASSERT_TRUE(parseLogsAfter("0", v));
+    TEST_ASSERT_EQUAL_UINT32(0, v);
+    TEST_ASSERT_TRUE(parseLogsAfter("42", v));
+    TEST_ASSERT_EQUAL_UINT32(42, v);
+    TEST_ASSERT_TRUE(parseLogsAfter("4294967295", v));
+    TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, v);
+}
+
+void test_after_parse_rejects_anything_else_and_keeps_the_value(void) {
+    const char* bad[] = { "4294967296", "99999999999999999999", "", "-1", "+1", " 1", "1 ", "1a", "abc" };
+    for (const char* s : bad) {
+        uint32_t v = 7;
+        TEST_ASSERT_FALSE_MESSAGE(parseLogsAfter(s, v), s);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(7, v, s);
+    }
+    uint32_t v = 7;
+    TEST_ASSERT_FALSE(parseLogsAfter(nullptr, v));
+    TEST_ASSERT_EQUAL_UINT32(7, v);
+}
+
+void test_after_zero_wants_every_line(void) {
+    for (uint32_t id = 1; id <= 50; id++) TEST_ASSERT_TRUE(logRowWanted(id, 0, 51));
+}
+
+void test_after_an_id_wants_only_newer_lines(void) {
+    TEST_ASSERT_TRUE(logRowWanted(31, 30, 51));
+    TEST_ASSERT_TRUE(logRowWanted(50, 30, 51));
+    TEST_ASSERT_FALSE(logRowWanted(30, 30, 51));
+    TEST_ASSERT_FALSE(logRowWanted(29, 30, 51));
+}
+
+void test_after_the_last_id_wants_nothing(void) {
+    for (uint32_t id = 1; id <= 50; id++) TEST_ASSERT_FALSE(logRowWanted(id, 50, 51));
+}
+
+void test_after_an_id_of_a_previous_boot_wants_every_line(void) {
+    // The board restarted: ids start again from 1, the client still has 120
+    for (uint32_t id = 1; id <= 7; id++) TEST_ASSERT_TRUE(logRowWanted(id, 120, 8));
+    // Boundary: an id the board has not written yet
+    TEST_ASSERT_TRUE(logRowWanted(3, 8, 8));
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
+    RUN_TEST(test_after_parse_accepts_decimal_ids);
+    RUN_TEST(test_after_parse_rejects_anything_else_and_keeps_the_value);
+    RUN_TEST(test_after_zero_wants_every_line);
+    RUN_TEST(test_after_an_id_wants_only_newer_lines);
+    RUN_TEST(test_after_the_last_id_wants_nothing);
+    RUN_TEST(test_after_an_id_of_a_previous_boot_wants_every_line);
     RUN_TEST(test_without_time_the_format_is_unchanged);
     RUN_TEST(test_rfc3164_with_time_and_hostname);
     RUN_TEST(test_rfc3164_two_digit_day);
