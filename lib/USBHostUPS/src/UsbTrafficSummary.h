@@ -24,15 +24,59 @@ struct UsbTrafficCounts {
         return input || in_packets || get_ok || get_failed || diag_empty || port_cycles ||
                ep0_cancels || qx_ok || qx_failed;
     }
+
+    /** @brief Errors of the link; the empty answers of the export read are not errors. */
+    bool errors() const { return get_failed || qx_failed || port_cycles || ep0_cancels; }
+
+    void add(const UsbTrafficCounts& o) {
+        input += o.input;
+        in_packets += o.in_packets;
+        get_ok += o.get_ok;
+        get_failed += o.get_failed;
+        diag_empty += o.diag_empty;
+        port_cycles += o.port_cycles;
+        ep0_cancels += o.ep0_cancels;
+        qx_ok += o.qx_ok;
+        qx_failed += o.qx_failed;
+    }
 };
 
 /**
- * @brief The "[USB] Last N s: ..." traffic summary line.
+ * @brief The "[USB] Last N s: ..." traffic summary line and when it is written (US-165).
  *
- * Pure logic, so it runs in the native unit tests.
+ * Pure logic, so it runs in the native unit tests. The counters of every minute add up;
+ * the line is due at the end of the first minute with traffic after the boot, at the end
+ * of every minute with an error, and otherwise once an hour. N is the seconds the line
+ * sums up. Without traffic or errors there is no line and the sum starts again, as the
+ * minute line did before. Times are millis(): unsigned differences, correct across the wrap.
  */
 class UsbTrafficSummary {
 public:
+    static const uint32_t REMINDER_MS = 60UL * 60UL * 1000UL;
+
+    /** @brief Adds the counters of the minute just ended; true when the line is due now. */
+    bool endMinute(const UsbTrafficCounts& minute, uint32_t now) {
+        _totals.add(minute);
+        if (!_totals.any()) {
+            _since = now;
+            return false;
+        }
+        return _first || minute.errors() || (uint32_t)(now - _since) >= REMINDER_MS;
+    }
+
+    /** @brief Counters since the last line. */
+    const UsbTrafficCounts& totals() const { return _totals; }
+
+    /** @brief Seconds since the last line: the N of "[USB] Last N s". */
+    uint32_t seconds(uint32_t now) const { return (uint32_t)(now - _since) / 1000UL; }
+
+    /** @brief The line was written: the sum starts again. */
+    void written(uint32_t now) {
+        _totals = UsbTrafficCounts();
+        _since = now;
+        _first = false;
+    }
+
     /**
      * @brief "[USB] Last N s: I INPUT reports (P packets), G GET_REPORT ok, F failed", then
      * the empty answers of the export read, the USB port power cycles, the EP0 cancels and
@@ -67,6 +111,11 @@ public:
         }
         return n;
     }
+
+private:
+    UsbTrafficCounts _totals;
+    uint32_t _since = 0;  // the boot, then the last line (or the last empty minute)
+    bool _first = true;
 };
 
 #endif // USB_TRAFFIC_SUMMARY_H

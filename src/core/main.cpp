@@ -5,6 +5,7 @@
 #include "core/crash_diag.h"
 #include "core/mem_diag.h"
 #include "core/task_stack_probe.h"
+#include "core/diag_log_policy.h"
 #include "core/chip_temperature.h"
 #include "core/driver_var_store.h"
 #include <Preferences.h>
@@ -142,6 +143,29 @@ static void logUpsStatusLine(const UpsStatusSample& s, uint32_t now) {
     UpsStatusLine::format(s, line, sizeof(line));
     AppLogger::log("INFO", "%s", line);
     ups_status_line.written(s, now);
+}
+
+// [DIAG] Stack free and [DIAG] Heap only on a new minimum, plus a reminder (US-165)
+static StackLogPolicy stack_log_policy;
+static HeapLogPolicy heap_log_policy;
+static HourlyThrottle stack_snapshot_warning;
+
+static void logStackAndHeap(uint32_t now) {
+    TaskStackReading r[TASK_STACKS_COUNT];
+    if (!TaskStackProbe::read(r)) {
+        if (stack_snapshot_warning.take(now)) TaskStackProbe::logSnapshotFailed("60 s");
+    } else if (stack_log_policy.due(r, now)) {
+        // Every watched task in one line (US-152)
+        TaskStackProbe::logReadings("60 s", r);
+        stack_log_policy.written(r, now);
+    }
+    const uint32_t min_free = esp_get_minimum_free_heap_size();
+    if (heap_log_policy.due(min_free, now)) {
+        AppLogger::log("INFO", "[DIAG] Heap: free %u, min free %u, largest block %u bytes",
+                       (unsigned)esp_get_free_heap_size(), (unsigned)min_free,
+                       (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        heap_log_policy.written(min_free, now);
+    }
 }
 
 static void checkUpsLog(uint32_t now) {
@@ -561,15 +585,11 @@ void loop() {
         checkUpsLog(now);
     }
 
-    // Monitoraggio diagnostico stack (ogni 60 secondi)
+    // Stack and heap checked every 60 s, logged only on a new minimum or once an hour (US-165)
     static uint32_t last_stack_log = 0;
     if (now - last_stack_log >= 60000) {
         last_stack_log = now;
-        // Every watched task in one line (US-152)
-        TaskStackProbe::log("60 s");
-        AppLogger::log("INFO", "[DIAG] Heap: free %u, min free %u, largest block %u bytes",
-                       (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(),
-                       (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        logStackAndHeap(now);
     }
 
     // Aggiornamento stato LED diagnostico

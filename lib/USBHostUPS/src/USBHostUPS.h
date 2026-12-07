@@ -19,6 +19,7 @@
 #include "DescriptorRetry.h"
 #include "InputErrorBackoff.h"
 #include "OnlineDischargeLog.h"
+#include "UsbTrafficSummary.h"
 #include "DriverVarStore.h"
 #include "DiagSweep.h"
 #include "EnumWatchdog.h"
@@ -542,6 +543,8 @@ private:
     StuckCancelPolicy _stuck_cancel;
     uint32_t _stat_ep0_cancels = 0;       // EP0 cancels since the boot (not reset by logStats)
     uint32_t _stat_ep0_cancels_win = 0;   // EP0 cancels of the traffic summary
+    // The minutes add up: the line on errors or once an hour (US-165)
+    UsbTrafficSummary _traffic_summary;
     bool _ep0_cancel_ok = false;
     usb_device_handle_t _ep0_dev = nullptr;
     uint8_t _ep0_ep_in = 0;

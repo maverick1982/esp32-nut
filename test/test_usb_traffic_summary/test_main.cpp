@@ -98,6 +98,111 @@ void test_format_truncates_short_buffer(void) {
     TEST_ASSERT_EQUAL_STRING_LEN("[USB] Last 60 s", line, 15);
 }
 
+// US-165: the line at the end of the first minute, of every minute with an error, otherwise
+// the counters add up and the line comes once an hour
+
+static const uint32_t MIN = 60UL * 1000UL;
+static const uint32_t HOUR = 60UL * MIN;
+
+static UsbTrafficCounts quietMinute() {
+    UsbTrafficCounts c;
+    c.get_ok = 214;
+    return c;
+}
+
+// First line at the end of the first minute after the boot (time 0)
+static UsbTrafficSummary afterFirstLine() {
+    UsbTrafficSummary s;
+    TEST_ASSERT_TRUE(s.endMinute(quietMinute(), MIN));
+    s.written(MIN);
+    return s;
+}
+
+void test_first_minute_with_traffic_is_due(void) {
+    UsbTrafficSummary s;
+    TEST_ASSERT_TRUE(s.endMinute(quietMinute(), MIN));
+    TEST_ASSERT_EQUAL_UINT32(60, s.seconds(MIN));
+    TEST_ASSERT_EQUAL_UINT32(214, s.totals().get_ok);
+}
+
+void test_quiet_minutes_add_up_until_the_hour(void) {
+    UsbTrafficSummary s = afterFirstLine();
+    uint32_t t = MIN;
+    for (int i = 1; i < 60; i++) {
+        t += MIN;
+        TEST_ASSERT_FALSE(s.endMinute(quietMinute(), t));
+    }
+    t += MIN;
+    TEST_ASSERT_TRUE(s.endMinute(quietMinute(), t));
+    TEST_ASSERT_EQUAL_UINT32(3600, s.seconds(t));
+    TEST_ASSERT_EQUAL_UINT32(60 * 214, s.totals().get_ok);
+}
+
+void test_written_clears_the_totals(void) {
+    UsbTrafficSummary s = afterFirstLine();
+    TEST_ASSERT_EQUAL_UINT32(0, s.totals().get_ok);
+    TEST_ASSERT_FALSE(s.endMinute(quietMinute(), 2 * MIN));
+    TEST_ASSERT_EQUAL_UINT32(214, s.totals().get_ok);
+}
+
+void test_failed_get_report_is_due_with_counters_since_last_line(void) {
+    UsbTrafficSummary s = afterFirstLine();
+    TEST_ASSERT_FALSE(s.endMinute(quietMinute(), 2 * MIN));
+    TEST_ASSERT_FALSE(s.endMinute(quietMinute(), 3 * MIN));
+    UsbTrafficCounts bad = quietMinute();
+    bad.get_failed = 1;
+    TEST_ASSERT_TRUE(s.endMinute(bad, 4 * MIN));
+    TEST_ASSERT_EQUAL_UINT32(180, s.seconds(4 * MIN));
+    TEST_ASSERT_EQUAL_UINT32(3 * 214, s.totals().get_ok);
+    TEST_ASSERT_EQUAL_UINT32(1, s.totals().get_failed);
+}
+
+void test_each_error_kind_is_due(void) {
+    for (int kind = 0; kind < 4; kind++) {
+        UsbTrafficSummary s = afterFirstLine();
+        UsbTrafficCounts c = quietMinute();
+        if (kind == 0) c.qx_failed = 1;
+        if (kind == 1) c.port_cycles = 1;
+        if (kind == 2) c.ep0_cancels = 1;
+        if (kind == 3) c.get_failed = 2;
+        TEST_ASSERT_TRUE(s.endMinute(c, 2 * MIN));
+    }
+}
+
+void test_export_empty_answers_are_not_errors(void) {
+    UsbTrafficSummary s = afterFirstLine();
+    UsbTrafficCounts c = quietMinute();
+    c.diag_empty = 12;
+    TEST_ASSERT_FALSE(s.endMinute(c, 2 * MIN));
+    TEST_ASSERT_EQUAL_UINT32(12, s.totals().diag_empty);
+}
+
+void test_minute_without_traffic_writes_nothing_and_restarts(void) {
+    UsbTrafficSummary s = afterFirstLine();
+    UsbTrafficCounts none;
+    TEST_ASSERT_FALSE(s.endMinute(none, HOUR + MIN));
+    TEST_ASSERT_EQUAL_UINT32(0, s.seconds(HOUR + MIN));
+    TEST_ASSERT_FALSE(s.endMinute(quietMinute(), HOUR + 2 * MIN));
+    TEST_ASSERT_EQUAL_UINT32(60, s.seconds(HOUR + 2 * MIN));
+}
+
+void test_first_line_waits_for_traffic(void) {
+    UsbTrafficSummary s;
+    UsbTrafficCounts none;
+    TEST_ASSERT_FALSE(s.endMinute(none, MIN));
+    TEST_ASSERT_TRUE(s.endMinute(quietMinute(), 2 * MIN));
+    TEST_ASSERT_EQUAL_UINT32(60, s.seconds(2 * MIN));
+}
+
+void test_hour_across_millis_wrap(void) {
+    UsbTrafficSummary s;
+    s.endMinute(quietMinute(), 0xFFFFF000UL);
+    s.written(0xFFFFF000UL);
+    TEST_ASSERT_FALSE(s.endMinute(quietMinute(), 0x00010000UL));
+    TEST_ASSERT_TRUE(s.endMinute(quietMinute(), 0xFFFFF000UL + HOUR));
+    TEST_ASSERT_EQUAL_UINT32(3600, s.seconds(0xFFFFF000UL + HOUR));
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_format_base_line);
@@ -109,5 +214,14 @@ int main(int argc, char** argv) {
     RUN_TEST(test_format_all_suffixes);
     RUN_TEST(test_any_traffic);
     RUN_TEST(test_format_truncates_short_buffer);
+    RUN_TEST(test_first_minute_with_traffic_is_due);
+    RUN_TEST(test_quiet_minutes_add_up_until_the_hour);
+    RUN_TEST(test_written_clears_the_totals);
+    RUN_TEST(test_failed_get_report_is_due_with_counters_since_last_line);
+    RUN_TEST(test_each_error_kind_is_due);
+    RUN_TEST(test_export_empty_answers_are_not_errors);
+    RUN_TEST(test_minute_without_traffic_writes_nothing_and_restarts);
+    RUN_TEST(test_first_line_waits_for_traffic);
+    RUN_TEST(test_hour_across_millis_wrap);
     return UNITY_END();
 }
