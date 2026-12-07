@@ -52,6 +52,13 @@ public:
     virtual void writableVariables(const UPSData& data, std::vector<NutTable::RWVariable>& out) const {}
 
     /**
+     * @brief Maximum length of a STRING variable (US-071): the info_len that usbhid-ups gives
+     * as aux to every row with ST_FLAG_STRING (usbhid-ups.c:2502-2507). false for a variable
+     * without ST_FLAG_STRING, which upsd types as NUMBER, or without a row.
+     */
+    virtual bool stringLength(const char* name, uint8_t& len) const { return false; }
+
+    /**
      * @brief Keeps the value of a driver-side variable of the NUT table (HU_FLAG_ABSENT rows
      * such as outlet.desc), like dstate_setinfo() in setvar(). setup() forgets it: the host
      * sets it again after every setup().

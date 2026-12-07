@@ -66,6 +66,9 @@ public:
     virtual CommandResult executeCommand(const char* name, const char* param = nullptr) = 0;
     // Variables a NUT client may write (LIST RW), sorted as upsd; empty without a UPS (US-066)
     virtual std::vector<NutTable::RWVariable> getWritableVariables() const { return {}; }
+    // Maximum length of a STRING variable, as aux of GET TYPE (US-071); false for the
+    // variables upsd types as NUMBER, and without a UPS
+    virtual bool stringLength(const char* name, uint8_t& len) const { return false; }
     /**
      * Runs a NUT SET VAR (US-067) with the plan of the driver (IUPSDriver::planSet): a HID
      * write followed by a read back of the report, or a driver-side value saved first. Name

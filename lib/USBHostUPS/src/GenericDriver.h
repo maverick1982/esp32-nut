@@ -50,6 +50,7 @@ public:
     bool initialPollDone() const override { return _first_full_done; }
     void postDecode(IHidTransport* host, uint8_t report_id, uint8_t report_type, const uint8_t *data, size_t length, UPSData& ups_data) override;
     void writableVariables(const UPSData& data, std::vector<NutTable::RWVariable>& out) const override;
+    bool stringLength(const char* name, uint8_t& len) const override;
     NutTable::SetStatus planSet(const UPSData& data, const std::vector<HIDUsageDef>& usages,
                                 const char* name, const char* value, NutTable::SetPlan& plan) const override;
     void setDriverSideValue(const char* name, const char* value) override;

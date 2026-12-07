@@ -980,6 +980,20 @@ void GenericDriver::writableVariables(const UPSData& data, std::vector<NutTable:
     });
 }
 
+// The row that publishes the variable (the winner of the INIT rule) carries the flags that
+// usbhid-ups sets on the node (usbhid-ups.c:2502-2507)
+bool GenericDriver::stringLength(const char* name, uint8_t& len) const {
+    for (const auto& b : _nut_rows) {
+        if (b.role != NutTable::Bound::Role::ACTIVE) continue;
+        if (NutTable::isInternalRow(*b.info) || NutTable::isCommandRow(*b.info)) continue;
+        if (!NutTable::equalsIgnoreCase(b.info->info_type, name)) continue;
+        if (!(b.info->info_flags & NutTable::ST_FLAG_STRING)) return false;
+        len = b.info->info_len;
+        return true;
+    }
+    return false;
+}
+
 // setvar() of usbhid-ups.c:1167-1245, without the write: the host runs the plan (US-067)
 NutTable::SetStatus GenericDriver::planSet(const UPSData& data, const std::vector<HIDUsageDef>& usages,
                                            const char* name, const char* value, NutTable::SetPlan& plan) const {

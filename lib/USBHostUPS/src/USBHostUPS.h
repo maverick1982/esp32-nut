@@ -166,6 +166,7 @@ public:
     const HIDParser* getHIDParser() const override { return &_hid_parser; }
     String getActiveBeeperPath() const override;
     std::vector<NutTable::RWVariable> getWritableVariables() const override;
+    bool stringLength(const char* name, uint8_t& len) const override;
     bool writeUsage(const HIDUsageDef& def, uint32_t value) override;
     // Control of the attached driver (US-105), HidControl when there is none
     const IUpsControl& activeControl() const override;
