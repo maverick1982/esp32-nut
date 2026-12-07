@@ -280,6 +280,112 @@ test.describe('Time section: NTP server from DHCP (US-145)', () => {
   });
 });
 
+// US-164 (#191): with a static IP in use (network.static_ip of /api/config, enabled and not
+// paused) the board runs no DHCP client, so the DHCP option is disabled and keeps its value
+const STATIC_IP = {
+  enabled: true, ip: '192.168.1.50', mask: '255.255.255.0', gateway: '192.168.1.254', dns1: '1.1.1.1', dns2: '',
+};
+const DHCP_IP = { enabled: false, ip: '', mask: '', gateway: '', dns1: '', dns2: '' };
+
+const configWith = (staticIp: object) => ({
+  wifi: { ssid: 'lab', mode: 'STA' },
+  network: { type: 'wifi', links: ['wifi'], static_ip: staticIp },
+});
+
+test.describe('Time section (US-164): static IP', () => {
+  let mock: Mock;
+
+  test.beforeEach(async ({ page }) => {
+    mock = newMock();
+    mock.time = { ntp: true, server: 'pool.ntp.org', zone: 'UTC', dhcp: true };
+    mock.status = { state: 'waiting', server: 'pool.ntp.org', origin: 'configured', dhcp: 'none' };
+    await serveIndex(page);
+    await routeCommon(page);
+    await routeTime(page, mock);
+  });
+
+  // Registered after routeCommon: the last route of Playwright wins
+  async function routeConfig(page: Page, staticIp: object) {
+    await page.route('**/api/config', route => route.fulfill({ json: configWith(staticIp) }));
+  }
+
+  test('a static IP disables the option, keeps its value and saves it unchanged', async ({ page }) => {
+    await routeConfig(page, STATIC_IP);
+    await openBoard(page);
+    await expect(page.locator('#time-dhcp')).toBeDisabled();
+    await expect(page.locator('#time-dhcp')).toBeChecked();
+    // The disabled switch is dimmed: it does not look like an enabled one
+    await expect(page.locator('#time-form label.switch:has(#time-dhcp) .slider')).toHaveCSS('opacity', '0.45');
+    await expect(page.locator('#time-dhcp-static')).toBeVisible();
+    await expect(page.locator('#time-dhcp-static')).toHaveText('Not available with a static IP.');
+    await expect(page.locator('#time-source .main')).toHaveText('pool.ntp.org (configured)');
+    await expect(page.locator('#time-source .sub')).toHaveCount(0);
+
+    await page.locator('#time-zone').selectOption('Europe/Rome');
+    await page.locator('#btn-save-time').click();
+    await expect(page.locator('#time-result')).toContainText('Saved');
+    expect(mock.posts).toEqual([{ time: { ntp: true, server: 'pool.ntp.org', zone: 'Europe/Rome', dhcp: true } }]);
+    await expect(page.locator('#time-dhcp')).toBeDisabled();
+  });
+
+  test('with a static IP the option stays disabled when NTP is turned on', async ({ page }) => {
+    mock.time = { ntp: false, server: 'pool.ntp.org', zone: 'UTC', dhcp: true };
+    mock.status = { state: 'disabled' };
+    await routeConfig(page, STATIC_IP);
+    await openBoard(page);
+    await expect(page.locator('#time-dhcp')).toBeDisabled();
+    await expect(page.locator('#time-dhcp-static')).toBeVisible();
+
+    await page.locator('#time-form label.switch:has(#time-ntp)').click();
+    await expect(page.locator('#time-ntp')).toBeChecked();
+    await expect(page.locator('#time-dhcp')).toBeDisabled();
+    await expect(page.locator('#time-dhcp-static')).toBeVisible();
+  });
+
+  test('a static IP read after the time settings disables the option', async ({ page }) => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/config', async route => {
+      await held;
+      await route.fulfill({ json: configWith(STATIC_IP) });
+    });
+    await openBoard(page);
+    await expect(page.locator('#time-server')).toHaveValue('pool.ntp.org');
+    await expect(page.locator('#time-dhcp')).toBeEnabled();
+    await expect(page.locator('#time-source .sub')).toHaveText('DHCP gave no server');
+
+    release();
+    await expect(page.locator('#time-dhcp')).toBeDisabled();
+    await expect(page.locator('#time-dhcp-static')).toBeVisible();
+    await expect(page.locator('#time-source .sub')).toHaveCount(0);
+  });
+
+  test('a paused static IP (double reset) leaves the option enabled', async ({ page }) => {
+    mock.time = { ntp: true, server: 'pool.ntp.org', zone: 'UTC', dhcp: false };
+    await routeConfig(page, { ...STATIC_IP, paused: true });
+    await openBoard(page);
+    // /api/config was read: the Static IP section of the Network page shows its mode
+    await expect(page.locator('#static-ip-mode')).toHaveText('Static');
+    await expect(page.locator('#time-server')).toHaveValue('pool.ntp.org');
+    await expect(page.locator('#time-dhcp')).toBeEnabled();
+    await expect(page.locator('#time-dhcp-static')).toBeHidden();
+    await page.locator('#time-form label.switch:has(#time-dhcp)').click();
+    await expect(page.locator('#time-dhcp')).toBeChecked();
+  });
+
+  test('with DHCP the option is enabled as before', async ({ page }) => {
+    await routeConfig(page, DHCP_IP);
+    await openBoard(page);
+    await expect(page.locator('#static-ip-mode')).toHaveText('DHCP');
+    await expect(page.locator('#time-server')).toHaveValue('pool.ntp.org');
+    await expect(page.locator('#time-dhcp')).toBeEnabled();
+    await expect(page.locator('#time-dhcp')).toBeChecked();
+    await expect(page.locator('#time-form label.switch:has(#time-dhcp) .slider')).toHaveCSS('opacity', '1');
+    await expect(page.locator('#time-dhcp-static')).toBeHidden();
+    await expect(page.locator('#time-source .sub')).toHaveText('DHCP gave no server');
+  });
+});
+
 test.describe('Time section (US-117): expired session', () => {
   test('a 401 on GET /api/time goes to the login page', async ({ page }) => {
     await serveIndex(page);

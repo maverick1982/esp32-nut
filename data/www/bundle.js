@@ -1948,6 +1948,11 @@ document.addEventListener('DOMContentLoaded', () => {
             enabled: s.enabled === true,
             ip: s.ip || '', mask: s.mask || '', gateway: s.gateway || '', dns1: s.dns1 || '', dns2: s.dns2 || ''
         };
+        // US-164: the Time section disables the NTP server from DHCP while this session
+        // uses the static IP (paused: saved but not used, double reset)
+        document.dispatchEvent(new CustomEvent('static-ip-state', {
+            detail: { inUse: staticIpSaved.enabled && s.paused !== true }
+        }));
         const mode = document.getElementById('static-ip-mode');
         mode.textContent = staticIpSaved.enabled ? 'Static' : 'DHCP';
         mode.classList.toggle('custom', staticIpSaved.enabled);
@@ -4888,6 +4893,7 @@ document.addEventListener('DOMContentLoaded', () => {
         let timeLoadSeq = 0;
         let zonesKey = '';
         let timeTimers = [];
+        let staticIpInUse = false;  // US-164: "static-ip-state" of the Static IP section
 
         // Same rule as validNtpServer() of the firmware
         function validServer(h) {
@@ -4916,8 +4922,10 @@ document.addEventListener('DOMContentLoaded', () => {
             T('time-ntp').checked = on;
             T('time-ntp-state').textContent = on ? 'On' : 'Off';
             T('time-ntp-state').classList.toggle('on', on);
-            // US-145: the DHCP option needs NTP; it keeps its value while disabled
-            T('time-dhcp').disabled = !on;
+            // US-145: the DHCP option needs NTP, US-164: and a DHCP client (no static IP); it
+            // keeps its value while disabled
+            T('time-dhcp').disabled = !on || staticIpInUse;
+            T('time-dhcp-static').hidden = !staticIpInUse;
         }
 
         function setDhcpSwitch(on) {
@@ -4996,6 +5004,8 @@ document.addEventListener('DOMContentLoaded', () => {
             main.className = 'main';
             main.textContent = `${server} ${st.origin === 'dhcp' ? '(from DHCP)' : '(configured)'}`;
             el.appendChild(main);
+            // US-164: no DHCP note with a static IP, the board runs no DHCP client
+            if (staticIpInUse) return;
             const dhcpServer = typeof st.dhcp_server === 'string' ? st.dhcp_server : '';
             let note = '';
             if (st.dhcp === 'none') note = 'DHCP gave no server';
@@ -5126,6 +5136,12 @@ document.addEventListener('DOMContentLoaded', () => {
         T('time-server').addEventListener('input', edited);
         T('time-zone').addEventListener('change', edited);
         T('time-form').addEventListener('submit', saveTime);
+        // US-164: /api/config and /api/time answer in any order
+        document.addEventListener('static-ip-state', (e) => {
+            staticIpInUse = e.detail.inUse === true;
+            setSwitch(T('time-ntp').checked);
+            if (time) renderSource(time.status || {});
+        });
 
         // Every opening of the tab; then the state every 10 s while it is visible
         tabs.forEach(tab => tab.addEventListener('click', () => {

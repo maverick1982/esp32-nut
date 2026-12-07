@@ -1,0 +1,55 @@
+schema: archetipo/spec/v2
+code: US-164
+title: Interruttore "Use the NTP server from DHCP" disattivato con l'IP statico (#191)
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 2
+status: DONE
+body: |
+  #### US-164: Interruttore "Use the NTP server from DHCP" disattivato con l'IP statico (#191)
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 2 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente che ha assegnato alla scheda un IP statico,
+  voglio che la sezione Time mostri che il server NTP del DHCP non è disponibile,
+  in modo da non pensare che la scheda lo riceva dal router quando il client DHCP non è in esecuzione.
+
+  **Dimostrazione**
+  Su una ESP32-S3 con l'IP statico attivo si apre la sezione "Time". L'interruttore **Use the NTP server from DHCP** è grigio, accanto c'è la nota "Not available with a static IP" e la sorgente mostra `pool.ntp.org (configured)`, senza "DHCP gave no server". Se si salva un altro fuso orario, l'opzione resta salvata con il valore di prima. Si spegne l'IP statico dalla pagina Network e la scheda riparte in DHCP: l'interruttore torna attivo con lo stesso valore e, se è acceso, la scheda usa il server dell'option 42 come oggi. Dopo un doppio reset con l'IP statico in pausa, l'interruttore resta attivo.
+
+  **Criteri di Accettazione**
+  - [ ] Con `network.static_ip.enabled` vero e `paused` non vero in `/api/config`, l'interruttore è disattivato e mostra la nota "Not available with a static IP", anche con NTP spento.
+  - [ ] Mentre è disattivato, l'interruttore mostra il valore salvato, e il salvataggio della sezione Time lo invia invariato, come già succede con NTP spento (US-145).
+  - [ ] Le regole di oggi valgono quando l'IP statico è in pausa (doppio reset), quando si usa il DHCP o quando `network.static_ip` manca nella risposta: l'interruttore è attivo con NTP acceso.
+  - [ ] Con l'IP statico attivo, la riga della sorgente NTP non mostra "DHCP gave no server".
+  - [ ] Solo web UI: nessuna modifica al firmware né alle API. I test Playwright in `e2e/` coprono IP statico attivo, IP statico in pausa e DHCP.
+  - [ ] Fuori ambito: precompilare il form dell'IP statico con i dati DHCP (punto 2 di #191, declinato).
+
+  ## Rework Feedback
+
+  <!-- Added by request-changes. archetipo-plan converts each item into a Fix task. -->
+
+  - **data/www/bundle.css:775** — On the test board (S3, Eaton 3S) the disabled #time-dhcp switch looks the same as an enabled one (green, ON): there is no style for a disabled .switch, while the spec says the switch is grey. Add one generic rule next to the .switch rules, e.g. `.switch input:disabled + .slider { opacity: 0.45; cursor: not-allowed; }`, so every disabled switch is dimmed (this also fixes the NTP-off case of US-145). Do not use .board-row.is-disabled: it would dim the 'Not available with a static IP.' note too. Extend the Playwright test of the static IP case to check the dimmed slider (computed opacity), regenerate the embedded pages with scripts/embed_web.py.
+history:
+  - status: TODO
+    at: "2026-12-07T08:30:50Z"
+  - status: PLANNED
+    at: "2026-12-07T08:34:16Z"
+  - status: IN PROGRESS
+    at: "2026-12-07T08:36:53Z"
+  - status: REVIEW
+    at: "2026-12-07T08:46:39Z"
+  - status: TODO
+    at: "2026-12-07T09:07:23Z"
+  - status: PLANNED
+    at: "2026-12-07T09:09:17Z"
+  - status: IN PROGRESS
+    at: "2026-12-07T09:10:06Z"
+  - status: REVIEW
+    at: "2026-12-07T09:15:26Z"
+  - status: DONE
+    at: "2026-12-07T09:23:39Z"

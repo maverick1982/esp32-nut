@@ -794,6 +794,14 @@ input[readonly] {
     background-color: var(--success);
     box-shadow: 0 0 8px rgba(0, 255, 157, 0.8);
 }
+
+/* US-164: a disabled switch is dimmed (its value stays visible) */
+.switch input:disabled + .slider {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+/* The row of a .board-row.is-disabled is already dimmed: no second dimming */
+.board-row.is-disabled .switch input:disabled + .slider { opacity: 1; }
 /* OTA Update Styles */
 .ota-container {
     max-width: 500px;
@@ -5026,6 +5034,8 @@ body.auth-page {
                                         <span class="board-name">Use the NTP server from DHCP</span>
                                         <span class="board-hint">Option 42 of the router. The server below is used when
                                             DHCP gives none or it does not answer.</span>
+                                        <!-- US-164: shown while the session uses a static IP (no DHCP client) -->
+                                        <span class="board-hint" id="time-dhcp-static" hidden>Not available with a static IP.</span>
                                     </div>
                                     <div class="board-control led-toggle">
                                         <label class="switch">
@@ -7778,6 +7788,11 @@ document.addEventListener('DOMContentLoaded', () => {
             enabled: s.enabled === true,
             ip: s.ip || '', mask: s.mask || '', gateway: s.gateway || '', dns1: s.dns1 || '', dns2: s.dns2 || ''
         };
+        // US-164: the Time section disables the NTP server from DHCP while this session
+        // uses the static IP (paused: saved but not used, double reset)
+        document.dispatchEvent(new CustomEvent('static-ip-state', {
+            detail: { inUse: staticIpSaved.enabled && s.paused !== true }
+        }));
         const mode = document.getElementById('static-ip-mode');
         mode.textContent = staticIpSaved.enabled ? 'Static' : 'DHCP';
         mode.classList.toggle('custom', staticIpSaved.enabled);
@@ -10718,6 +10733,7 @@ document.addEventListener('DOMContentLoaded', () => {
         let timeLoadSeq = 0;
         let zonesKey = '';
         let timeTimers = [];
+        let staticIpInUse = false;  // US-164: "static-ip-state" of the Static IP section
 
         // Same rule as validNtpServer() of the firmware
         function validServer(h) {
@@ -10746,8 +10762,10 @@ document.addEventListener('DOMContentLoaded', () => {
             T('time-ntp').checked = on;
             T('time-ntp-state').textContent = on ? 'On' : 'Off';
             T('time-ntp-state').classList.toggle('on', on);
-            // US-145: the DHCP option needs NTP; it keeps its value while disabled
-            T('time-dhcp').disabled = !on;
+            // US-145: the DHCP option needs NTP, US-164: and a DHCP client (no static IP); it
+            // keeps its value while disabled
+            T('time-dhcp').disabled = !on || staticIpInUse;
+            T('time-dhcp-static').hidden = !staticIpInUse;
         }
 
         function setDhcpSwitch(on) {
@@ -10826,6 +10844,8 @@ document.addEventListener('DOMContentLoaded', () => {
             main.className = 'main';
             main.textContent = `${server} ${st.origin === 'dhcp' ? '(from DHCP)' : '(configured)'}`;
             el.appendChild(main);
+            // US-164: no DHCP note with a static IP, the board runs no DHCP client
+            if (staticIpInUse) return;
             const dhcpServer = typeof st.dhcp_server === 'string' ? st.dhcp_server : '';
             let note = '';
             if (st.dhcp === 'none') note = 'DHCP gave no server';
@@ -10956,6 +10976,12 @@ document.addEventListener('DOMContentLoaded', () => {
         T('time-server').addEventListener('input', edited);
         T('time-zone').addEventListener('change', edited);
         T('time-form').addEventListener('submit', saveTime);
+        // US-164: /api/config and /api/time answer in any order
+        document.addEventListener('static-ip-state', (e) => {
+            staticIpInUse = e.detail.inUse === true;
+            setSwitch(T('time-ntp').checked);
+            if (time) renderSource(time.status || {});
+        });
 
         // Every opening of the tab; then the state every 10 s while it is visible
         tabs.forEach(tab => tab.addEventListener('click', () => {
