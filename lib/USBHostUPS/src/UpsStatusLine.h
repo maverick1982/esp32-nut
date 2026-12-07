@@ -7,25 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 
-/**
- * @brief One reading of the values shown in the [UPS] status line (US-129).
- *
- * Every value has its own flag: a field the UPS does not serve stays out of the line
- * instead of showing an invented 0 or "--" (issue #100).
- */
-struct UpsStatusSample {
-    char status[48] = {};   // ups.status text, as the consumer interface gives it
-    bool hasCharge = false;
-    float charge = 0.0f;    // battery.charge, %
-    bool hasRuntime = false;
-    float runtime = 0.0f;   // battery.runtime, seconds
-    bool hasLoad = false;
-    float load = 0.0f;      // ups.load, %
-    bool hasInV = false;
-    float inV = 0.0f;       // input.voltage, V
-    bool hasOutV = false;
-    float outV = 0.0f;      // output.voltage, V
-};
+#include "BoundedText.h"
+#include "UpsStatusSample.h"
 
 /**
  * @brief When to write the [UPS] status line and how it reads (US-129).
@@ -77,7 +60,7 @@ public:
         if (out == nullptr || len == 0) return 0;
         out[0] = '\0';
         size_t n = 0;
-        append(out, len, n, "[UPS]");
+        boundedAppend(out, len, n, "[UPS]");
         bool first = true;
         char piece[32];
         if (s.status[0] != '\0') addPiece(out, len, n, first, s.status);
@@ -122,17 +105,9 @@ private:
         return false;
     }
 
-    static void append(char* out, size_t len, size_t& n, const char* text) {
-        if (n + 1 >= len) return;
-        int w = snprintf(out + n, len - n, "%s", text);
-        if (w < 0) return;
-        size_t room = len - n - 1;
-        n += ((size_t)w < room) ? (size_t)w : room;
-    }
-
     static void addPiece(char* out, size_t len, size_t& n, bool& first, const char* text) {
-        append(out, len, n, first ? " " : " | ");
-        append(out, len, n, text);
+        boundedAppend(out, len, n, first ? " " : " | ");
+        boundedAppend(out, len, n, text);
         first = false;
     }
 

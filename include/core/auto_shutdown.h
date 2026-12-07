@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+#include "UpsStatusTokens.h"
+
 /**
  * @brief When the board shuts the UPS down by itself on low battery (US-114).
  *
@@ -50,16 +52,7 @@ public:
 
     /** @brief status holds token as a whole word (never a part of another word). */
     static bool hasToken(const char* status, const char* token) {
-        if (!status || !token || !*token) return false;
-        const size_t n = strlen(token);
-        const char* p = status;
-        while (*p) {
-            while (*p == ' ') p++;
-            const char* start = p;
-            while (*p && *p != ' ') p++;
-            if ((size_t)(p - start) == n && strncmp(start, token, n) == 0) return true;
-        }
-        return false;
+        return upsStatusHasToken(status, token);
     }
 
     /** @brief On battery with low battery: OB and LB. */
