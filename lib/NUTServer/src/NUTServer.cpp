@@ -33,6 +33,7 @@
  */
 
 #include "NUTServer.h"
+#include <algorithm>
 #include <stdarg.h>
 #include <stdlib.h>
 #ifndef PIO_UNIT_TESTING
@@ -129,6 +130,22 @@ static bool instcmdTrackingStatus(CommandResult r, NutTable::SetStatus& out) {
 
 // Fallback text of upsd when cmdvartab has no entry (netget.c get_desc / get_cmddesc)
 static const char* NUT_DESC_UNAVAILABLE = "Description unavailable";
+
+// Prefix get_desc() strips before the lookup, for proxying drivers (netget.c:85-91)
+static const char* const UPSTREAM_PREFIX = "upstream.";
+
+// The type of a GET TYPE answer as get_type() builds it (netget.c:157-182): "RW", "ENUM",
+// then "STRING:<aux>" or, for any node without ST_FLAG_STRING, "NUMBER". usbhid-ups
+// declares no ranges, so "RANGE" never appears (US-071).
+static void formatType(char* buf, size_t size, bool rw, bool enumerated, bool isString, unsigned aux) {
+    const char* rwFlag = rw ? "RW " : "";
+    const char* enumFlag = enumerated ? "ENUM " : "";
+    if (isString) {
+        snprintf(buf, size, "%s%sSTRING:%u", rwFlag, enumFlag, aux);
+    } else {
+        snprintf(buf, size, "%s%sNUMBER", rwFlag, enumFlag);
+    }
+}
 
 NUTServer::NUTServer() : 
     _usb_ups(nullptr), 
@@ -668,37 +685,57 @@ void NUTServer::processCommand(Print& client, int slot, const String& cmdLine) {
             client.printf("BEGIN LIST VAR %s\n", upsName.c_str());
             if (_usb_ups) {
                 auto data = _usb_ups->getUPSData();
-                client.printf("VAR %s ups.status \"%s\"\n", upsName.c_str(), encodeValue(_usb_ups->getUPSStatusString().c_str()).c_str());
-                client.printf("VAR %s device.type \"ups\"\n", upsName.c_str());
-                for (const auto& a : DEVICE_ALIASES) {
-                    String value;
-                    if (resolveVar(data.get(), a[0], value)) {
-                        client.printf("VAR %s %s \"%s\"\n", upsName.c_str(), a[0], encodeValue(value.c_str()).c_str());
-                    }
+                // upsd keeps the variables in a tree ordered with strcasecmp (common/state.c:
+                // 112-131) and list_var() walks it in order (US-071). The lines point into the
+                // data (held under the lock until the end), the overrides and the strings
+                // below, all filled before the first pointer is taken.
+                struct VarLine { const char* name; const char* value; };
+                const size_t aliasCount = sizeof(DEVICE_ALIASES) / sizeof(DEVICE_ALIASES[0]);
+                const size_t overrideCount = _overrides ? _overrides->size() : 0;
+                String status = _usb_ups->getUPSStatusString();
+                String aliasValues[aliasCount];
+                bool aliasFound[aliasCount];
+                for (size_t i = 0; i < aliasCount; i++) {
+                    aliasFound[i] = resolveVar(data.get(), DEVICE_ALIASES[i][0], aliasValues[i]);
+                }
+                std::vector<String> paramNames;
+                paramNames.reserve(overrideCount);
+                for (size_t i = 0; i < overrideCount; i++) {
+                    paramNames.push_back(String(OVERRIDE_PARAM_PREFIX) + (*_overrides)[i].key);
+                }
+
+                std::vector<VarLine> lines;
+                lines.reserve(3 + aliasCount + data->getAll().size() + 2 * overrideCount);
+                lines.push_back({ "ups.status", status.c_str() });
+                lines.push_back({ "device.type", "ups" });
+                for (size_t i = 0; i < aliasCount; i++) {
+                    if (aliasFound[i]) lines.push_back({ DEVICE_ALIASES[i][0], aliasValues[i].c_str() });
                 }
                 // US-115: an override replaces the UPS value, under the name it was saved
                 // with (upstream creates the node before the driver sets it)
                 for (const auto& param : data->getAll()) {
                     if (isInternalStatusKey(param.key)) continue;
                     const NutOverride* o = findOverride(param.key.c_str());
-                    const String& name = o ? o->key : param.key;
-                    const String& value = o ? o->value : param.value;
-                    client.printf("VAR %s %s \"%s\"\n", upsName.c_str(), name.c_str(), encodeValue(value.c_str()).c_str());
+                    lines.push_back({ o ? o->key.c_str() : param.key.c_str(), o ? o->value.c_str() : param.value.c_str() });
                 }
-                if (_overrides) {
-                    // Then the variables the UPS does not report, in the order of the page
-                    // (the device.* aliases are already listed above)
-                    for (const auto& o : *_overrides) {
-                        String keyLower = o.key;
-                        keyLower.toLowerCase();
-                        if (data->hasKey(keyLower) || deviceAliasSource(keyLower)) continue;
-                        client.printf("VAR %s %s \"%s\"\n", upsName.c_str(), o.key.c_str(), encodeValue(o.value.c_str()).c_str());
+                for (size_t i = 0; i < overrideCount; i++) {
+                    const NutOverride& o = (*_overrides)[i];
+                    // The variables the UPS does not report (the device.* aliases are above)
+                    String keyLower = o.key;
+                    keyLower.toLowerCase();
+                    if (!data->hasKey(keyLower) && !deviceAliasSource(keyLower)) {
+                        lines.push_back({ o.key.c_str(), o.value.c_str() });
                     }
-                    for (const auto& o : *_overrides) {
-                        client.printf("VAR %s %s%s \"%s\"\n", upsName.c_str(), OVERRIDE_PARAM_PREFIX, o.key.c_str(), encodeValue(o.value.c_str()).c_str());
-                    }
+                    lines.push_back({ paramNames[i].c_str(), o.value.c_str() });
                 }
-                if (ignoreLbOn()) client.printf("VAR %s driver.flag.ignorelb \"enabled\"\n", upsName.c_str()); // US-158
+                if (ignoreLbOn()) lines.push_back({ "driver.flag.ignorelb", "enabled" }); // US-158
+
+                std::sort(lines.begin(), lines.end(), [](const VarLine& a, const VarLine& b) {
+                    return NutTable::compareIgnoreCase(a.name, b.name) < 0;
+                });
+                for (const VarLine& l : lines) {
+                    client.printf("VAR %s %s \"%s\"\n", upsName.c_str(), l.name, encodeValue(l.value).c_str());
+                }
             }
             client.printf("END LIST VAR %s\n", upsName.c_str());
             return;
@@ -990,35 +1027,66 @@ void NUTServer::processCommand(Print& client, int slot, const String& cmdLine) {
                 return;
             }
 
+            // ups_available() of get_type(), get_desc() and get_cmddesc() (US-071)
+            if (_usb_ups && _usb_ups->isDataStale()) {
+                client.print("ERR DATA-STALE\n");
+                return;
+            }
+
             if (subcmd == "TYPE") {
-                // netget.c get_type(): writable variables are "RW [ENUM] STRING:<len>"
-                // (US-066). The others still go out as quoted strings (US-071 will align
-                // them). Never answer a bare "RW": clients read the token after it as
-                // the type.
-                std::vector<NutTable::RWVariable> rw;
-                if (_usb_ups) rw = _usb_ups->getWritableVariables();
-                const NutTable::RWVariable* v = findWritable(rw, varName);
-                // US-115: an override takes the RW flag away (ST_FLAG_IMMUTABLE)
-                if (v && !findOverride(varName.c_str())) {
-                    client.printf("TYPE %s %s RW%s STRING:%u\n", upsName.c_str(), varName.c_str(),
-                                  v->enums.empty() ? "" : " ENUM", (unsigned)v->aux);
-                } else {
-                    client.printf("TYPE %s %s STRING:64\n", upsName.c_str(), varName.c_str());
+                // netget.c get_type(): the flags of the node (US-071). Without a UPS source
+                // there is no node, as in GET VAR
+                if (!_usb_ups) {
+                    client.print("ERR VAR-NOT-SUPPORTED\n");
+                    return;
                 }
+                // Read before the data lock is taken: both take it themselves
+                std::vector<NutTable::RWVariable> rw = _usb_ups->getWritableVariables();
+                uint8_t len = 0;
+                bool isString = _usb_ups->stringLength(varName.c_str(), len);
+                {
+                    auto data = _usb_ups->getUPSData();
+                    String varNameLower = varName;
+                    varNameLower.toLowerCase();
+                    String unused;
+                    if (!resolveVar(data.get(), varNameLower, unused)) {
+                        client.print("ERR VAR-NOT-SUPPORTED\n");
+                        return;
+                    }
+                }
+                const NutTable::RWVariable* v = findWritable(rw, varName);
+                char type[24];
+                if (findOverride(varName.c_str())) {
+                    // US-115: ST_FLAG_IMMUTABLE. dstate_setflags() leaves the node without
+                    // flags (dstate.c:1877-1880), while dstate_addenum() still adds the
+                    // enum values
+                    formatType(type, sizeof(type), false, v && !v->enums.empty(), false, 0);
+                } else if (v) {
+                    // Every writable variable is ST_FLAG_STRING (US-066)
+                    formatType(type, sizeof(type), true, !v->enums.empty(), true, v->aux);
+                } else {
+                    formatType(type, sizeof(type), false, false, isString, len);
+                }
+                client.printf("TYPE %s %s %s\n", upsName.c_str(), varName.c_str(), type);
             } else {
                 // DESC and CMDDESC share a shape. The texts are the cmdvartab ones:
-                // variables from the NUT table (US-066), commands from the command
+                // variables from NutTable::describe(), commands from the command
                 // catalog; upsd answers "Description unavailable" for the others
-                // (netget.c get_desc / get_cmddesc).
+                // (netget.c get_desc / get_cmddesc). No node lookup, as upstream.
                 const char* desc = nullptr;
                 if (subcmd == "CMDDESC") {
                     const UPSCommandInfo* info = UpsCommands::find(varName.c_str());
                     if (info) desc = info->description;
                 } else {
-                    desc = NutTable::describe(varName.c_str());
+                    // get_desc() strips "upstream." for the lookup only (netget.c:85-91)
+                    const char* lookup = varName.c_str();
+                    if (strncmp(lookup, UPSTREAM_PREFIX, strlen(UPSTREAM_PREFIX)) == 0) {
+                        lookup += strlen(UPSTREAM_PREFIX);
+                    }
+                    desc = NutTable::describe(lookup);
                     // US-115: the description of the NUT Server page, only where cmdvartab
                     // has none
-                    const NutOverride* o = desc ? nullptr : findOverride(varName.c_str());
+                    const NutOverride* o = desc ? nullptr : findOverride(lookup);
                     if (o && o->description.length() > 0) desc = o->description.c_str();
                 }
                 client.printf("%s %s %s \"%s\"\n", subcmd.c_str(),

@@ -2433,6 +2433,13 @@ std::vector<NutTable::RWVariable> USBHostUPS::getWritableVariables() const {
     return out;
 }
 
+bool USBHostUPS::stringLength(const char* name, uint8_t& len) const {
+    // _driver is deleted and its rows rebound under _mutex, as in getWritableVariables()
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    if (!_driver || !isConnected()) return false;
+    return _driver->stringLength(name, len);
+}
+
 void USBHostUPS::snapshotUSBDiagnostics(UsbDiagSnapshot& s) {
     std::lock_guard<std::recursive_mutex> lock(_mutex);
     s.firmware_version = FIRMWARE_VERSION;

@@ -4,6 +4,7 @@
 #include "BeeperLogic.h"
 #include <sstream>
 #include <algorithm>
+#include <map>
 
 // Mock per catturare l'output di Print
 class MemoryPrinter : public Print {
@@ -89,6 +90,16 @@ public:
     // Writable variables reported to LIST RW / GET TYPE / LIST ENUM (US-066)
     std::vector<NutTable::RWVariable> rw;
     std::vector<NutTable::RWVariable> getWritableVariables() const override { return rw; }
+    // STRING lengths reported to GET TYPE, by lower-case name (US-071)
+    std::map<std::string, uint8_t> strlens;
+    bool stringLength(const char* name, uint8_t& len) const override {
+        std::string key(name);
+        std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+        auto it = strlens.find(key);
+        if (it == strlens.end()) return false;
+        len = it->second;
+        return true;
+    }
     bool supportsBeeperToggle() const override { return beeperToggleSupported; }
 
     // SET VAR requests that passed the checks of the server, {name, value}, and the
@@ -166,6 +177,7 @@ void setUp(void) {
     mockHost.writes.clear();
     mockHost.failPaths.clear();
     mockHost.rw.clear();
+    mockHost.strlens.clear();
     mockHost.setResult = NutTable::SetStatus::OK;
     mockHost.sets.clear();
     mockHost.storeOnSet = false;
@@ -994,11 +1006,61 @@ void test_get_type_of_writable_variables(void) {
     server.processCommand(printer, 0, "GET TYPE testups input.sensitivity");
     TEST_ASSERT_EQUAL_STRING("TYPE testups input.sensitivity RW ENUM STRING:10\n", printer.getOutput().c_str());
 
-    // Read-only variables keep the previous answer (US-071 will align them)
+    // A read-only variable without ST_FLAG_STRING is a NUMBER (netget.c:174-182, US-071)
     printer.clear();
     mockHost.data.set("battery.charge", "100");
     server.processCommand(printer, 0, "GET TYPE testups battery.charge");
-    TEST_ASSERT_EQUAL_STRING("TYPE testups battery.charge STRING:64\n", printer.getOutput().c_str());
+    TEST_ASSERT_EQUAL_STRING("TYPE testups battery.charge NUMBER\n", printer.getOutput().c_str());
+}
+
+// ---- GET TYPE / GET DESC / GET CMDDESC as get_type(), get_desc(), get_cmddesc() (US-071) ----
+
+void test_get_type_of_read_only_variables(void) {
+    // ST_FLAG_STRING with info_len 20 (mge-hid device.country): STRING:<aux>
+    mockHost.data.set("device.country", "Europe");
+    mockHost.strlens["device.country"] = 20;
+    TEST_ASSERT_EQUAL_STRING("TYPE testups device.country STRING:20\n",
+                             request(0, "GET TYPE testups device.country").c_str());
+    // The name is looked up with strcasecmp and repeated as sent
+    TEST_ASSERT_EQUAL_STRING("TYPE testups DEVICE.COUNTRY STRING:20\n",
+                             request(0, "GET TYPE testups DEVICE.COUNTRY").c_str());
+
+    // Variables created without flags: status_commit(), device.type and the device.*
+    // copies of drivers/main.c
+    TEST_ASSERT_EQUAL_STRING("TYPE testups ups.status NUMBER\n",
+                             request(0, "GET TYPE testups ups.status").c_str());
+    TEST_ASSERT_EQUAL_STRING("TYPE testups device.type NUMBER\n",
+                             request(0, "GET TYPE testups device.type").c_str());
+    mockHost.data.set("ups.model", "Ellipse PRO");
+    TEST_ASSERT_EQUAL_STRING("TYPE testups device.model NUMBER\n",
+                             request(0, "GET TYPE testups device.model").c_str());
+}
+
+void test_get_type_checks_like_upsd(void) {
+    mockHost.data.set("battery.charge", "100");
+    // sstate_getnode() finds no node
+    TEST_ASSERT_EQUAL_STRING("ERR VAR-NOT-SUPPORTED\n", request(0, "GET TYPE testups no.such.var").c_str());
+    TEST_ASSERT_EQUAL_STRING("ERR UNKNOWN-UPS\n", request(0, "GET TYPE wrongups battery.charge").c_str());
+    // ups_available()
+    mockHost.stale = true;
+    TEST_ASSERT_EQUAL_STRING("ERR DATA-STALE\n", request(0, "GET TYPE testups battery.charge").c_str());
+    // Without a UPS source no node exists, as GET VAR
+    mockHost.stale = false;
+    server.begin({ "admin", "secret", "testups" }, nullptr, 3493);
+    TEST_ASSERT_EQUAL_STRING("ERR VAR-NOT-SUPPORTED\n", request(0, "GET TYPE testups battery.charge").c_str());
+}
+
+void test_get_desc_and_cmddesc_checks_like_upsd(void) {
+    mockHost.stale = true;
+    TEST_ASSERT_EQUAL_STRING("ERR DATA-STALE\n", request(0, "GET DESC testups ups.status").c_str());
+    TEST_ASSERT_EQUAL_STRING("ERR DATA-STALE\n", request(0, "GET CMDDESC testups load.off").c_str());
+    mockHost.stale = false;
+    // get_desc() strips "upstream." for the lookup and repeats the name as sent
+    TEST_ASSERT_EQUAL_STRING("DESC testups upstream.ups.status \"UPS status\"\n",
+                             request(0, "GET DESC testups upstream.ups.status").c_str());
+    // No node lookup: a variable the UPS does not have still gets its text
+    TEST_ASSERT_EQUAL_STRING("DESC testups ups.efficiency \"Efficiency of the UPS\"\n",
+                             request(0, "GET DESC testups ups.efficiency").c_str());
 }
 
 void test_list_enum_and_range(void) {
@@ -1056,16 +1118,14 @@ void test_get_desc_of_table_variables(void) {
 
 void test_get_desc_and_type(void) {
     server.processCommand(printer, 0, "GET DESC testups ups.status");
-    // Not a variable of the NUT table, whose descriptions are the only cmdvartab texts the
-    // bridge carries so far: upsd's fallback text (netget.c:98). upsd with the full
-    // cmdvartab answers "UPS status" (US-071).
-    TEST_ASSERT_EQUAL_STRING("DESC testups ups.status \"Description unavailable\"\n",
+    // Not a variable of the NUT table: the text still comes from cmdvartab (US-071)
+    TEST_ASSERT_EQUAL_STRING("DESC testups ups.status \"UPS status\"\n",
                              printer.getOutput().c_str());
 
     printer.clear();
     server.processCommand(printer, 0, "GET TYPE testups ups.status");
     std::string typeOut = printer.getOutput();
-    TEST_ASSERT_EQUAL_STRING("TYPE testups ups.status STRING:64\n", typeOut.c_str());
+    TEST_ASSERT_EQUAL_STRING("TYPE testups ups.status NUMBER\n", typeOut.c_str());
     // Clients read the token after "RW" as the type, so a bare RW would crash
     // them. ups.status is not writable.
     TEST_ASSERT_TRUE(typeOut.find("RW") == std::string::npos);
@@ -2380,7 +2440,7 @@ void test_override_adds_missing_variable(void) {
                              request(0, "GET VAR testups battery.date").c_str());
     std::string out = request(0, "LIST VAR testups");
     TEST_ASSERT_EQUAL(1, (int)countOf(out, "VAR testups battery.date "));
-    // After the UPS variables, before END
+    // In strcasecmp order among the UPS variables, before END (US-071)
     TEST_ASSERT_TRUE(out.find("VAR testups battery.date") > out.find("VAR testups battery.charge"));
     TEST_ASSERT_TRUE(out.find("VAR testups battery.date") < out.find("END LIST VAR testups"));
     // Without the override the variable is gone
@@ -2418,13 +2478,68 @@ void test_ignorelb_flag_published_when_on(void) {
     std::string out = request(0, "LIST VAR testups");
     TEST_ASSERT_EQUAL(1, (int)countOf(out, "VAR testups driver.flag.ignorelb \"enabled\"\n"));
     TEST_ASSERT_TRUE(out.find("driver.flag.ignorelb") < out.find("END LIST VAR testups"));
-    // With overrides too, after the driver.parameter.override.* lines
+    // With overrides too, in strcasecmp order: before the driver.parameter.override.* lines
+    // (US-071)
     useOverrides();
     addOverride("battery.charge.low", "40");
     out = request(0, "LIST VAR testups");
-    TEST_ASSERT_TRUE(out.find("driver.flag.ignorelb") > out.find("driver.parameter.override.battery.charge.low"));
+    TEST_ASSERT_TRUE(out.find("driver.flag.ignorelb") < out.find("driver.parameter.override.battery.charge.low"));
     server.setOverrides(nullptr);
     server.setIgnoreLb(nullptr);
+}
+
+// US-071: upsd keeps the variables in a tree ordered with strcasecmp (common/state.c:112-131)
+// and list_var() walks it in order
+void test_list_var_sorted_like_upsd(void) {
+    bool flag = true;
+    server.setIgnoreLb(&flag);
+    useOverrides();
+    mockHost.data.set("ups.load", "20");
+    mockHost.data.set("battery.charge", "95");
+    mockHost.data.set("input.voltage", "230");
+    mockHost.data.set("ups.model", "Ellipse");
+    mockHost.data.set("ups.mfr", "Eaton");
+    addOverride("battery.charge", "90");
+    addOverride("Custom.Note", "x");
+    TEST_ASSERT_EQUAL_STRING(
+        "BEGIN LIST VAR testups\n"
+        "VAR testups battery.charge \"90\"\n"
+        "VAR testups Custom.Note \"x\"\n"
+        "VAR testups device.mfr \"Eaton\"\n"
+        "VAR testups device.model \"Ellipse\"\n"
+        "VAR testups device.type \"ups\"\n"
+        "VAR testups driver.flag.ignorelb \"enabled\"\n"
+        "VAR testups driver.parameter.override.battery.charge \"90\"\n"
+        "VAR testups driver.parameter.override.Custom.Note \"x\"\n"
+        "VAR testups input.voltage \"230\"\n"
+        "VAR testups ups.load \"20\"\n"
+        "VAR testups ups.mfr \"Eaton\"\n"
+        "VAR testups ups.model \"Ellipse\"\n"
+        "VAR testups ups.status \"OL\"\n"
+        "END LIST VAR testups\n",
+        request(0, "LIST VAR testups").c_str());
+    server.setOverrides(nullptr);
+    server.setIgnoreLb(nullptr);
+}
+
+// list_rw() walks the same tree: the server keeps the order of the source, which
+// GenericDriver::writableVariables() sorts with strcasecmp
+void test_list_rw_keeps_source_order(void) {
+    mockHost.data.set("battery.charge.low", "20");
+    mockHost.data.set("input.sensitivity", "normal");
+    mockHost.data.set("ups.delay.shutdown", "20");
+    mockHost.rw = {
+        { "battery.charge.low", 10, {} },
+        { "input.sensitivity", 10, { "low", "normal", "high" } },
+        { "ups.delay.shutdown", 10, {}, true },
+    };
+    TEST_ASSERT_EQUAL_STRING(
+        "BEGIN LIST RW testups\n"
+        "RW testups battery.charge.low \"20\"\n"
+        "RW testups input.sensitivity \"normal\"\n"
+        "RW testups ups.delay.shutdown \"20\"\n"
+        "END LIST RW testups\n",
+        request(0, "LIST RW testups").c_str());
 }
 
 // US-158: off, the variable does not exist
@@ -2475,7 +2590,9 @@ void test_overridden_rw_variable_is_read_only(void) {
     std::string out = request(0, "LIST RW testups");
     TEST_ASSERT_TRUE(out.find("battery.charge.low") == std::string::npos);
     TEST_ASSERT_TRUE(out.find("RW testups input.sensitivity \"normal\"\n") != std::string::npos);
-    TEST_ASSERT_EQUAL_STRING("TYPE testups battery.charge.low STRING:64\n",
+    // ST_FLAG_IMMUTABLE: dstate_setflags() leaves the node without flags (dstate.c:1877-1880),
+    // so upsd sees neither RW nor STRING (US-071)
+    TEST_ASSERT_EQUAL_STRING("TYPE testups battery.charge.low NUMBER\n",
                              request(0, "GET TYPE testups battery.charge.low").c_str());
     TEST_ASSERT_EQUAL_STRING("TYPE testups input.sensitivity RW ENUM STRING:10\n",
                              request(0, "GET TYPE testups input.sensitivity").c_str());
@@ -2492,18 +2609,39 @@ void test_overridden_rw_variable_is_read_only(void) {
     server.setOverrides(nullptr);
 }
 
+// US-071: dstate_addenum() does not look at ST_FLAG_IMMUTABLE, so an overridden enum
+// variable keeps its ENUM list but has no flags: get_type() answers "ENUM NUMBER"
+void test_overridden_variable_type(void) {
+    setupWritable();
+    useOverrides();
+    addOverride("input.sensitivity", "high");
+    addOverride("battery.date", "2025-03-01");
+    mockHost.strlens["input.sensitivity"] = 10;
+    TEST_ASSERT_EQUAL_STRING("TYPE testups input.sensitivity ENUM NUMBER\n",
+                             request(0, "GET TYPE testups input.sensitivity").c_str());
+    // A variable only the override creates, and its driver.parameter.override.* copy
+    TEST_ASSERT_EQUAL_STRING("TYPE testups battery.date NUMBER\n",
+                             request(0, "GET TYPE testups battery.date").c_str());
+    TEST_ASSERT_EQUAL_STRING("TYPE testups driver.parameter.override.battery.date NUMBER\n",
+                             request(0, "GET TYPE testups driver.parameter.override.battery.date").c_str());
+    server.setOverrides(nullptr);
+}
+
 void test_override_description(void) {
     useOverrides();
     mockHost.data.set("battery.charge.low", "20");
-    addOverride("battery.date", "2025-03-01", "Battery replaced");
+    addOverride("battery.replaced", "2025-03-01", "Battery replaced");
     addOverride("battery.charge.low", "30", "My threshold");
+    addOverride("battery.date", "2025-03-01", "Changed by me");
     addOverride("custom.note", "x", "");
 
-    TEST_ASSERT_EQUAL_STRING("DESC testups battery.date \"Battery replaced\"\n",
-                             request(0, "GET DESC testups battery.date").c_str());
-    // cmdvartab keeps its text
+    TEST_ASSERT_EQUAL_STRING("DESC testups battery.replaced \"Battery replaced\"\n",
+                             request(0, "GET DESC testups battery.replaced").c_str());
+    // cmdvartab keeps its text, also for a variable outside the NUT tables (US-071)
     TEST_ASSERT_EQUAL_STRING("DESC testups battery.charge.low \"Remaining battery level when UPS switches to LB (percent)\"\n",
                              request(0, "GET DESC testups battery.charge.low").c_str());
+    TEST_ASSERT_EQUAL_STRING("DESC testups battery.date \"Battery change date\"\n",
+                             request(0, "GET DESC testups battery.date").c_str());
     TEST_ASSERT_EQUAL_STRING("DESC testups custom.note \"Description unavailable\"\n",
                              request(0, "GET DESC testups custom.note").c_str());
     server.setOverrides(nullptr);
@@ -2551,8 +2689,11 @@ int main(int argc, char **argv) {
     RUN_TEST(test_override_publishes_driver_parameter);
     RUN_TEST(test_override_reaches_device_alias);
     RUN_TEST(test_ignorelb_flag_published_when_on);
+    RUN_TEST(test_list_var_sorted_like_upsd);
+    RUN_TEST(test_list_rw_keeps_source_order);
     RUN_TEST(test_ignorelb_flag_absent_when_off);
     RUN_TEST(test_overridden_rw_variable_is_read_only);
+    RUN_TEST(test_overridden_variable_type);
     RUN_TEST(test_override_description);
     RUN_TEST(test_overrides_not_served_when_stale);
     RUN_TEST(test_override_lookup_ignores_case);
@@ -2570,6 +2711,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_list_rw_with_values);
     RUN_TEST(test_list_rw_errors_and_empty);
     RUN_TEST(test_get_type_of_writable_variables);
+    RUN_TEST(test_get_type_of_read_only_variables);
+    RUN_TEST(test_get_type_checks_like_upsd);
+    RUN_TEST(test_get_desc_and_cmddesc_checks_like_upsd);
     RUN_TEST(test_list_enum_and_range);
     RUN_TEST(test_get_desc_of_table_variables);
     RUN_TEST(test_ver_and_netver);
@@ -2688,6 +2832,9 @@ void setup() {
     RUN_TEST(test_list_rw_with_values);
     RUN_TEST(test_list_rw_errors_and_empty);
     RUN_TEST(test_get_type_of_writable_variables);
+    RUN_TEST(test_get_type_of_read_only_variables);
+    RUN_TEST(test_get_type_checks_like_upsd);
+    RUN_TEST(test_get_desc_and_cmddesc_checks_like_upsd);
     RUN_TEST(test_list_enum_and_range);
     RUN_TEST(test_get_desc_of_table_variables);
     RUN_TEST(test_ver_and_netver);

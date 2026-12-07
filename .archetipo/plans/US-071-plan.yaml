@@ -1,0 +1,408 @@
+schema: archetipo/plan/v2
+spec_code: US-071
+body: |
+  ---
+  type: plan
+  title: "US-071: Allineamento a upsd di GET TYPE e GET DESC e ordinamento di LIST VAR — Piano di implementazione"
+  description: "Piano di implementazione per US-071"
+  tags: [plan, implementation, US-071]
+  ---
+  # US-071: Allineamento a upsd di GET TYPE e GET DESC e ordinamento di LIST VAR — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-07
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-003 — Server NUT
+  **Priorità:** LOW | **Punti:** 3
+
+  **User Story**
+  Come amministratore che usa upsc, upsrw o Home Assistant,
+  voglio che il server NUT dell'ESP32 risponda a GET TYPE, GET DESC e LIST VAR esattamente come upsd,
+  in modo che client e script scritti per NUT funzionino senza eccezioni.
+
+  **Criteri di Accettazione**
+  - [ ] `GET TYPE` delle variabili non RW risponde come `get_type()` di upsd: `STRING:<info_len>` se la voce della tabella unica ha `ST_FLAG_STRING`, altrimenti `NUMBER`. Le variabili senza voce di tabella rispondono `NUMBER`.
+  - [ ] `GET TYPE` e `GET DESC` fanno i controlli di upsd: `ERR UNKNOWN-UPS`, `ERR DATA-STALE`; `GET TYPE` risponde `ERR VAR-NOT-SUPPORTED` per una variabile assente.
+  - [ ] `GET DESC` restituisce il testo di cmdvartab per ogni variabile che upsd descrive; "Description unavailable" solo per le variabili assenti da cmdvartab. Il piano misura la flash.
+  - [ ] `LIST VAR` e `LIST RW` sono ordinate come l'albero di upsd (`strcasecmp`).
+  - [ ] Test nativi per ogni caso; verifica con Home Assistant prima del merge.
+
+  ---
+
+  ## Soluzione tecnica
+
+  Tre interventi indipendenti sul server NUT, con un solo dato nuovo che attraversa l'interfaccia della sorgente UPS: la lunghezza `STRING` di una variabile non RW. Le tabelle uniche (US-073…US-079, ADR 0011) portano già `info_flags` e `info_len` di ogni voce, quindi non servono dati nuovi nei driver.
+
+  **Fatti verificati su `nut_repo/` (commit di `nut_repo.commit`):**
+  - `get_type()` (`server/netget.c:134-182`): `UNKNOWN-UPS`, poi `ups_available()` (`DRIVER-NOT-CONNECTED`, `DATA-STALE`), poi `VAR-NOT-SUPPORTED` se il nodo manca; quindi ` RW` se `ST_FLAG_RW`, ` ENUM` se ha una lista enum, ` RANGE` se ha range, poi `STRING:<aux>` se `ST_FLAG_STRING`, altrimenti `NUMBER` (anche senza `ST_FLAG_NUMBER`).
+  - usbhid-ups applica `info_flags` e `info_len` a tutte le voci trovate, RO comprese (`drivers/usbhid-ups.c:2502-2507`) e alle voci `HU_FLAG_ABSENT` (`2341-2346`); gli enum solo alle voci RW (`2509-2512`). Nessun range.
+  - Le variabili create senza flag (`ups.status` di `status_commit()`, `device.type` e `device.*` di `drivers/main.c`, `driver.parameter.*`) restano con flag 0: `NUMBER`.
+  - Override (US-115): `main.c:443-445` imposta il valore e `ST_FLAG_IMMUTABLE`; `dstate_setflags()` (`drivers/dstate.c:1877-1880`) ignora le chiamate successive su un nodo immutabile e il flag IMMUTABLE non viaggia nel protocollo verso upsd, che vede quindi flag 0: niente `RW` né `STRING`. `dstate_addenum()` non controlla IMMUTABLE: una variabile enum sovrascritta risponde `ENUM NUMBER`.
+  - `get_desc()` (`netget.c:69-100`) e `get_cmddesc()` (`netget.c:114`) chiamano `ups_available()` ma non cercano il nodo: una variabile assente riceve comunque la descrizione o "Description unavailable". `get_desc()` toglie il prefisso `upstream.` prima della ricerca e ripete il nome come inviato.
+  - `desc.c:list_get()` confronta con `strcasecmp`; cmdvartab ha 206 righe VARDESC, nessun duplicato, nessun carattere `#`, `\` o `"` (misurato il 2026-12-07): circa 11,6 KB di testo più 1,6 KB di puntatori. Partizione app 0x3F0000 (4 MB), firmware attuale circa 2,4-2,5 MB: margine ampio.
+  - L'albero di upsd è ordinato con `strcasecmp` (`common/state.c:112-131`), e `LIST VAR`/`LIST RW` lo percorrono in ordine.
+  - Le tabelle Q* portate (megatec, mustek, megatec-old, zinto, innovatae, hunnox, q1, blazer-common) non hanno voci `ST_FLAG_STRING`, come upstream: per Q* `NUMBER` è già la risposta fedele, nessuna modifica a `QxDriver`.
+
+  **Decisioni:**
+  - **Dato nuovo, interfaccia minima (ADR 0010):** `IUPSDriver::stringLength(const char* name, uint8_t& len) const` (default `false`) e `IUpsSource::stringLength(const char* name, uint8_t& len) const` (default `false`, così mock e sorgenti esistenti non cambiano). `GenericDriver` cerca tra `_nut_rows` la voce `ACTIVE`, non interna e non di comando, con `info_type` uguale ignorando le maiuscole e `ST_FLAG_STRING`, e restituisce `info_len`. `USBHostUPS` fa da adattatore sottile sotto `_mutex`, come `getWritableVariables()`. Nessun tipo HID esce verso il server.
+  - **Formattazione nel server:** un helper statico in `NUTServer.cpp` compone la risposta come `get_type()` da `rw`, `enumerated`, `string`, `aux`. Ordine delle decisioni: override → flag 0 (`[ENUM] NUMBER`, enum dalla voce RW se esiste); voce RW non sovrascritta → `RW [ENUM] STRING:<aux>` (come oggi); `stringLength()` vero → `STRING:<len>`; altrimenti `NUMBER`. L'esistenza del nodo usa `resolveVar()`, la stessa di `GET VAR`; con `_usb_ups` nullo `VAR-NOT-SUPPORTED`, come `GET VAR`.
+  - **Controlli:** `GET TYPE`, `GET DESC` e `GET CMDDESC` rispondono `ERR DATA-STALE` quando `_usb_ups && _usb_ups->isDataStale()`, dopo il controllo del nome UPS. `DRIVER-NOT-CONNECTED` resta fuori, come stabilito nella spec (nel firmware la sorgente esiste sempre).
+  - **Descrizioni:** la tabella di `NutTable::describe()` (`lib/USBHostUPS/src/UpsVariables.h`) diventa l'elenco completo delle VARDESC di cmdvartab, generato da uno script versionato (`scripts/cmdvartab_descs.py`, file aperti con `newline=''`) per i futuri aggiornamenti di `nut_repo`; le righe `nullptr` attuali spariscono (il risultato per quelle chiavi resta `nullptr`). Un test nativo confronta la tabella con `nut_repo/data/cmdvartab`. `GET DESC` toglie il prefisso `upstream.`.
+  - **Conseguenza visibile (da note di release):** la descrizione utente di un override si usa solo dove cmdvartab non ha testo (regola di US-115, criterio già concordato). Con la tabella completa, una descrizione utente su una chiave standard (per esempio `battery.date`) non compare più in `GET DESC`. La web UI non cambia: la pagina NUT Server ha già la tabella completa in `bundle.js`. Un eventuale avviso nel form è fuori scope.
+  - **Ordinamento di `LIST VAR`:** le righe si raccolgono in un vettore di coppie `const char*` nome/valore (puntatori ai dati sotto lock, agli override e a poche `String` locali riservate in anticipo per stato, alias e nomi `driver.parameter.override.*`), poi `std::sort` con `NutTable::compareIgnoreCase`, poi stampa. Nessuna copia di tutti i valori sull'heap (ADR 0007). `LIST RW` è già ordinata da `GenericDriver::writableVariables()` e il server ne conserva l'ordine: basta un test.
+
+  **ADR:** rispetta ADR 0003 (fedeltà a upstream), ADR 0010 (interfaccia piccola sul bisogno del consumatore, logica in unità senza hardware, adattatore sottile), ADR 0011 (riuso dei campi `hid_info_t` delle tabelle uniche), ADR 0007 (niente `String` superflue). Non ne introduce di nuovi.
+
+  **Deviazioni residue (accettate):**
+  - Avvio senza UPS: upsd risponde `DRIVER-NOT-CONNECTED`, noi `DATA-STALE` (spec, Assunzioni).
+  - Q*: le variabili RW `ups.delay.*` (RANGE) rispondono `NUMBER` invece di `RW RANGE NUMBER`, perché `QxDriver` non espone ancora `LIST RW`. Lacuna di LIST RW per Q*, fuori da questa spec.
+
+  ---
+
+  ## Strategia di test
+
+  Tutto il comportamento è nel server NUT e in `GenericDriver`, entrambi già testati in nativo: TDD con test che falliscono prima del codice, nessun test Playwright (nessuna modifica alla web UI).
+
+  - `test/test_rw_catalog`: `describe()` uguale a ogni VARDESC di `nut_repo/data/cmdvartab` (lettura del file a runtime, come `test_nut_table`) e stesso numero di voci; `GenericDriver::stringLength()` su un driver Eaton alimentato con i report di test (voce RW STRING, voce RO STRING se un helper la fornisce, voce numerica, chiave assente, maiuscole).
+  - `test/test_nut_server`: `GET TYPE` per voce RO STRING, voce numerica, `ups.status`, alias `device.*`, override (anche enum), variabile assente, UPS sconosciuto, dati stale, sorgente nulla; `GET DESC` per `ups.status`, prefisso `upstream.`, stale, variabile assente; `GET CMDDESC` stale; `LIST VAR` in ordine `strcasecmp` con override e `driver.parameter.override.*`; `LIST RW` in ordine.
+  - Aggiornamento delle attese esistenti che descrivono il vecchio comportamento (`test_get_type_of_writable_variables`, `test_get_desc_and_type`, `test_override_description`, le due asserzioni complete di `LIST VAR`).
+  - Suite nativa completa, build delle quattro schede con la dimensione di `firmware.bin` prima e dopo.
+  - Verifica manuale con Home Assistant (integrazione NUT) sulla scheda di test con UPS collegato, solo dopo il consenso esplicito del maintainer.
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-12-07_
+tasks:
+  - id: TASK-01
+    title: Test di describe() contro tutta cmdvartab (deve fallire)
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** descrivere con un test nativo che `NutTable::describe()` conosce ogni VARDESC di cmdvartab, prima di allargare la tabella.
+
+      **Da leggere:** `test/test_rw_catalog/test_main.cpp` (`test_describe_case_insensitive`, riga ~1085), `test/test_nut_table/test_main.cpp` righe 1127-1200 (lettura di file di `nut_repo/` a runtime e messaggio quando manca), `nut_repo/data/cmdvartab`, `nut_repo/server/desc.c` (`desc_load`, `list_get`).
+
+      **Modifiche:** nuovo test `test_describe_matches_cmdvartab` in `test/test_rw_catalog/test_main.cpp`, registrato nel `main` del file.
+
+      **Passi:**
+      1. Aprire `nut_repo/data/cmdvartab` con `std::ifstream`; se manca, `TEST_FAIL_MESSAGE` con l'indicazione di `nut_repo.commit` (stesso stile di `test_nut_table`).
+      2. Per ogni riga che inizia con `VARDESC`, estrarre nome (secondo campo) e testo tra virgolette; contare le righe.
+      3. Per ognuna: `TEST_ASSERT_EQUAL_STRING_MESSAGE(testo, describe(nome), nome)`.
+      4. Verificare il confronto senza maiuscole: `describe("UPS.STATUS")` dà `"UPS status"`.
+
+      **Verifica:** `pio test -e native -f test_rw_catalog` fallisce su `ups.status` (o sulla prima VARDESC assente dalla tabella attuale).
+
+      **Fatto:** il test esiste e fallisce per il motivo atteso.
+
+      **Blocchi:** `nut_repo/` presente al commit di `nut_repo.commit`.
+
+      ## File Coinvolti
+      - test/test_rw_catalog/test_main.cpp — nuovo test e registrazione nel main
+
+      ## Criteri di Completamento
+      - [ ] `test_describe_matches_cmdvartab` legge `nut_repo/data/cmdvartab` e confronta ogni VARDESC con `describe()`
+      - [ ] Il test fallisce prima di TASK-02 su una variabile che oggi manca (per esempio `ups.status`)
+    ref: TASK-01
+  - id: TASK-02
+    title: describe() con tutte le VARDESC di cmdvartab, generate da script
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** portare `NutTable::describe()` all'elenco completo delle 206 VARDESC, con uno script versionato che rigenera le righe.
+
+      **Da leggere:** `lib/USBHostUPS/src/UpsVariables.h` righe 107-175 (tabella attuale e intestazione di licenza), `scripts/nut_line_map.py` o un altro script di `scripts/` per lo stile, `test/test_nut_server/test_main.cpp` (`test_get_desc_and_type` riga ~1057, `test_override_description` riga ~2495).
+
+      **Modifiche:**
+      - Nuovo `scripts/cmdvartab_descs.py`: legge `nut_repo/data/cmdvartab` (argomento opzionale per il percorso), estrae le VARDESC nell'ordine del file e stampa su stdout le righe C++ `{ "nome", "testo" },`. File aperti con `encoding='utf-8', newline=''`; uscita con `\n`. Nessuna scrittura diretta nei sorgenti.
+      - `UpsVariables.h`: sostituire il contenuto di `descs[]` con l'uscita dello script (incollata con lo strumento di modifica dei file, non con script inline); togliere le righe `nullptr /* not in cmdvartab */`; aggiornare il commento sopra `describe()` (tutte le VARDESC di cmdvartab, rigenerabili con lo script).
+      - `test/test_nut_server/test_main.cpp`: in `test_get_desc_and_type` l'attesa di `ups.status` diventa `"UPS status"` (commento aggiornato, niente più rinvio a US-071); in `test_override_description` la chiave con descrizione utente diventa una senza VARDESC (per esempio `battery.replaced`), e si aggiunge l'asserzione che un override con descrizione su `battery.date` risponde `"Battery change date"` (regola di US-115).
+
+      **Passi:**
+      1. Scrivere lo script e lanciarlo: `python scripts/cmdvartab_descs.py > <scratchpad>/descs.txt`.
+      2. Incollare le righe in `descs[]`.
+      3. Aggiornare i due test del server.
+      4. Controllare `git diff --numstat`: nessun `-	-` per i file toccati.
+
+      **Verifica:** `pio test -e native -f test_rw_catalog -f test_nut_server -f test_web_api` verde; TASK-01 passa.
+
+      **Fatto:** `describe()` copre tutta cmdvartab, i test aggiornati passano.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - scripts/cmdvartab_descs.py — nuovo generatore delle righe C++
+      - lib/USBHostUPS/src/UpsVariables.h — tabella completa di describe()
+      - test/test_nut_server/test_main.cpp — attese di GET DESC aggiornate
+
+      ## Criteri di Completamento
+      - [ ] `describe()` restituisce il testo di ognuna delle 206 VARDESC, ignorando le maiuscole
+      - [ ] Le chiavi senza VARDESC (`outlet.3.desc`, `no.such.var`) restano `nullptr`
+      - [ ] `test_get_desc_and_type` e `test_override_description` descrivono il nuovo comportamento e passano
+      - [ ] Nessun file sorgente risulta binario in `git diff --numstat`
+    ref: TASK-02
+  - id: TASK-03
+    title: Test di GenericDriver::stringLength() (deve fallire)
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** descrivere la lunghezza `STRING` che il driver espone per una variabile, letta da `info_flags`/`info_len` della voce attiva.
+
+      **Da leggere:** `test/test_rw_catalog/test_main.cpp` righe ~1040-1080 (test di `writableVariables()` su Eaton: `eatonChargeLow`, `eatonOutletId`, `feedReport`), `lib/USBHostUPS/src/NutTable.h` (`HidInfo` riga ~214, `Bound` riga ~1478, voci Eaton come `device.country` riga ~1862), `nut_repo/drivers/usbhid-ups.c:2499-2507`.
+
+      **Modifiche:** nuovo test `test_string_length_from_active_rows` in `test/test_rw_catalog/test_main.cpp`.
+
+      **Passi:**
+      1. Preparare un `EatonDriver` come nel test di `writableVariables()` (stessi helper), con `battery.charge.low` e `outlet.desc` pubblicati.
+      2. `drv.stringLength("battery.charge.low", len)` vero, `len == 5`; `"BATTERY.CHARGE.LOW"` uguale.
+      3. `outlet.desc` (voce `HU_FLAG_ABSENT` con `ST_FLAG_STRING`): vero con l'`info_len` della voce.
+      4. Se un helper esistente pubblica una voce RO `ST_FLAG_STRING` (per esempio `device.country`), aggiungerla; altrimenti non creare nuovi helper.
+      5. Una variabile numerica pubblicata dalla tabella senza `ST_FLAG_STRING` (se gli helper ne pubblicano una) e una chiave assente (`no.such.var`): falso.
+
+      **Verifica:** il test non compila (metodo inesistente): è il fallimento atteso.
+
+      **Fatto:** il test esiste e fallisce per il motivo atteso.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_rw_catalog/test_main.cpp — nuovo test e registrazione nel main
+
+      ## Criteri di Completamento
+      - [ ] Il test copre voce RW STRING, voce HU_FLAG_ABSENT STRING, nome in maiuscolo e chiave assente
+      - [ ] Il test fallisce prima di TASK-04 perché `stringLength()` non esiste
+    ref: TASK-03
+  - id: TASK-04
+    title: stringLength() in IUPSDriver, GenericDriver, IUpsSource e USBHostUPS
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** far arrivare al server la lunghezza `STRING` di una variabile senza tipi HID (ADR 0010).
+
+      **Da leggere:** `lib/USBHostUPS/src/IUPSDriver.h` (`writableVariables`), `lib/USBHostUPS/src/GenericDriver.h/.cpp` (`writableVariables()` righe ~956-982, `nutBindings()`), `lib/USBHostUPS/src/NutTable.h` (`isInternalRow`, `isCommandRow`, `Bound::Role`), `lib/USBHostUPS/src/IUpsSource.h`, `lib/USBHostUPS/src/USBHostUPS.h/.cpp` (`getWritableVariables()` riga ~2426).
+
+      **Modifiche:**
+      - `IUPSDriver`: `virtual bool stringLength(const char* name, uint8_t& len) const { return false; }`, con commento (flag e aux che usbhid-ups dà a ogni voce, `usbhid-ups.c:2502-2507`).
+      - `GenericDriver`: override che scorre `_nut_rows`, salta le voci non `ACTIVE`, interne o di comando, confronta `info_type` con `NutTable::equalsIgnoreCase` e, se `info_flags & ST_FLAG_STRING`, imposta `len = info_len` e restituisce `true`.
+      - `IUpsSource`: `virtual bool stringLength(const char* name, uint8_t& len) const { return false; }`, documentato accanto a `getWritableVariables()`.
+      - `USBHostUPS`: override con `std::lock_guard` su `_mutex`, `false` se `!_driver || !isConnected()`, poi delega al driver.
+
+      **Passi:** aggiungere le dichiarazioni, implementare `GenericDriver`, poi l'adattatore. Nessuna modifica a `QxDriver` (le tabelle Q* non hanno voci STRING, come upstream).
+
+      **Verifica:** `pio test -e native -f test_rw_catalog -f test_usb_host_interface -f test_ups_source` verde; TASK-03 passa.
+
+      **Fatto:** il metodo esiste lungo tutta la catena e il test passa.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/IUPSDriver.h — nuovo metodo virtuale con default
+      - lib/USBHostUPS/src/GenericDriver.h — dichiarazione dell'override
+      - lib/USBHostUPS/src/GenericDriver.cpp — implementazione sulle voci attive
+      - lib/USBHostUPS/src/IUpsSource.h — nuovo metodo virtuale con default
+      - lib/USBHostUPS/src/USBHostUPS.h — dichiarazione dell'override
+      - lib/USBHostUPS/src/USBHostUPS.cpp — adattatore sotto _mutex
+
+      ## Criteri di Completamento
+      - [ ] `GenericDriver::stringLength()` restituisce `info_len` solo per voci ACTIVE con `ST_FLAG_STRING`, ignorando le maiuscole
+      - [ ] `USBHostUPS::stringLength()` prende `_mutex` e restituisce `false` senza driver o senza UPS collegato
+      - [ ] I default delle interfacce lasciano invariati mock e sorgenti esistenti
+      - [ ] TASK-03 passa
+    ref: TASK-04
+  - id: TASK-05
+    title: Test di GET TYPE, GET DESC e GET CMDDESC come upsd (devono fallire)
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-04
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** descrivere le risposte di `get_type()`, `get_desc()` e `get_cmddesc()` di upsd prima di cambiare il server.
+
+      **Da leggere:** `test/test_nut_server/test_main.cpp` (`MockUSBHost` riga 35, `setupWritable`, `test_get_type_of_writable_variables` riga ~988, `test_get_desc_and_type` riga ~1057, helper `useOverrides`/`addOverride`/`request` intorno alla riga 2395), `nut_repo/server/netget.c:69-182`, `nut_repo/drivers/dstate.c:1864-1904`.
+
+      **Modifiche:**
+      - `MockUSBHost`: `std::map<std::string, uint8_t> strlens;` e override di `stringLength()` che cerca il nome in minuscolo; azzerato dove il mock viene ripristinato tra i test.
+      - Nuovi test (o estensione di quelli esistenti):
+        1. `GET TYPE testups device.country` con `strlens["device.country"] = 20` e il dato presente → `TYPE testups device.country STRING:20`.
+        2. `GET TYPE testups battery.charge` con il dato presente → `TYPE testups battery.charge NUMBER` (sostituisce l'attesa `STRING:64` e il commento che rinvia a US-071).
+        3. `GET TYPE testups ups.status` → `NUMBER`; un alias `device.model` (con `ups.model` presente) → `NUMBER`; `driver.parameter.override.<k>` → `NUMBER`.
+        4. Override su una variabile RW con enum (`input.sensitivity`) → `TYPE testups input.sensitivity ENUM NUMBER`; override su variabile RW senza enum → `NUMBER`.
+        5. `GET TYPE testups no.such.var` → `ERR VAR-NOT-SUPPORTED`; `GET TYPE wrongups battery.charge` → `ERR UNKNOWN-UPS`; con `mockHost.stale = true` → `ERR DATA-STALE`.
+        6. `GET DESC` con stale → `ERR DATA-STALE`; `GET DESC testups upstream.ups.status` → `DESC testups upstream.ups.status "UPS status"`; `GET DESC testups no.such.var` resta `"Description unavailable"`.
+        7. `GET CMDDESC testups load.off` con stale → `ERR DATA-STALE`.
+      - Le attese esistenti delle variabili RW (`RW STRING:10`, `RW ENUM STRING:10`) restano.
+
+      **Verifica:** `pio test -e native -f test_nut_server`: falliscono i casi 1-7 (oggi `STRING:64` e nessun controllo), passano gli altri.
+
+      **Fatto:** i test esistono e falliscono per il motivo atteso.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_nut_server/test_main.cpp — mock stringLength e nuovi casi di GET TYPE/DESC/CMDDESC
+
+      ## Criteri di Completamento
+      - [ ] Il mock espone `stringLength()` configurabile per test
+      - [ ] I casi 1-7 sono coperti e falliscono prima di TASK-06 per la risposta attuale
+      - [ ] Nessuna attesa esistente sulle variabili RW viene indebolita
+    ref: TASK-05
+  - id: TASK-06
+    title: GET TYPE, GET DESC e GET CMDDESC del server come upsd
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** allineare il ramo `DESC`/`CMDDESC`/`TYPE` di `NUTServer::processCommand` a `netget.c`.
+
+      **Da leggere:** `lib/NUTServer/src/NUTServer.cpp` righe ~975-1030 (ramo attuale), `resolveVar()` riga ~196, `findWritable()`, `findOverride()`, ramo `GET VAR` riga ~935 (ordine dei controlli).
+
+      **Modifiche:**
+      - Helper statico che compone il suffisso di tipo come `get_type()`: ` RW` se rw, ` ENUM` se enum, poi ` STRING:<aux>` se string, altrimenti ` NUMBER`. Nessuna ` RANGE` (usbhid-ups non ne dichiara).
+      - Dopo il controllo del nome UPS, per tutti e tre i sottocomandi: `if (_usb_ups && _usb_ups->isDataStale())` → `ERR DATA-STALE`.
+      - `TYPE`: con `_usb_ups` nullo → `ERR VAR-NOT-SUPPORTED`. Leggere prima `getWritableVariables()` e `stringLength()` (prendono i loro lock), poi `resolveVar()` sotto `getUPSData()`; nodo assente → `ERR VAR-NOT-SUPPORTED`. Override (`findOverride`) → rw falso, string falso, enum dalla voce RW se esiste; voce RW → `RW [ENUM] STRING:<aux>`; `stringLength()` vero → `STRING:<len>`; altrimenti `NUMBER`. Il nome si ripete come inviato.
+      - `DESC`: togliere il prefisso `upstream.` (confronto esatto, come `strncmp` di `netget.c:87`) solo per la ricerca; resto invariato (cmdvartab prima, poi descrizione dell'override).
+      - Commenti con i riferimenti a `netget.c`; togliere il commento che rinvia a US-071.
+
+      **Passi:** implementare l'helper, i controlli, poi i tre rami; rileggere che nessun lock sia preso due volte nell'ordine sbagliato (stesso schema di `LIST RW`).
+
+      **Verifica:** `pio test -e native -f test_nut_server -f test_nut_overrides` verde; TASK-05 passa.
+
+      **Fatto:** le risposte coincidono con `netget.c` nei casi testati.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - lib/NUTServer/src/NUTServer.cpp — ramo DESC/CMDDESC/TYPE e helper del tipo
+
+      ## Criteri di Completamento
+      - [ ] `GET TYPE` risponde `STRING:<len>` o `NUMBER` per le variabili non RW e `ERR VAR-NOT-SUPPORTED` per quelle assenti
+      - [ ] Override con enum → `ENUM NUMBER`, senza enum → `NUMBER`
+      - [ ] `GET TYPE`, `GET DESC` e `GET CMDDESC` rispondono `ERR DATA-STALE` con dati stale
+      - [ ] `GET DESC` toglie `upstream.` per la ricerca e ripete il nome inviato
+      - [ ] TASK-05 passa
+    ref: TASK-06
+  - id: TASK-07
+    title: Test dell'ordine di LIST VAR e LIST RW (deve fallire)
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** descrivere `LIST VAR` ordinata come l'albero di upsd (`strcasecmp`) e fissare l'ordine di `LIST RW`.
+
+      **Da leggere:** `test/test_nut_server/test_main.cpp` (le due asserzioni complete con `BEGIN LIST VAR`, test degli override intorno alla riga 2395, `test_ignorelb_flag_published_when_on`), `nut_repo/common/state.c:112-131`, `nut_repo/server/netlist.c` (`list_var`, `list_rw`).
+
+      **Modifiche:**
+      - Nuovo `test_list_var_sorted_like_upsd`: dati con chiavi inserite fuori ordine (`ups.load`, `battery.charge`, `input.voltage`, `Battery.Runtime` se il mock conserva il caso), `ups.mfr`/`ups.model` per gli alias `device.*`, un override su chiave esistente, uno su chiave nuova con maiuscole (`Custom.Note`), ignorelb attivo. Attesa: l'intero blocco tra `BEGIN` ed `END` in ordine `strcasecmp`, comprese le righe `driver.parameter.override.*`, `device.type`, `ups.status` e `driver.flag.ignorelb`.
+      - Nuovo `test_list_rw_keeps_source_order`: `mockHost.rw` già ordinato come lo dà `GenericDriver::writableVariables()`; `LIST RW` lo ripete nello stesso ordine.
+      - Aggiornare le due asserzioni complete esistenti di `LIST VAR` all'ordine nuovo.
+
+      **Verifica:** `pio test -e native -f test_nut_server`: `test_list_var_sorted_like_upsd` e le asserzioni aggiornate falliscono (ordine di inserimento), `test_list_rw_keeps_source_order` passa già.
+
+      **Fatto:** i test esistono e falliscono per il motivo atteso.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_nut_server/test_main.cpp — nuovi test e attese di LIST VAR aggiornate
+
+      ## Criteri di Completamento
+      - [ ] Il test di LIST VAR copre dati, alias, override, `driver.parameter.override.*`, `ups.status`, `device.type` e ignorelb
+      - [ ] Il test fallisce prima di TASK-08 per l'ordine di inserimento
+      - [ ] LIST RW ha un test che ne fissa l'ordine
+    ref: TASK-07
+  - id: TASK-08
+    title: LIST VAR ordinata con strcasecmp
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-07
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** stampare `LIST VAR` nell'ordine dell'albero di upsd senza copiare tutti i valori sull'heap (ADR 0007).
+
+      **Da leggere:** `lib/NUTServer/src/NUTServer.cpp` ramo `LIST VAR` righe ~646-700, `encodeValue()`, `DEVICE_ALIASES`, `OVERRIDE_PARAM_PREFIX`, `ignoreLbOn()`; `NutTable::compareIgnoreCase` in `lib/USBHostUPS/src/UpsVariables.h`.
+
+      **Modifiche:**
+      - Dentro il ramo, con il lock dei dati preso come oggi: struttura locale `{ const char* name; const char* value; }` e `std::vector` con `reserve()` sul numero massimo di righe (dati + alias + 2 per override + 3).
+      - Valori calcolati in storage locale riservato prima di prendere i puntatori: `String status`, un array di `String` per gli alias, un `std::vector<String>` con `reserve(overrides)` per i nomi `driver.parameter.override.<key>`. Le stringhe costanti (`"ups"`, `"enabled"`) come letterali.
+      - Stessa selezione di oggi (dati non interni con sostituzione degli override, override su chiavi assenti esclusi gli alias, `driver.parameter.override.*`, `driver.flag.ignorelb`), poi `std::sort` con `compareIgnoreCase(a.name, b.name) < 0`, poi stampa con `encodeValue()`.
+      - Commento con il riferimento a `common/state.c` (albero ordinato con `strcasecmp`).
+
+      **Passi:** sostituire le `printf` dirette con l'inserimento nel vettore, ordinare, stampare. Nessuna modifica a `LIST RW`.
+
+      **Verifica:** `pio test -e native -f test_nut_server -f test_nut_overrides -f test_ignorelb` verde; TASK-07 passa.
+
+      **Fatto:** `LIST VAR` esce ordinata e nessun altro test cambia esito.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - lib/NUTServer/src/NUTServer.cpp — ramo LIST VAR
+
+      ## Criteri di Completamento
+      - [ ] LIST VAR è in ordine `strcasecmp` con le stesse righe di prima
+      - [ ] I puntatori restano validi fino alla stampa (storage riservato prima di prenderli)
+      - [ ] TASK-07 passa
+    ref: TASK-08
+  - id: TASK-09
+    title: Suite nativa, build delle schede, misura della flash e verifica con Home Assistant
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-06
+      - TASK-08
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** chiudere la spec con la suite completa, l'impatto in flash misurato e la verifica sul campo prevista dalla spec.
+
+      **Da leggere:** `AGENTS.md` (Build and test), `AGENTS.local.md` (conferme per le prove sull'UPS reale e per i commit), `docs/tracking/specs/US-071.md`.
+
+      **Modifiche:** nessuna al codice, salvo correzioni emerse dalla suite. Aggiornare `docs/tracking/specs/US-071.md` e la riga in `docs/tracking/index.md`.
+
+      **Passi:**
+      1. `pio test -e native` completo, con GCC di MSYS2 nel PATH (`export PATH="/c/msys64/ucrt64/bin:$PATH"`).
+      2. `pio run -e esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`; annotare la dimensione di `firmware.bin` e la riga Flash prima (su `main`) e dopo, nel tracking e nella PR (attesa: circa +13 KB).
+      3. `git diff --numstat`: nessun `-	-`.
+      4. Chiedere il consenso al maintainer per la prova con Home Assistant (integrazione NUT) sulla scheda di test con UPS collegato: le entità si caricano, nessun errore nel log di HA. Solo dopo un sì esplicito.
+      5. Annotare nel tracking la conseguenza da riportare nelle note di release: la descrizione utente di un override non compare più su chiavi con testo cmdvartab.
+
+      **Verifica:** suite verde, quattro build riuscite, esito della prova HA registrato nel tracking.
+
+      **Fatto:** tutti i criteri della spec verificati o con la prova HA in attesa del consenso, annotata.
+
+      **Blocchi:** prova HA: consenso del maintainer e scheda di test disponibile.
+
+      ## File Coinvolti
+      - docs/tracking/specs/US-071.md — esiti, misure e nota per le release notes
+      - docs/tracking/index.md — riga di US-071
+
+      ## Criteri di Completamento
+      - [ ] `pio test -e native` verde
+      - [ ] Build delle quattro schede riuscite, con la differenza di dimensione annotata
+      - [ ] Prova con Home Assistant eseguita dopo il consenso, o annotata come in attesa
+      - [ ] Tracking aggiornato con la nota sulle descrizioni degli override
+    ref: TASK-09

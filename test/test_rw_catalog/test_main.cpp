@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <unity.h>
+#include <fstream>
 #include <string>
 #include "NutTable.h"
 #include "IUSBHostUPS.h"
@@ -1080,6 +1081,57 @@ void test_writable_variables_driver_side_flag() {
     }
 }
 
+// US-071: usbhid-ups gives every row it finds its info_flags and, for ST_FLAG_STRING, its
+// info_len as aux (usbhid-ups.c:2502-2507); GET TYPE answers STRING:<aux> from them
+class StringRowDriver : public GenericDriver {
+public:
+    const HidInfo* hid2nut(size_t& n) const override {
+        static const HidInfo t[] = {
+            { "ups.readonly", 0, 0, "UPS.RO", "%.0f", 0, Conv::Number, nullptr, 0 },
+            { "ups.label", ST_FLAG_STRING, 12, "UPS.Label", "%.0f", 0, Conv::Number, nullptr, 0 },
+        };
+        n = sizeof(t) / sizeof(t[0]);
+        return t;
+    }
+};
+
+void test_string_length_from_active_rows() {
+    PlanHost host;
+    EatonDriver drv;
+    drv.setup();
+    UPSData data;
+    eatonChargeLow(host);
+    eatonOutletId(host);
+    feedReport(drv, host, data, 0x22, 3, 20);
+    feedReport(drv, host, data, 0x0B, 3, 1);
+    uint8_t len = 0;
+    // mge-hid.c: battery.charge.low ST_FLAG_RW | ST_FLAG_STRING, 5 (the row that won the INIT rule)
+    TEST_ASSERT_TRUE(drv.stringLength("battery.charge.low", len));
+    TEST_ASSERT_EQUAL_UINT8(5, len);
+    len = 0;
+    TEST_ASSERT_TRUE(drv.stringLength("BATTERY.CHARGE.LOW", len)); // strcasecmp
+    TEST_ASSERT_EQUAL_UINT8(5, len);
+    // outlet.desc, HU_FLAG_ABSENT with ST_FLAG_STRING, 20 (usbhid-ups.c:2341-2346)
+    TEST_ASSERT_TRUE(drv.stringLength("outlet.desc", len));
+    TEST_ASSERT_EQUAL_UINT8(20, len);
+    TEST_ASSERT_FALSE(drv.stringLength("no.such.var", len));
+
+    PlanHost host2;
+    StringRowDriver drv2;
+    drv2.setup();
+    UPSData data2;
+    host2._usages.push_back(field("UPS.RO", 0x00840001, 0x01, 3, 8, 0, 100));
+    host2._usages.push_back(field("UPS.Label", 0x00840003, 0x03, 3, 8, 0, 100));
+    feedReport(drv2, host2, data2, 0x01, 3, 5);
+    feedReport(drv2, host2, data2, 0x03, 3, 7);
+    TEST_ASSERT_EQUAL_STRING("7", data2.get("ups.label").c_str());
+    // A read-only row with ST_FLAG_STRING
+    TEST_ASSERT_TRUE(drv2.stringLength("ups.label", len));
+    TEST_ASSERT_EQUAL_UINT8(12, len);
+    // Without ST_FLAG_STRING upsd answers NUMBER
+    TEST_ASSERT_FALSE(drv2.stringLength("ups.readonly", len));
+}
+
 // --- descriptions and tables ---
 
 void test_describe_case_insensitive() {
@@ -1089,6 +1141,31 @@ void test_describe_case_insensitive() {
     TEST_ASSERT_EQUAL_STRING("Interval to wait after shutdown with delay command (seconds)", describe("ups.delay.shutdown"));
     TEST_ASSERT_NULL(describe("outlet.3.desc")); // not in cmdvartab
     TEST_ASSERT_NULL(describe("no.such.var"));
+}
+
+// US-071: every VARDESC line of cmdvartab, as desc_load() of upsd reads them (server/desc.c)
+void test_describe_matches_cmdvartab() {
+    std::ifstream f("nut_repo/data/cmdvartab");
+    TEST_ASSERT_TRUE_MESSAGE(f.is_open(),
+        "nut_repo/data/cmdvartab missing: clone networkupstools/nut into nut_repo at the commit of nut_repo.commit");
+    std::string line;
+    size_t count = 0;
+    while (std::getline(f, line)) {
+        if (line.compare(0, 8, "VARDESC ") != 0) continue;
+        size_t name_start = line.find_first_not_of(" \t", 8);
+        size_t name_end = line.find_first_of(" \t", name_start);
+        size_t open = line.find('"', name_end);
+        size_t close = line.rfind('"');
+        TEST_ASSERT_TRUE_MESSAGE(name_end != std::string::npos && open != std::string::npos && close > open,
+                                 line.c_str());
+        std::string name = line.substr(name_start, name_end - name_start);
+        std::string text = line.substr(open + 1, close - open - 1);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(text.c_str(), describe(name.c_str()), name.c_str());
+        count++;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(count > 0, "no VARDESC line in nut_repo/data/cmdvartab");
+    // list_get() compares with strcasecmp
+    TEST_ASSERT_EQUAL_STRING("UPS status", describe("UPS.STATUS"));
 }
 
 void test_ecoflow_table() {
@@ -1184,7 +1261,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_check_set_value_length_limit);
     RUN_TEST(test_check_set_value_invalid_enum);
     RUN_TEST(test_writable_variables_driver_side_flag);
+    RUN_TEST(test_string_length_from_active_rows);
     RUN_TEST(test_describe_case_insensitive);
+    RUN_TEST(test_describe_matches_cmdvartab);
     RUN_TEST(test_ecoflow_table);
     RUN_TEST(test_tables_hold_only_rw_rows_without_ups_delay);
     return UNITY_END();
