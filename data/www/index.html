@@ -1207,6 +1207,8 @@
                                         <span class="board-name">Use the NTP server from DHCP</span>
                                         <span class="board-hint">Option 42 of the router. The server below is used when
                                             DHCP gives none or it does not answer.</span>
+                                        <!-- US-164: shown while the session uses a static IP (no DHCP client) -->
+                                        <span class="board-hint" id="time-dhcp-static" hidden>Not available with a static IP.</span>
                                     </div>
                                     <div class="board-control led-toggle">
                                         <label class="switch">

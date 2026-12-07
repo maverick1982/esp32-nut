@@ -782,6 +782,14 @@ input[readonly] {
     background-color: var(--success);
     box-shadow: 0 0 8px rgba(0, 255, 157, 0.8);
 }
+
+/* US-164: a disabled switch is dimmed (its value stays visible) */
+.switch input:disabled + .slider {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+/* The row of a .board-row.is-disabled is already dimmed: no second dimming */
+.board-row.is-disabled .switch input:disabled + .slider { opacity: 1; }
 /* OTA Update Styles */
 .ota-container {
     max-width: 500px;

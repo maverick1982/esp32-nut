@@ -1,0 +1,300 @@
+schema: archetipo/plan/v2
+spec_code: US-164
+body: |
+  ---
+  type: plan
+  title: "US-164: Interruttore \"Use the NTP server from DHCP\" disattivato con l'IP statico (#191) — Piano di implementazione"
+  description: "Piano di implementazione per US-164"
+  tags: [plan, implementation, US-164]
+  ---
+  # US-164: Interruttore "Use the NTP server from DHCP" disattivato con l'IP statico (#191) — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-07
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 2
+
+  **User Story**
+  Come utente che ha assegnato alla scheda un IP statico,
+  voglio che la sezione Time mostri che il server NTP del DHCP non è disponibile,
+  in modo da non pensare che la scheda lo riceva dal router quando il client DHCP non è in esecuzione.
+
+  **Criteri di Accettazione**
+  - [ ] Con `network.static_ip.enabled` vero e `paused` non vero in `/api/config`, l'interruttore è disattivato e mostra la nota "Not available with a static IP", anche con NTP spento.
+  - [ ] Mentre è disattivato, l'interruttore mostra il valore salvato, e il salvataggio della sezione Time lo invia invariato, come già succede con NTP spento (US-145).
+  - [ ] Le regole di oggi valgono quando l'IP statico è in pausa (doppio reset), quando si usa il DHCP o quando `network.static_ip` manca nella risposta: l'interruttore è attivo con NTP acceso.
+  - [ ] Con l'IP statico attivo, la riga della sorgente NTP non mostra "DHCP gave no server".
+  - [ ] Solo web UI: nessuna modifica al firmware né alle API. I test Playwright in `e2e/` coprono IP statico attivo, IP statico in pausa e DHCP.
+  - [ ] Fuori ambito: precompilare il form dell'IP statico con i dati DHCP (punto 2 di #191, declinato).
+
+  ---
+
+  ## Soluzione tecnica
+
+  La modifica è tutta nella web UI (`data/www/index.html`, `data/www/bundle.js`), senza nuove rotte né campi API. La sezione Static IP della pagina Network conosce già `network.static_ip` di `/api/config`; la sezione Time no, e le due risposte (`/api/config` al caricamento, `/api/time` all'apertura del tab Board) arrivano in ordine qualsiasi. La sezione Static IP annuncia quindi lo stato con un evento DOM, e la sezione Time lo ascolta e si ridisegna.
+
+  - **Evento `static-ip-state` su `document`.** `renderStaticIp(s, hasWifi)` (bundle.js, sezione Static IP di US-162) chiama, dopo aver riempito `staticIpSaved`, `document.dispatchEvent(new CustomEvent('static-ip-state', { detail: { inUse } }))` con `inUse = s.enabled === true && s.paused !== true`. Nessuna variabile globale nuova e nessun accoppiamento diretto tra le due sezioni: la regola "IP statico in uso in questa sessione" sta in un solo punto. Senza `network.static_ip` l'evento non parte e la sezione Time resta con `staticIpInUse = false`, cioè con le regole di oggi.
+  - **Ordine delle risposte.** Il listener è registrato in modo sincrono quando `bundle.js` inizializza la sezione Time (blocco `if (timeSection)`), quindi prima che la promessa di `/api/config` si risolva. Alla ricezione il listener salva `staticIpInUse`, riapplica `setSwitch(T('time-ntp').checked)` e, se `time` è già caricato, `renderSource(time.status || {})`. Se `/api/time` arriva dopo, `renderForm()`/`renderStatus()` leggono già il valore salvato.
+  - **Regola dell'interruttore.** In `setSwitch(on)`: `T('time-dhcp').disabled = !on || staticIpInUse;` e la nota `#time-dhcp-static` è visibile (`hidden = !staticIpInUse`) indipendentemente da NTP. `setDhcpSwitch()` e `saveTime()` non cambiano: `.checked` di un checkbox disattivato resta leggibile, quindi il POST invia il valore salvato come già succede con NTP spento (US-145).
+  - **Nota nel markup.** Nella riga "Use the NTP server from DHCP" di `index.html`, dentro `.board-label`, dopo la `board-hint` esistente: `<span class="board-hint" id="time-dhcp-static" hidden>Not available with a static IP.</span>`. `.board-hint` non imposta `display`, quindi l'attributo `hidden` basta, senza CSS nuovo. Nessun mockup: si aggiunge una riga di testo a una riga esistente.
+  - **Sorgente NTP.** In `renderSource(st)`, con `staticIpInUse` vero non si calcola la nota DHCP (`note` resta vuota): niente "DHCP gave no server" né le altre note DHCP, la riga mostra solo `<server> (configured)`.
+  - **Pagine incorporate.** Dopo la modifica si rigenera `index_inlined.html` e `include/network/web_assets.h` con `python scripts/embed_web.py` (il pre-script di PlatformIO non lo fa).
+  - **ADR.** Rispetta ADR 0009 (nessuna rotta nuova o modificata) e ADR 0010 (nessun codice firmware). Non introduce ADR.
+  - **Git.** Branch `feature/issue-191-ntp-dhcp-static-ip`; un commit `feat(US-164): disable the NTP from DHCP switch with a static IP (#191)` con test e codice, testo con `Refs #191`.
+
+  ---
+
+  ## Strategia di test
+
+  TDD con Playwright: i test della sezione Time di `e2e/time-settings.spec.ts` si estendono con un nuovo `describe` che sostituisce la rotta `**/api/config` con una risposta che contiene `network.static_ip`. Si scrivono prima, si verifica che falliscano (interruttore attivo, nota assente), poi si implementa. Nessun test nativo: non cambia codice C++; la suite nativa si esegue comunque prima del commit come da AGENTS.md, e una build `esp32-s3-standard` verifica che `web_assets.h` rigenerato compili.
+
+  - Regressione: tutti i test esistenti di `e2e/time-settings.spec.ts` (con `/api/config` = `{}`) e di `e2e/static-ip.spec.ts` passano invariati.
+  - Il caso con `/api/config` in ritardo rispetto a `/api/time` verifica l'ordine qualsiasi delle risposte.
+  - Il POST della sezione Time con IP statico contiene `dhcp` con il valore salvato.
+
+  ### Test E2E — simulazione utente
+
+  **Framework:** Playwright (`e2e/`, `npm run e2e`, helper `serveIndex` di `e2e/support`)
+  **Video demo:** previsto (registrato più avanti da `archetipo-review`, non durante l'implementazione)
+
+  | Scenario | Flusso utente |
+  |---|---|
+  | IP statico attivo | Config con `static_ip` `{enabled:true}` e `/api/time` con `dhcp:true`, stato `dhcp:'none'`: l'utente apre Board, vede `#time-dhcp` disattivato e selezionato, la nota "Not available with a static IP." visibile, `#time-source` = `pool.ntp.org (configured)` senza `.sub`; cambia il fuso in `Europe/Rome` e salva: il POST contiene `dhcp: true`. |
+  | IP statico con NTP spento | Stesso config, `ntp:false`: interruttore disattivato e nota visibile; l'utente accende NTP e l'interruttore resta disattivato con la nota. |
+  | `/api/config` in ritardo | La rotta di `/api/config` risponde solo dopo che la sezione Time mostra i valori: alla risposta l'interruttore diventa disattivato e la nota compare. |
+  | IP statico in pausa | `static_ip` `{enabled:true, paused:true}`: interruttore attivo, nota nascosta, clic sull'interruttore lo cambia. |
+  | DHCP | `static_ip` `{enabled:false}`: interruttore attivo, nota nascosta; con stato `dhcp:'none'` la riga mostra "DHCP gave no server" come oggi. |
+
+  _Piano generato con ARchetipo Planning — 2026-12-07_
+
+  ---
+
+  ## Rework (2026-12-07)
+
+  Feedback della review dopo la prova sulla scheda di test (S3, Eaton 3S): l'interruttore `#time-dhcp` disattivato ha lo stesso aspetto di uno attivo (verde, ON), perché `data/www/bundle.css` non ha uno stile per uno `.switch` disattivato; la spec promette un interruttore grigio. Lo stesso difetto c'era già con NTP spento (US-145).
+
+  - **Regola generica**, accanto alle regole `.switch` di `bundle.css` (dopo `.switch input:checked + .slider:before`): `.switch input:disabled + .slider { opacity: 0.45; cursor: not-allowed; }`. Vale per ogni interruttore disattivato: `#time-dhcp` con IP statico o NTP spento, e gli stati "busy" brevi degli altri interruttori durante un salvataggio.
+  - **Niente doppia attenuazione.** Le righe `.board-row.is-disabled` (opacità 0.45, righe `row-autosd` e `row-fwcheck`) contengono interruttori disattivati: senza correzione il cursore scenderebbe a circa 0.2. Seconda regola subito dopo: `.board-row.is-disabled .switch input:disabled + .slider { opacity: 1; }` con un commento (la riga è già attenuata).
+  - **Non** si usa `.board-row.is-disabled` sulla riga di `#time-dhcp`: attenuerebbe anche la nota "Not available with a static IP.". L'etichetta "On/Off" accanto all'interruttore resta com'è: dice il valore salvato.
+  - Test: lo scenario Playwright dell'IP statico controlla `getComputedStyle(slider).opacity === '0.45'`; lo scenario DHCP controlla `'1'`. Poi `python scripts/embed_web.py`.
+tasks:
+  - id: TASK-01
+    title: Test Playwright della sezione Time con IP statico (devono fallire)
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** descrivere con test Playwright il comportamento atteso dell'interruttore `#time-dhcp` con l'IP statico, prima del codice.
+
+      **Da leggere:** `e2e/time-settings.spec.ts` (helper `newMock`, `routeCommon`, `routeTime`, `openBoard`; test 'with NTP off the option is disabled...'), `e2e/static-ip.spec.ts` righe 12-45 (forma di `network.static_ip` e di `s3Config`).
+
+      **Modifiche:** nuovo `test.describe('Time section (US-164): static IP', ...)` in fondo a `e2e/time-settings.spec.ts`, con un helper locale che registra `**/api/config` dopo `routeCommon` (in Playwright vince l'ultima rotta registrata) e risponde `{ wifi: { ssid: 'lab', mode: 'STA' }, network: { type: 'wifi', links: ['wifi'], static_ip } }`. La nota si cerca con `#time-dhcp-static`, testo `Not available with a static IP.`.
+
+      **Passi:**
+      1. Scenario IP statico attivo: `static_ip = { enabled: true, ip: '192.168.1.50', mask: '255.255.255.0', gateway: '192.168.1.254', dns1: '1.1.1.1', dns2: '' }`, `mock.time.dhcp = true`, `mock.status = { state: 'waiting', server: 'pool.ntp.org', origin: 'configured', dhcp: 'none' }`. Attese: `#time-dhcp` disabled e checked, nota visibile, `#time-source .main` = `pool.ntp.org (configured)`, `#time-source .sub` con count 0. Poi selezionare `Europe/Rome`, salvare e attendere `{ time: { ntp: true, server: 'pool.ntp.org', zone: 'Europe/Rome', dhcp: true } }` in `mock.posts`.
+      2. Scenario NTP spento: stesso config, `mock.time = { ntp: false, server: 'pool.ntp.org', zone: 'UTC', dhcp: true }`, stato `disabled`: interruttore disabled, nota visibile; clic su `label.switch:has(#time-ntp)`: interruttore ancora disabled, nota visibile.
+      3. Scenario `/api/config` in ritardo: la rotta trattiene la richiesta (promessa risolta dal test) finché `#time-server` ha il valore `pool.ntp.org`; prima del rilascio `#time-dhcp` è enabled, dopo è disabled e la nota è visibile.
+      4. Scenario in pausa: `{ ...STATIC, paused: true }`: interruttore enabled, nota nascosta, un clic lo seleziona.
+      5. Scenario DHCP: `{ enabled: false, ip: '', mask: '', gateway: '', dns1: '', dns2: '' }`, stato `dhcp: 'none'`: interruttore enabled, nota nascosta, `.sub` = `DHCP gave no server`.
+
+      **Verifica:** `npx playwright test e2e/time-settings.spec.ts`: i nuovi scenari 1, 2, 3 falliscono perché l'interruttore è attivo o la nota non esiste; 4, 5 e i test esistenti passano (la nota assente conta come nascosta).
+
+      **Fatto:** i nuovi test esistono e falliscono per il motivo atteso.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - e2e/time-settings.spec.ts — nuovo describe con 5 scenari e helper per `/api/config`
+
+      ## Criteri di Completamento
+      - [ ] 5 scenari US-164 aggiunti in `e2e/time-settings.spec.ts`
+      - [ ] Eseguiti: gli scenari IP statico attivo, NTP spento e config in ritardo falliscono per interruttore attivo o nota mancante
+      - [ ] I test esistenti del file passano ancora
+    ref: TASK-01
+  - id: TASK-02
+    title: Nota e regola dell'interruttore con IP statico in index.html e bundle.js
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** far passare i test di TASK-01 con la minima modifica alla web UI, senza toccare firmware né API.
+
+      **Da leggere:** `data/www/bundle.js`: `renderStaticIp()` (sezione "Static IP section of the Network page (US-162)"), il blocco `if (timeSection)` della sezione Time (US-117): `setSwitch`, `renderSource`, i listener in fondo al blocco. `data/www/index.html`: riga con `id="time-dhcp"` (commento "US-145: NTP server of DHCP option 42").
+
+      **Modifiche:**
+      - `index.html`: nella `.board-label` della riga "Use the NTP server from DHCP", dopo la `board-hint` esistente, `<span class="board-hint" id="time-dhcp-static" hidden>Not available with a static IP.</span>` con un commento `<!-- US-164: shown while the session uses a static IP (no DHCP client) -->`.
+      - `bundle.js`, `renderStaticIp()`: dopo il riempimento di `staticIpSaved`, `document.dispatchEvent(new CustomEvent('static-ip-state', { detail: { inUse: staticIpSaved.enabled && s.paused !== true } }));` con un commento che dice chi lo ascolta (sezione Time, US-164).
+      - `bundle.js`, sezione Time: `let staticIpInUse = false;` accanto alle altre variabili di stato; in `setSwitch(on)` `T('time-dhcp').disabled = !on || staticIpInUse;` e `T('time-dhcp-static').hidden = !staticIpInUse;` (aggiornare il commento US-145); in `renderSource(st)` calcolare la nota DHCP solo se `!staticIpInUse`; listener `document.addEventListener('static-ip-state', (e) => { staticIpInUse = e.detail.inUse === true; setSwitch(T('time-ntp').checked); if (time) renderSource(time.status || {}); });` registrato insieme agli altri listener.
+
+      **Passi:** applicare le modifiche con lo strumento di editing (non con script inline), poi `python scripts/embed_web.py`.
+
+      **Verifica:** `npx playwright test e2e/time-settings.spec.ts e2e/static-ip.spec.ts` tutti verdi.
+
+      **Fatto:** i 5 scenari US-164 e i test esistenti passano; `index_inlined.html` e `include/network/web_assets.h` rigenerati.
+
+      **Blocchi:** nessuno. Non toccare `setDhcpSwitch()` né `saveTime()`: il valore di un checkbox disattivato è già inviato.
+
+      ## File Coinvolti
+      - data/www/index.html — nota `#time-dhcp-static` nella riga dell'interruttore DHCP
+      - data/www/bundle.js — evento `static-ip-state` in `renderStaticIp()`, stato e listener nella sezione Time, regola in `setSwitch()` e `renderSource()`
+      - data/www/index_inlined.html — rigenerato da `scripts/embed_web.py`
+      - include/network/web_assets.h — rigenerato da `scripts/embed_web.py`
+
+      ## Criteri di Completamento
+      - [ ] Con IP statico in uso l'interruttore è disattivato, mostra il valore salvato e la nota è visibile, anche con NTP spento
+      - [ ] Con IP statico in pausa, DHCP o senza `network.static_ip` il comportamento è quello di prima
+      - [ ] Con IP statico in uso `#time-source` non mostra note DHCP
+      - [ ] `npx playwright test e2e/time-settings.spec.ts e2e/static-ip.spec.ts` verde
+      - [ ] `python scripts/embed_web.py` eseguito
+    ref: TASK-02
+  - id: TASK-03
+    title: 'Regressione completa: e2e, suite nativa e build S3'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** verificare che la modifica non rompa altre pagine né la build prima del commit.
+
+      **Da leggere:** AGENTS.md, sezioni "Build and test" e "Code and files".
+
+      **Passi:**
+      1. `npm run e2e` (suite Playwright completa).
+      2. `pio test -e native` con `C:\msys64\ucrt64\bin` nel PATH (nessun codice C++ cambiato: la suite deve restare verde).
+      3. `pio run -e esp32-s3-standard` per verificare che `include/network/web_assets.h` rigenerato compili.
+      4. `git diff --numstat`: nessun file sorgente con `-	-` (binario), fine riga LF.
+
+      **Verifica:** i tre comandi terminano senza errori; il diff contiene solo i file di TASK-01 e TASK-02.
+
+      **Fatto:** tutto verde, pronto per il commit (che richiede la conferma del maintainer).
+
+      **Blocchi:** se un test e2e non legato a US-164 fallisce, segnalarlo senza correggerlo in questa spec.
+
+      ## File Coinvolti
+      - nessun file modificato: solo verifica
+
+      ## Criteri di Completamento
+      - [ ] `npm run e2e` verde
+      - [ ] `pio test -e native` verde
+      - [ ] `pio run -e esp32-s3-standard` compila
+      - [ ] `git diff --numstat` senza file binari
+    ref: TASK-03
+  - id: TASK-04
+    title: 'Test Playwright: cursore attenuato dell''interruttore disattivato (deve fallire)'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** descrivere con un test che l'interruttore `#time-dhcp` disattivato appare attenuato (feedback della review su `data/www/bundle.css:775`).
+
+      **Da leggere:** `e2e/time-settings.spec.ts`, describe `Time section (US-164): static IP`.
+
+      **Modifiche:**
+      - Scenario 'a static IP disables the option, keeps its value and saves it unchanged': dopo `toBeDisabled()`, `await expect(page.locator('#time-form label.switch:has(#time-dhcp) .slider')).toHaveCSS('opacity', '0.45');`.
+      - Scenario 'with DHCP the option is enabled as before': stessa riga con `'1'`.
+
+      **Verifica:** `npx playwright test e2e/time-settings.spec.ts`: lo scenario IP statico fallisce con opacity `1`; lo scenario DHCP passa.
+
+      **Fatto:** le due asserzioni esistono e solo quella dell'IP statico fallisce.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - e2e/time-settings.spec.ts — asserzioni `toHaveCSS('opacity', ...)` negli scenari IP statico e DHCP
+
+      ## Criteri di Completamento
+      - [ ] Asserzione `0.45` nello scenario IP statico, `1` nello scenario DHCP
+      - [ ] Eseguito: lo scenario IP statico fallisce per opacity `1`
+    ref: TASK-04
+  - id: TASK-05
+    title: 'Fix: regola CSS generica per lo .switch disattivato, senza doppia attenuazione'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** correggere il rilievo della review (`data/www/bundle.css:775`): sulla scheda di test l'interruttore `#time-dhcp` disattivato appare verde e "ON" come uno attivo, mentre la spec lo vuole grigio.
+
+      **Da leggere:** `data/www/bundle.css`, blocco `/* Switch */` (regole `.switch`, `.switch .slider`, `.switch input:checked + .slider:before`) e la regola `.board-row.is-disabled { opacity: 0.45; }`.
+
+      **Modifiche:** subito dopo `.switch input:checked + .slider:before { ... }` aggiungere:
+
+      ```css
+      /* US-164: a disabled switch is dimmed (its value stays visible) */
+      .switch input:disabled + .slider {
+          opacity: 0.45;
+          cursor: not-allowed;
+      }
+      /* The row of a .board-row.is-disabled is already dimmed: no second dimming */
+      .board-row.is-disabled .switch input:disabled + .slider { opacity: 1; }
+      ```
+
+      Nessuna modifica a `bundle.js` né a `index.html`.
+
+      **Passi:** modifica con lo strumento di editing, poi `python scripts/embed_web.py`.
+
+      **Verifica:** `npx playwright test e2e/time-settings.spec.ts e2e/board-settings.spec.ts e2e/static-ip.spec.ts` verde.
+
+      **Fatto:** il test di TASK-04 passa; pagine incorporate rigenerate.
+
+      **Blocchi:** nessuno. Non usare `.board-row.is-disabled` sulla riga di `#time-dhcp` (attenuerebbe la nota).
+
+      ## File Coinvolti
+      - data/www/bundle.css — regola `.switch input:disabled + .slider` e reset per `.board-row.is-disabled`
+      - data/www/index_inlined.html — rigenerato da `scripts/embed_web.py`
+      - include/network/web_assets.h — rigenerato da `scripts/embed_web.py`
+
+      ## Criteri di Completamento
+      - [ ] Lo slider di un interruttore disattivato ha opacità 0.45 e cursore `not-allowed`
+      - [ ] Dentro `.board-row.is-disabled` lo slider non è attenuato una seconda volta
+      - [ ] `npx playwright test e2e/time-settings.spec.ts e2e/board-settings.spec.ts e2e/static-ip.spec.ts` verde
+      - [ ] `python scripts/embed_web.py` eseguito
+    ref: TASK-05
+  - id: TASK-06
+    title: 'Regressione dopo il rework: e2e completa, build S3 e controllo visivo'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** verificare che la regola CSS non rompa altre pagine e che l'interruttore appaia attenuato.
+
+      **Passi:**
+      1. `npm run e2e` (suite completa).
+      2. `pio run -e esp32-s3-standard` (asset rigenerati). La suite nativa non serve: nessun codice C++ cambiato dal giro precedente (1983/1983).
+      3. Screenshot locale della sezione Time con IP statico (Playwright con le rotte simulate dello scenario US-164) e controllo a vista: cursore attenuato, nota leggibile non attenuata.
+      4. `git diff --numstat`: nessun file sorgente binario.
+
+      **Verifica:** comandi senza errori, screenshot conforme.
+
+      **Fatto:** tutto verde; la prova sulla scheda vera si rifà solo con un nuovo consenso del maintainer.
+
+      **Blocchi:** test e2e non legati a US-164 che falliscono: segnalarli senza correggerli.
+
+      ## File Coinvolti
+      - nessun file modificato: solo verifica
+
+      ## Criteri di Completamento
+      - [ ] `npm run e2e` verde
+      - [ ] `pio run -e esp32-s3-standard` compila
+      - [ ] Screenshot: cursore attenuato, nota non attenuata
+      - [ ] `git diff --numstat` senza file binari
+    ref: TASK-06
