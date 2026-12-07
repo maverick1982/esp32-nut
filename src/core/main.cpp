@@ -11,6 +11,7 @@
 #include "esp_task_wdt.h"
 #include "esp_heap_caps.h"
 #include "RestartPolicy.h"
+#include "UpsEventLog.h"
 #include "UpsStatusLine.h"
 #include "ApIdleTimeout.h"
 #include "board/board.h"
@@ -90,8 +91,10 @@ static void checkAutoShutdown() {
     }
 }
 
-// [UPS] status line only when something changes, plus a reminder (US-129)
+// [UPS] status line only when something changes, plus a reminder (US-129), and the WARN
+// event lines of a power outage (US-130)
 static UpsStatusLine ups_status_line;
+static UpsEventLog ups_event_log;
 static const uint32_t UPS_STATUS_CHECK_MS = 1000;
 
 static void readFloat(const UPSData& data, const char* key, bool& has, float& value) {
@@ -99,13 +102,7 @@ static void readFloat(const UPSData& data, const char* key, bool& has, float& va
     if (has) value = data.getFloat(key);
 }
 
-static void checkUpsStatusLine(uint32_t now) {
-    // No line without current data; the first one comes back when they return
-    if (!usb_ups.isConnected() || usb_ups.isWaitingFirstData() || usb_ups.isDataStale()) {
-        ups_status_line.reset();
-        return;
-    }
-    UpsStatusSample s;
+static void readUpsSample(UpsStatusSample& s) {
     {
         // The data lock lasts until the end of the block: not held while logging
         auto ups_data = usb_ups.getUPSData();
@@ -119,11 +116,45 @@ static void checkUpsStatusLine(uint32_t now) {
     const String status = usb_ups.getUPSStatusString();
     strncpy(s.status, status.c_str(), sizeof(s.status) - 1);
     s.status[sizeof(s.status) - 1] = '\0';
+}
+
+static void logUpsEvents(const UpsStatusSample& s, uint32_t now) {
+    const uint8_t events = ups_event_log.update(s.status, now);
+    char line[160];
+    if (events & UpsEventLog::ON_BATTERY) {
+        UpsEventLog::formatOnBattery(s, line, sizeof(line));
+        AppLogger::log("WARN", "%s", line);
+    }
+    if (events & UpsEventLog::LOW_BATTERY) {
+        UpsEventLog::formatLowBattery(s, line, sizeof(line));
+        AppLogger::log("WARN", "%s", line);
+    }
+    if (events & UpsEventLog::POWER_RESTORED) {
+        UpsEventLog::formatPowerRestored(s, ups_event_log.outageStartSeen(),
+                                         ups_event_log.outageMs(now), line, sizeof(line));
+        AppLogger::log("WARN", "%s", line);
+    }
+}
+
+static void logUpsStatusLine(const UpsStatusSample& s, uint32_t now) {
     if (!ups_status_line.due(s, now)) return;
     char line[160];
     UpsStatusLine::format(s, line, sizeof(line));
     AppLogger::log("INFO", "%s", line);
     ups_status_line.written(s, now);
+}
+
+static void checkUpsLog(uint32_t now) {
+    // No line without current data; the first reading comes back when they return
+    if (!usb_ups.isConnected() || usb_ups.isWaitingFirstData() || usb_ups.isDataStale()) {
+        ups_status_line.reset();
+        ups_event_log.reset();
+        return;
+    }
+    UpsStatusSample s;
+    readUpsSample(s);
+    logUpsEvents(s, now);
+    logUpsStatusLine(s, now);
 }
 
 Preferences boot_prefs;
@@ -527,7 +558,7 @@ void loop() {
     static uint32_t last_status_check = 0;
     if (now - last_status_check >= UPS_STATUS_CHECK_MS) {
         last_status_check = now;
-        checkUpsStatusLine(now);
+        checkUpsLog(now);
     }
 
     // Monitoraggio diagnostico stack (ogni 60 secondi)

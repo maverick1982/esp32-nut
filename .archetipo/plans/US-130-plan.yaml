@@ -1,0 +1,270 @@
+schema: archetipo/plan/v2
+spec_code: US-130
+body: |
+  ---
+  type: plan
+  title: "US-130: Righe evento nel log per passaggio a batteria, batteria scarica e ritorno della rete — Piano di implementazione"
+  description: "Piano di implementazione per US-130"
+  tags: [plan, implementation, US-130]
+  ---
+  # US-130: Righe evento nel log per passaggio a batteria, batteria scarica e ritorno della rete — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-07
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 3
+
+  **User Story**
+  Come utente che deve capire cosa è successo durante un blackout, anche ricevendo sul syslog solo i WARN, voglio una riga dedicata quando l'UPS passa a batteria, quando segnala batteria scarica e quando la rete torna, con la durata del blackout.
+
+  **Criteri di Accettazione**
+  Vedi la spec US-130 (8 criteri): `On battery`, `Low battery` una volta finché `LB` resta, `Power restored after <durata>`, nessuna riga al boot o alla riconnessione in rete, `On battery` e `Power restored` senza durata quando l'inizio non è stato visto, ogni passaggio la sua riga, indipendenza da US-129, test nativi, prova sul campo con syslog a livello minimo WARN.
+
+  ---
+
+  ## Soluzione tecnica
+
+  Le righe evento nascono dalle transizioni dei flag `OB` e `LB` di `ups.status` (il testo di `getUPSStatusString()`, quello che vedono i client NUT). La decisione e il formato vanno in un'unità pura con test nativi (ADR 0010); `main.cpp` resta l'adattatore che legge una volta al secondo lo stesso campione già letto per la riga di stato di US-129.
+
+  **Rifattorizzazione preliminare (commit separato, ADR 0010)**
+  - `UpsStatusSample` passa da `UpsStatusLine.h` a un header proprio, `lib/USBHostUPS/src/UpsStatusSample.h`, incluso da `UpsStatusLine.h`: lo usano sia la riga di stato sia le righe evento.
+  - La ricerca di una parola in `ups.status` (oggi `AutoShutdown::hasToken` in `include/core/auto_shutdown.h`) passa in `lib/USBHostUPS/src/UpsStatusTokens.h` come `inline bool upsStatusHasToken(const char* status, const char* token)`; `AutoShutdown::hasToken` la richiama, così i test esistenti non cambiano e la logica non è duplicata.
+
+  **Unità pura `lib/USBHostUPS/src/UpsEventLog.h` (header-only, senza Arduino)**
+  - Eventi come bit: `UpsEventLog::ON_BATTERY = 1`, `LOW_BATTERY = 2`, `POWER_RESTORED = 4`.
+  - `void reset()`: UPS scollegato o dati non disponibili; la prossima lettura è una "prima lettura".
+  - `uint8_t update(const char* status, uint32_t now_ms)`: restituisce gli eventi dovuti in questa lettura.
+    - Prima lettura dopo `reset()`: con `OB` → `ON_BATTERY` (inizio non visto); con `OB` e `LB` → anche `LOW_BATTERY`; in rete nessun evento, e un `LB` già presente conta come già segnalato.
+    - Letture successive: `OB` che compare → `ON_BATTERY`, inizio visto a `now_ms`; `LB` che compare → `LOW_BATTERY`; `OB` che sparisce → `POWER_RESTORED`; `LB` che sparisce riarma la riga successiva.
+    - Se nella stessa lettura compaiono `OB` e `LB`, i due eventi escono insieme (ordine di scrittura: On battery, poi Low battery).
+  - `bool outageStartSeen() const` e `uint32_t outageMs(uint32_t now_ms) const` (sottrazione `uint32_t`, regge il giro di `millis()`): servono alla riga `Power restored`; vanno letti nella stessa chiamata che ha restituito `POWER_RESTORED` (l'unità conserva l'inizio fino alla lettura successiva).
+  - Formato, solo i campi pubblicati (issue #100), stesso arrotondamento di US-129 (`lroundf`):
+    - `static size_t formatOnBattery(const UpsStatusSample&, char*, size_t)` → `[UPS] On battery: input 0 V, charge 100%, runtime 42 min`; senza campi `[UPS] On battery`;
+    - `static size_t formatLowBattery(...)` → `[UPS] Low battery: charge 20%, runtime 3 min`;
+    - `static size_t formatPowerRestored(const UpsStatusSample&, bool startSeen, uint32_t outageMs, char*, size_t)` → `[UPS] Power restored after 3 min 12 s, charge 91%`; senza inizio visto `[UPS] Power restored, charge 91%`; senza carica niente `, charge`.
+    - Durata: `45 s`; `3 min 12 s`; `1 h 5 min 12 s`, `1 h 0 min 5 s` (unità iniziali a zero omesse, quelle dopo la prima restano; secondi interi per troncamento).
+
+  **Adattatore in `src/core/main.cpp`**
+  - La lettura del campione di US-129 diventa una funzione a parte (`readUpsSample(UpsStatusSample&)`), usata da un solo controllo ogni secondo, `checkUpsLog(now)`: se i dati non sono disponibili (`!isConnected() || isWaitingFirstData() || isDataStale()`) resetta sia `ups_status_line` sia `ups_event_log` e ritorna; altrimenti legge il campione, scrive le righe evento dovute a livello `WARN` (fuori dal lock) e poi, separatamente, la riga di stato di US-129.
+  - Le due unità restano indipendenti: togliere la riga di stato non cambia le righe evento (criterio 6).
+
+  **ADR:** rispetta ADR 0010 (logica in unità senza hardware, adattatore sottile, rifattorizzazione in un commit separato); nessuna dipendenza nuova, nessun ADR nuovo.
+
+  **Note di rilascio (alla release):** tre righe WARN nuove `[UPS] On battery`, `[UPS] Low battery`, `[UPS] Power restored`.
+
+  **Fuori ambito:** gli altri flag (`RB`, `OVER`, `BYPASS`, …); la durata attraverso una riconnessione dell'UPS (la spec vuole `Power restored` senza durata).
+
+  ---
+
+  ## Strategia di test
+
+  Nessuna modifica alla Web UI: niente e2e.
+
+  - **Rifattorizzazione:** `test_auto_shutdown` e `test_ups_status_line` verdi senza modifiche.
+  - **Nativi (`test/test_ups_event_log`)**, con stati e tempo simulati:
+    - avvio in rete (`OL`, `OL CHRG`) → nessun evento, anche per molte letture;
+    - `OL` → `OB DISCHRG` → `ON_BATTERY`; `OB DISCHRG` stabile → nessun evento; → `OL CHRG` dopo 192 s → `POWER_RESTORED`, `outageStartSeen()` vero, `outageMs()` 192000;
+    - `LB` che compare in batteria → `LOW_BATTERY` una volta sola, anche per molte letture con `LB`; `LB` che sparisce e ricompare → di nuovo;
+    - `OB` e `LB` insieme da `OL` → `ON_BATTERY | LOW_BATTERY`;
+    - avvio in batteria → `ON_BATTERY`; ritorno in rete → `POWER_RESTORED` con `outageStartSeen()` falso; avvio con `OB LB` → entrambi;
+    - avvio in rete con `LB` → nessun evento;
+    - rete che va e viene tre volte → tre `ON_BATTERY` e tre `POWER_RESTORED`;
+    - `reset()` in batteria e nuova prima lettura in batteria → `ON_BATTERY` senza inizio visto; in rete → nessun evento;
+    - `OB` non confuso con parole che lo contengono (stato vuoto o `nullptr` → nessun evento);
+    - giro di `millis()` nella durata;
+    - formati: righe complete della spec, campi assenti, durate `45 s`, `3 min 12 s`, `1 h 0 min 5 s` (le unità a zero dopo la prima restano); buffer corto troncato.
+  - **Regressione:** suite nativa completa; build `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`.
+  - **Campo (con il maintainer presente, consenso esplicito):** sulla scheda di test con l'Eaton 3S; syslog acceso verso un listener UDP sul PC con livello minimo WARN; il maintainer stacca la spina dell'UPS e la ricollega dopo circa un minuto; righe `On battery` e `Power restored after …` nel System Log e al listener; poi syslog riportato alle impostazioni di prima. Staccare solo la spina dell'UPS lascia accesi router (presa con batteria) e PC: Claude può seguire i log durante la prova. `Low battery` non si prova sul campo (richiede di scaricare la batteria o cambiare `battery.charge.low`): resta coperta dai test nativi.
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-12-07_
+tasks:
+  - id: TASK-01
+    title: 'Rifattorizzazione: UpsStatusSample.h e UpsStatusTokens.h condivisi'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** rendere riusabili il campione dell'UPS e la ricerca dei flag di `ups.status` senza cambiare comportamento (commit separato, ADR 0010).
+
+      **Leggi:** `lib/USBHostUPS/src/UpsStatusLine.h` (struct `UpsStatusSample`); `include/core/auto_shutdown.h` (`AutoShutdown::hasToken`); piano, sezione "Rifattorizzazione preliminare".
+
+      **Cambia:**
+      1. Crea `lib/USBHostUPS/src/UpsStatusSample.h` con la struct `UpsStatusSample` spostata così com'è (commenti compresi); `UpsStatusLine.h` la include e non la definisce più.
+      2. Crea `lib/USBHostUPS/src/UpsStatusTokens.h` con `inline bool upsStatusHasToken(const char* status, const char* token)`, corpo identico a `AutoShutdown::hasToken`.
+      3. In `include/core/auto_shutdown.h` includi `UpsStatusTokens.h` e fai di `AutoShutdown::hasToken` una chiamata a `upsStatusHasToken` (firma e commento invariati).
+
+      **Verifica:** `pio test -e native -f test_auto_shutdown -f test_ups_status_line` verde senza toccare i test; `pio run -e esp32-s3-standard` compila.
+
+      **Fatto quando:** nessun test modificato, nessun cambiamento di comportamento.
+
+      **Blocchi:** se `auto_shutdown.h` non trova `UpsStatusTokens.h` in qualche ambiente di build, fermati e segnala l'ambiente.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/UpsStatusSample.h — nuovo
+      - lib/USBHostUPS/src/UpsStatusTokens.h — nuovo
+      - lib/USBHostUPS/src/UpsStatusLine.h — include la struct
+      - include/core/auto_shutdown.h — hasToken delega
+
+      ## Criteri di Completamento
+      - [ ] test_auto_shutdown e test_ups_status_line verdi senza modifiche
+      - [ ] Firmware S3 compilato
+    ref: TASK-01
+  - id: TASK-02
+    title: Test nativi della logica e del formato delle righe evento
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** descrivere con test nativi quando escono `On battery`, `Low battery` e `Power restored` e come sono fatte, prima di scrivere `UpsEventLog.h`.
+
+      **Leggi:** `test/test_ups_status_line/test_main.cpp` (stile e helper dei campioni); piano, sezioni "Unità pura" e "Strategia di test".
+
+      **Cambia:** crea `test/test_ups_event_log/test_main.cpp` (Unity, `#include "UpsEventLog.h"`).
+
+      **Passi:**
+      1. Un test per ogni caso elencato nella strategia di test (avvio in rete, rete → batteria → rete con durata 192 s, `LB` una volta, `LB` che sparisce e ricompare, `OB` e `LB` insieme, avvio in batteria con e senza `LB`, avvio in rete con `LB`, tre blackout di seguito, `reset()` in batteria e in rete, stato vuoto o `nullptr`, giro di `millis()`).
+      2. Test di formato: `[UPS] On battery: input 0 V, charge 100%, runtime 42 min` (inV 0, charge 100, runtime 2520); `[UPS] On battery` senza campi; `[UPS] Low battery: charge 20%, runtime 3 min`; `[UPS] Power restored after 3 min 12 s, charge 91%`; `[UPS] Power restored, charge 91%` senza inizio visto; `[UPS] Power restored after 45 s` senza carica; durata `1 h 0 min 5 s` per 3605 s; buffer da 16 byte terminato e più corto di 16.
+
+      **Verifica:** `pio test -e native -f test_ups_event_log` fallisce in compilazione perché `UpsEventLog.h` non esiste (motivo atteso).
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_ups_event_log/test_main.cpp — nuovo
+
+      ## Criteri di Completamento
+      - [ ] Ogni caso della strategia di test ha un test
+      - [ ] La suite fallisce solo per l'header mancante
+    ref: TASK-02
+  - id: TASK-03
+    title: 'UpsEventLog.h: transizioni OB/LB e formato delle righe evento'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** l'unità pura che decide le righe evento e le formatta.
+
+      **Leggi:** `lib/USBHostUPS/src/UpsStatusLine.h` (stile, helper `append`); `UpsStatusSample.h`, `UpsStatusTokens.h`; piano, sezione "Unità pura" (firma, regole e formati sono vincolanti).
+
+      **Cambia:** crea `lib/USBHostUPS/src/UpsEventLog.h`, header-only, solo librerie C standard più i due header di TASK-01; commenti in inglese che citano US-130 e issue #100.
+
+      **Passi:**
+      1. Stato interno: `_first` (prima lettura dopo `reset()`), `_onBattery`, `_lowBattery`, `_startSeen`, `_startMs`.
+      2. `update()` secondo le regole del piano, con `upsStatusHasToken(status, "OB")` e `"LB"`.
+      3. `outageStartSeen()`, `outageMs()`; i tre `format…` con un helper interno per i campi `nome valore unità` separati da `, ` dopo `: `.
+
+      **Verifica:** `pio test -e native -f test_ups_event_log` verde.
+
+      **Fatto quando:** tutti i test di TASK-02 passano senza modificarli.
+
+      **Blocchi:** se un test contraddice il piano, correggi il test e segnalalo.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/UpsEventLog.h — nuovo
+
+      ## Criteri di Completamento
+      - [ ] test_ups_event_log verde
+      - [ ] Nessuna dipendenza da Arduino
+    ref: TASK-03
+  - id: TASK-04
+    title: 'main.cpp: righe evento WARN nello stesso controllo della riga di stato'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** il firmware scrive le righe evento a livello WARN, ogni secondo, accanto alla riga di stato di US-129.
+
+      **Leggi:** `src/core/main.cpp` (`checkUpsStatusLine`, `readFloat`, blocco `last_status_check` in `loop()`); piano, sezione "Adattatore".
+
+      **Cambia:** solo `src/core/main.cpp`.
+
+      **Passi:**
+      1. `#include "UpsEventLog.h"`; `static UpsEventLog ups_event_log;`.
+      2. Estrai la lettura del campione in `static void readUpsSample(UpsStatusSample& s)` (lock solo nel blocco, stato copiato fuori dal lock).
+      3. Rinomina `checkUpsStatusLine(now)` in `checkUpsLog(now)`: dati non disponibili → `ups_status_line.reset()`, `ups_event_log.reset()`, ritorno; altrimenti `readUpsSample`, `uint8_t ev = ups_event_log.update(s.status, now)`, per ogni bit nell'ordine ON_BATTERY, LOW_BATTERY, POWER_RESTORED formatta in `char line[160]` e `AppLogger::log("WARN", "%s", line)` (per POWER_RESTORED con `outageStartSeen()` e `outageMs(now)`); poi la riga di stato come oggi.
+      4. Aggiorna la chiamata in `loop()`.
+
+      **Verifica:** `pio run -e esp32-s3-standard` compila.
+
+      **Blocchi:** nessuno previsto.
+
+      ## File Coinvolti
+      - src/core/main.cpp — adattatore
+
+      ## Criteri di Completamento
+      - [ ] Righe evento WARN, riga di stato invariata
+      - [ ] Lock non tenuto durante il log
+      - [ ] Firmware S3 compilato
+    ref: TASK-04
+  - id: TASK-05
+    title: 'Regressione: suite nativa completa e build delle tre schede'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare che nulla si sia rotto.
+
+      **Passi:**
+      1. `pio test -e native` (PATH con `C:\msys64\ucrt64\bin`).
+      2. `pio run -e esp32-s3-standard`, `-e arduino-nano-esp32`, `-e esp32-p4-eth`; annota la flash.
+      3. `git diff --numstat` senza file binari.
+
+      **Verifica:** tutto verde.
+
+      **Blocchi:** un test non legato a US-130 che fallisce si ripete una volta; se fallisce di nuovo, fermati e riporta l'output.
+
+      ## File Coinvolti
+      - nessun file nuovo: solo test e build
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa verde
+      - [ ] Tre build compilate
+    ref: TASK-05
+  - id: TASK-06
+    title: 'Prova sul campo: spina dell''UPS staccata e ricollegata, System Log e syslog WARN'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare sull'Eaton 3S le righe `On battery` e `Power restored after …` nel System Log e su un server syslog con livello minimo WARN.
+
+      **Prima di iniziare:** consenso esplicito del maintainer per l'OTA e per la prova; il maintainer deve essere presente e fa lui l'azione fisica. Credenziali dal file JSON locale, mai stampate. Annota le impostazioni del syslog prima di cambiarle.
+
+      **Passi:**
+      1. OTA del firmware `esp32-s3-standard` di TASK-05.
+      2. Listener UDP sul PC (porta 514, come in US-151) in background; syslog della scheda acceso verso il PC con livello minimo WARN (`POST /api/logging`, la stessa chiamata della Web UI).
+      3. Lettura di `/api/logs?after=` ogni 5 s in background.
+      4. Il maintainer stacca la spina dell'UPS dalla rete, aspetta circa un minuto e la ricollega (router e PC restano accesi: si può seguire dal vivo).
+      5. Controlla: `[UPS] On battery: …` e `[UPS] Power restored after <durata vicina al minuto>, charge …` a livello WARN nel System Log e al listener; nessuna riga INFO al listener.
+      6. Riporta il syslog alle impostazioni di prima; esiti in `docs/test-results/US-130/field.md` e nel tracking.
+
+      **Verifica:** criteri 1, 3 e 8 della spec osservati sul campo; criterio 2 (`Low battery`) resta ai test nativi.
+
+      **Blocchi:** senza consenso o senza il maintainer presente la prova non si fa: annotalo e lascia la verifica al review.
+
+      ## File Coinvolti
+      - docs/test-results/US-130/field.md — esiti (non versionato)
+      - docs/tracking/specs/US-130.md — cronologia
+
+      ## Criteri di Completamento
+      - [ ] Consenso chiesto prima dell'OTA
+      - [ ] Righe nel System Log e al listener annotate
+      - [ ] Syslog riportato alle impostazioni di prima
+    ref: TASK-06
