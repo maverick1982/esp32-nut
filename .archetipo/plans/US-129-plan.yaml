@@ -1,0 +1,225 @@
+schema: archetipo/plan/v2
+spec_code: US-129
+body: |
+  ---
+  type: plan
+  title: "US-129: Riga di stato dell'UPS solo quando cambia qualcosa — Piano di implementazione"
+  description: "Piano di implementazione per US-129"
+  tags: [plan, implementation, US-129]
+  ---
+  # US-129: Riga di stato dell'UPS solo quando cambia qualcosa, con autonomia, carico e tensioni — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-07
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 3
+
+  **User Story**
+  Come utente che legge il System Log o il server syslog, voglio che la riga periodica sullo stato dell'UPS sia scritta solo quando cambia qualcosa, più un promemoria ogni 15 minuti, e mostri autonomia, carico e tensioni, in modo che il log non sia sommerso da righe identiche.
+
+  **Criteri di Accettazione**
+  Vedi la spec US-129 (7 criteri): regole di scrittura (stato, carica ±1 punto, tensione di soglia ±5 V, campo che compare o scompare, promemoria 15 minuti), campi solo informativi, formato `[UPS] …`, livello INFO, prima riga dopo boot e riconnessione, test nativi, al massimo 5 righe l'ora su un UPS reale stabile.
+
+  ---
+
+  ## Soluzione tecnica
+
+  Oggi `loop()` in `src/core/main.cpp` scrive `[DIAG] UPS Info: …` ogni 5 s. La decisione (quando scrivere) e il formato passano in un'unità pura con test nativi, come `OnlineDischargeLog.h` (ADR 0010); `main.cpp` resta l'adattatore che legge i dati dell'UPS sotto il lock e scrive la riga fuori dal lock.
+
+  **Unità pura `lib/USBHostUPS/src/UpsStatusLine.h` (header-only, senza Arduino)**
+  - `struct UpsStatusSample`: `char status[48]` (testo di `getUPSStatusString()`, troncato) e sei campi facoltativi, ciascuno con il proprio `bool has…` e il valore `float` grezzo: `charge` (`battery.charge`, %), `runtime` (`battery.runtime`, secondi), `load` (`ups.load`, %), `inV` (`input.voltage`), `outV` (`output.voltage`).
+  - `class UpsStatusLine`:
+    - costanti `REMINDER_MS = 15UL * 60 * 1000`, `VOLTAGE_STEP = 5.0f`, `CHARGE_STEP = 1.0f`;
+    - `void reset()`: dimentica l'ultima riga; la prossima chiamata a `due()` è vera (prima riga dopo boot o riconnessione);
+    - `bool due(const UpsStatusSample& s, uint32_t now_ms)`: vera se non c'è un'ultima riga, se lo stato è diverso, se un campo è comparso o scomparso (presenza di uno qualsiasi dei cinque campi diversa dall'ultima riga), se `|charge - lastCharge| >= 1.0`, se la tensione di soglia (`inV` se c'è, altrimenti `outV`) si è spostata di almeno 5 V dall'ultima riga, o se `now_ms - lastMs >= REMINDER_MS` (sottrazione `uint32_t`, regge il giro di `millis()`). Autonomia, carico e la tensione che non fa da soglia non contano;
+    - `void written(const UpsStatusSample& s, uint32_t now_ms)`: memorizza il campione e l'ora come ultima riga scritta (separato da `due()`, così l'adattatore decide e poi registra);
+    - `static size_t format(const UpsStatusSample& s, char* out, size_t len)`: `[UPS] <stato> | charge N% | runtime N min | load N% | in N V | out N V`, solo i campi presenti, nell'ordine fisso; stato vuoto → si salta (niente `| ` iniziale); arrotondamento al più vicino (`lroundf`) per carica, carico e tensioni, minuti `lroundf(runtime / 60)`; mai `--` né valori inventati (issue #100). Restituisce la lunghezza scritta, troncata in sicurezza a `len`.
+
+  **Adattatore in `src/core/main.cpp`**
+  - Nuova funzione `static void checkUpsStatusLine(uint32_t now)` accanto a `checkAutoShutdown()`, con `static UpsStatusLine ups_status_line;`.
+  - Dati disponibili = `usb_ups.isConnected() && !usb_ups.isWaitingFirstData() && !usb_ups.isDataStale()`. Se non lo sono: `ups_status_line.reset()` e nessuna riga (la disconnessione la scrive già lo strato USB; alla riconnessione la prima riga torna).
+  - Se lo sono: si riempie `UpsStatusSample` sotto `usb_ups.getUPSData()` (blocco con il lock, `hasKey`/`getFloat` delle cinque chiavi), poi `getUPSStatusString()` fuori dal blocco come oggi; se `due()` → `format()` in un `char[160]`, `AppLogger::log("INFO", "%s", line)` e `written()`.
+  - Il blocco `last_print` da 5 s viene sostituito da una chiamata ogni 1 s (`UPS_STATUS_CHECK_MS = 1000`), così un cambio di stato compare entro un secondo; resta nella stessa posizione di `loop()` (dopo `nut_server.loop()`, non in modalità di attesa sicura, come oggi).
+
+  **ADR:** rispetta ADR 0010 (decisione e formato in un'unità senza hardware, adattatore sottile in `main.cpp`), nessuna dipendenza nuova, nessun ADR nuovo.
+
+  **Note di rilascio (alla release):** la riga cambia da `[DIAG] UPS Info: …` a `[UPS] …` e non è più scritta ogni 5 s.
+
+  **Osservazione fuori ambito:** restano ogni 60 s le righe `[DIAG] Stack free (60 s)` e `[DIAG] Heap` (circa 120 righe l'ora): da sole riempiono le 50 righe del buffer in circa 25 minuti, quindi l'obiettivo "il buffer copre ore" si raggiunge solo con una storia separata su quelle righe. Questa storia non le tocca.
+
+  ---
+
+  ## Strategia di test
+
+  Test nativi per tutta la logica (decisione e formato), build dei firmware per l'adattatore, osservazione di un'ora sulla scheda di test per il criterio delle 5 righe. Nessuna modifica alla Web UI: niente e2e.
+
+  - **Nativi (`test/test_ups_status_line`)**, con campioni sintetici e tempo simulato:
+    - prima chiamata → riga; stessa situazione per 15 minuti meno 1 ms → nessuna riga; a 15 minuti → riga (promemoria);
+    - stato `OL` → `OL CHRG` → riga;
+    - carica 100 → 99 → riga; 99,6 → 99,0 (meno di un punto dall'ultima riga) → nessuna riga;
+    - `in` 230 → 234 → nessuna riga; → 235 → riga; senza `in`, la soglia è `out`;
+    - `runtime`, `load` e la tensione non di soglia che cambiano → nessuna riga;
+    - campo che compare (runtime) → riga; campo che scompare → riga;
+    - `reset()` → riga alla chiamata successiva;
+    - giro di `millis()` (ultima riga a `0xFFFFF000`, ora `0x00010000`) gestito;
+    - formato completo `[UPS] OL CHRG | charge 100% | runtime 42 min | load 18% | in 231 V | out 230 V` (runtime 2520 s, tensioni 230,6 → 231); campi assenti non compaiono; stato vuoto; buffer corto troncato senza overflow.
+  - **Regressione:** suite nativa completa; build `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`.
+  - **Hardware:** sulla scheda di test con l'Eaton 3S (OTA solo con il consenso del maintainer): prima riga `[UPS]` subito dopo l'avvio con i campi che l'UPS pubblica; un'ora con l'UPS in rete e stabile → al massimo 5 righe `[UPS]`, contate leggendo `/api/logs?after=` ogni 30 s; riconnessione dell'UPS facoltativa, solo se il maintainer stacca e riattacca il cavo USB.
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-12-07_
+tasks:
+  - id: TASK-01
+    title: Test nativi della decisione e del formato della riga di stato
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** descrivere con test nativi quando la riga `[UPS]` va scritta e come è fatta, prima di scrivere `UpsStatusLine.h`.
+
+      **Leggi:** `lib/USBHostUPS/src/OnlineDischargeLog.h` e `test/test_online_discharge_log/test_main.cpp` (stile di un'unità pura e dei suoi test); piano, sezione "Unità pura".
+
+      **Cambia:** crea `test/test_ups_status_line/test_main.cpp` (Unity, `setUp`/`tearDown` vuoti, `main` con `RUN_TEST`).
+
+      **Passi:**
+      1. Helper `UpsStatusSample sample(const char* status)` che copia lo stato e lascia tutti i campi assenti; helper per impostare un campo (`s.hasCharge = true; s.charge = 100;` ecc.).
+      2. Un test per ogni caso della strategia di test del piano: prima riga; promemoria a 15 minuti (non a 15 minuti meno 1 ms); cambio di stato; carica ±1 punto e meno di un punto; tensione +4 V / +5 V con soglia `in`, e soglia `out` senza `in`; runtime, load e tensione non di soglia che non fanno scrivere; campo che compare e che scompare; `reset()`; giro di `millis()`. Ogni test chiama `written()` dopo una riga dovuta, come farà l'adattatore.
+      3. Test di `format()`: riga completa `[UPS] OL CHRG | charge 100% | runtime 42 min | load 18% | in 231 V | out 230 V` (charge 100, runtime 2520, load 18, in 230.6, out 230.4); solo stato e carica → `[UPS] OB DISCHRG | charge 87%`; stato vuoto con carica → `[UPS] charge 87%`; buffer da 16 byte → stringa terminata, lunghezza < 16; nessun `--` in nessun caso.
+
+      **Verifica:** `pio test -e native -f test_ups_status_line` fallisce in compilazione perché `UpsStatusLine.h` non esiste (motivo atteso).
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_ups_status_line/test_main.cpp — nuovo
+
+      ## Criteri di Completamento
+      - [ ] Tutti i casi della strategia di test hanno un test
+      - [ ] La suite fallisce solo per l'header mancante
+    ref: TASK-01
+  - id: TASK-02
+    title: 'UpsStatusLine.h: decisione di scrittura e formato della riga [UPS]'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** l'unità pura che decide quando scrivere la riga di stato e la formatta.
+
+      **Leggi:** `lib/USBHostUPS/src/OnlineDischargeLog.h` (stile); piano, sezione "Unità pura" (firma e regole sono vincolanti).
+
+      **Cambia:** crea `lib/USBHostUPS/src/UpsStatusLine.h`, header-only, include solo `<stdint.h>`, `<stdio.h>`, `<string.h>`, `<math.h>`, `<stddef.h>`; commenti in inglese che citano US-129 e issue #100.
+
+      **Passi:**
+      1. `struct UpsStatusSample` con `char status[48]` e i cinque campi `hasCharge/charge`, `hasRuntime/runtime`, `hasLoad/load`, `hasInV/inV`, `hasOutV/outV` (valori `float`, `has…` a false di default).
+      2. `class UpsStatusLine` con `REMINDER_MS`, `VOLTAGE_STEP`, `CHARGE_STEP`, `reset()`, `due()`, `written()`, `static format()` come da piano. La tensione di soglia: `inV` se `hasInV`, altrimenti `outV` se `hasOutV`; se la soglia passa da `in` a `out` è già un campo che scompare.
+      3. `format()` con `snprintf` a pezzi su un offset, fermandosi quando il buffer è pieno; separatore ` | ` solo tra pezzi presenti.
+
+      **Verifica:** `pio test -e native -f test_ups_status_line` verde.
+
+      **Fatto quando:** tutti i test di TASK-01 passano senza modificarli.
+
+      **Blocchi:** se un test di TASK-01 contraddice il piano, correggi il test e segnalalo.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/UpsStatusLine.h — nuovo
+
+      ## Criteri di Completamento
+      - [ ] `test_ups_status_line` verde
+      - [ ] Nessuna dipendenza da Arduino nell'header
+    ref: TASK-02
+  - id: TASK-03
+    title: 'main.cpp: la riga [UPS] al posto di [DIAG] UPS Info ogni 5 s'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** il firmware scrive la riga di stato con le regole di `UpsStatusLine`, controllando ogni secondo.
+
+      **Leggi:** `src/core/main.cpp` (blocco `static uint32_t last_print` verso la riga 490, `checkAutoShutdown()` verso la riga 72); `lib/USBHostUPS/src/IUpsSource.h` (`isConnected`, `isWaitingFirstData`, `isDataStale`, `getUPSData`, `getUPSStatusString`). Piano, sezione "Adattatore".
+
+      **Cambia:** solo `src/core/main.cpp`.
+
+      **Passi:**
+      1. `#include "UpsStatusLine.h"`; `static UpsStatusLine ups_status_line;` e `static const uint32_t UPS_STATUS_CHECK_MS = 1000;` vicino a `auto_shutdown`.
+      2. `static void checkUpsStatusLine(uint32_t now)`: se i dati non sono disponibili (`!isConnected() || isWaitingFirstData() || isDataStale()`), `reset()` e ritorna. Altrimenti riempi il campione sotto il lock (`auto ups_data = usb_ups.getUPSData();` in un blocco) con `battery.charge`, `battery.runtime`, `ups.load`, `input.voltage`, `output.voltage`; fuori dal blocco copia `getUPSStatusString()` in `status` con `strncpy` e terminatore; se `due()`, `format()` in `char line[160]`, `AppLogger::log("INFO", "%s", line)`, `written()`.
+      3. Sostituisci il blocco `last_print` (5 s, `[DIAG] UPS Info`) con un controllo ogni `UPS_STATUS_CHECK_MS` che chiama `checkUpsStatusLine(now)`; elimina il codice e i commenti della riga vecchia.
+
+      **Verifica:** `pio run -e esp32-s3-standard` compila; `grep -n "UPS Info" src` non trova niente.
+
+      **Blocchi:** se `isWaitingFirstData()` non è esposto da `usb_ups` (tipo concreto), usa `IUpsSource` come fa il resto di `main.cpp`; se manca del tutto, fermati e segnalalo.
+
+      ## File Coinvolti
+      - src/core/main.cpp — adattatore della riga di stato
+
+      ## Criteri di Completamento
+      - [ ] Nessuna traccia di `[DIAG] UPS Info`
+      - [ ] Lock dei dati non tenuto durante il log
+      - [ ] Firmware S3 compilato
+    ref: TASK-03
+  - id: TASK-04
+    title: 'Regressione: suite nativa completa e build delle tre schede'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare che nulla si sia rotto.
+
+      **Passi:**
+      1. `pio test -e native` (PATH con `C:\msys64\ucrt64\bin`).
+      2. `pio run -e esp32-s3-standard`, `-e arduino-nano-esp32`, `-e esp32-p4-eth`; annota la flash.
+      3. `grep -rn "UPS Info" src lib test e2e` non trova niente (le note di rilascio vecchie in `docs/releases/` restano).
+
+      **Verifica:** tutto verde.
+
+      **Blocchi:** un test non legato a US-129 che fallisce si ripete una volta; se fallisce di nuovo, fermati e riporta l'output.
+
+      ## File Coinvolti
+      - nessun file nuovo: solo esecuzione di test e build
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa verde
+      - [ ] Tre build compilate
+    ref: TASK-04
+  - id: TASK-05
+    title: 'Prova sulla scheda di test: prima riga e un''ora di log stabile'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare sull'Eaton 3S il formato reale e il criterio "al massimo 5 righe di stato in un'ora".
+
+      **Prima di iniziare:** chiedi il consenso esplicito del maintainer per l'OTA; vale solo per questa prova. Credenziali dal file JSON locale, mai stampate.
+
+      **Passi:**
+      1. OTA del firmware `esp32-s3-standard` di TASK-04.
+      2. Leggi `/api/logs` dopo l'avvio: la prima riga `[UPS] …` compare appena i dati sono disponibili, con i soli campi che il 3S pubblica (annota quali).
+      3. Per un'ora, con l'UPS in rete e stabile, uno script nello scratchpad legge `/api/logs?after=<ultimo id>` ogni 30 s e conta le righe che iniziano con `[UPS]`: al massimo 5.
+      4. Facoltativo, solo se il maintainer lo fa: stacca e riattacca il cavo USB dell'UPS → dopo la riconnessione compare di nuovo una riga `[UPS]`.
+      5. Scrivi gli esiti in `docs/test-results/US-129/field.md` (locale) e nel tracking.
+
+      **Verifica:** criteri 3, 5 e 7 della spec osservati sulla scheda.
+
+      **Blocchi:** senza consenso la prova non si fa: annotalo e lascia la verifica al review.
+
+      ## File Coinvolti
+      - docs/test-results/US-129/field.md — esiti (non versionato)
+      - docs/tracking/specs/US-129.md — cronologia
+
+      ## Criteri di Completamento
+      - [ ] Consenso chiesto prima dell'OTA
+      - [ ] Prima riga e conteggio dell'ora annotati
+    ref: TASK-05

@@ -11,6 +11,7 @@
 #include "esp_task_wdt.h"
 #include "esp_heap_caps.h"
 #include "RestartPolicy.h"
+#include "UpsStatusLine.h"
 #include "ApIdleTimeout.h"
 #include "board/board.h"
 #include "core/board_settings_store.h"
@@ -87,6 +88,42 @@ static void checkAutoShutdown() {
         AppLogger::log("WARN", "[CMD] Automatic shutdown: shutdown.default not run, "
                                "no new attempt until the UPS is back on line");
     }
+}
+
+// [UPS] status line only when something changes, plus a reminder (US-129)
+static UpsStatusLine ups_status_line;
+static const uint32_t UPS_STATUS_CHECK_MS = 1000;
+
+static void readFloat(const UPSData& data, const char* key, bool& has, float& value) {
+    has = data.hasKey(key);
+    if (has) value = data.getFloat(key);
+}
+
+static void checkUpsStatusLine(uint32_t now) {
+    // No line without current data; the first one comes back when they return
+    if (!usb_ups.isConnected() || usb_ups.isWaitingFirstData() || usb_ups.isDataStale()) {
+        ups_status_line.reset();
+        return;
+    }
+    UpsStatusSample s;
+    {
+        // The data lock lasts until the end of the block: not held while logging
+        auto ups_data = usb_ups.getUPSData();
+        const UPSData& data = ups_data.get();
+        readFloat(data, "battery.charge", s.hasCharge, s.charge);
+        readFloat(data, "battery.runtime", s.hasRuntime, s.runtime);
+        readFloat(data, "ups.load", s.hasLoad, s.load);
+        readFloat(data, "input.voltage", s.hasInV, s.inV);
+        readFloat(data, "output.voltage", s.hasOutV, s.outV);
+    }
+    const String status = usb_ups.getUPSStatusString();
+    strncpy(s.status, status.c_str(), sizeof(s.status) - 1);
+    s.status[sizeof(s.status) - 1] = '\0';
+    if (!ups_status_line.due(s, now)) return;
+    char line[160];
+    UpsStatusLine::format(s, line, sizeof(line));
+    AppLogger::log("INFO", "%s", line);
+    ups_status_line.written(s, now);
 }
 
 Preferences boot_prefs;
@@ -487,39 +524,10 @@ void loop() {
 
     nut_server.loop();
 
-    static uint32_t last_print = 0;
-    if (now - last_print >= 5000) {
-        last_print = now;
-        // Senza battery.charge il pezzo "Battery = N% | " non si scrive, invece di un
-        // 0% inventato (PR 175)
-        char battery[32] = "";
-        const char* volt_key;
-        bool has_volt;
-        float volt = 0.0f;
-        {
-            // Il lock dei dati vale fino alla fine del blocco: non si tiene durante il log
-            auto ups_data = usb_ups.getUPSData();
-            if (ups_data->hasKey("battery.charge")) {
-                snprintf(battery, sizeof(battery), "Battery = %d%% | ",
-                         (int)ups_data->getFloat("battery.charge"));
-            }
-            // Molti Back-UPS non hanno output.voltage (issue 60: "Voltage = 0.0 V"): si
-            // ripiega su input.voltage, indicando quale delle due
-            volt_key = ups_data->hasKey("output.voltage") ? "output.voltage" : "input.voltage";
-            has_volt = ups_data->hasKey(volt_key);
-            if (has_volt) volt = ups_data->getFloat(volt_key);
-        }
-        const String status = usb_ups.getUPSStatusString();
-        // Senza né output.voltage né input.voltage si scrive "--", non un 0.0 V
-        // inventato (US-109, issue 100)
-        if (!has_volt) {
-            AppLogger::log("INFO", "[DIAG] UPS Info: %sStatus = %s | Voltage = --",
-                          battery, status.c_str());
-        } else {
-            AppLogger::log("INFO", "[DIAG] UPS Info: %sStatus = %s | %s = %.1f V",
-                          battery, status.c_str(),
-                          volt_key[0] == 'o' ? "Output" : "Input", volt);
-        }
+    static uint32_t last_status_check = 0;
+    if (now - last_status_check >= UPS_STATUS_CHECK_MS) {
+        last_status_check = now;
+        checkUpsStatusLine(now);
     }
 
     // Monitoraggio diagnostico stack (ogni 60 secondi)
