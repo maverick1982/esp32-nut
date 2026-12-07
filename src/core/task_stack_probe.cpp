@@ -34,15 +34,23 @@ bool read(TaskStackReading out[TASK_STACKS_COUNT]) {
     return ok;
 }
 
-void log(const char* when) {
-    TaskStackReading r[TASK_STACKS_COUNT];
-    if (!read(r)) {
-        AppLogger::log("WARN", "[DIAG] Stack free (%s): task snapshot failed", when);
-        return;
-    }
+void logReadings(const char* when, const TaskStackReading r[TASK_STACKS_COUNT]) {
     char line[160];
     task_stacks_format(r, TASK_STACKS_COUNT, line, sizeof(line));
     AppLogger::log("INFO", "[DIAG] Stack free (%s): %s", when, line);
+}
+
+void logSnapshotFailed(const char* when) {
+    AppLogger::log("WARN", "[DIAG] Stack free (%s): task snapshot failed", when);
+}
+
+void log(const char* when) {
+    TaskStackReading r[TASK_STACKS_COUNT];
+    if (!read(r)) {
+        logSnapshotFailed(when);
+        return;
+    }
+    logReadings(when, r);
 }
 
 } // namespace TaskStackProbe

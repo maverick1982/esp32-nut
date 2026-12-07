@@ -9,6 +9,7 @@
 #include "QxDriver.h"
 #include "QxUsbTransports.h"
 #include "PortPowerOffGuard.h"
+#include "UsbTrafficSummary.h"
 #include <stdarg.h>
 #include <math.h>
 #include "esp_task_wdt.h"
@@ -557,33 +558,20 @@ void USBHostUPS::service() {
 
 void USBHostUPS::logStats(uint32_t now) {
     if ((now - _stat_since) < STATS_PERIOD_MS) return;
-    if (_stat_input || _stat_in_packets || _stat_get_ok || _stat_get_failed || _stat_diag_empty ||
-        _stat_port_cycles || _stat_ep0_cancels_win || _stat_qx_ok || _stat_qx_failed) {
-        // The empty answers of the export read (US-119) are not failures: their own count,
-        // written only when there are some, so the line stays as before without an export.
-        // Same for the USB port power cycles of a stuck transfer (US-122).
-        char empty[40] = "";
-        if (_stat_diag_empty) {
-            snprintf(empty, sizeof(empty), ", %u empty (export read)", (unsigned)_stat_diag_empty);
-        }
-        char cycles[40] = "";
-        if (_stat_port_cycles) {
-            snprintf(cycles, sizeof(cycles), ", %u USB port power cycles", (unsigned)_stat_port_cycles);
-        }
-        // And the EP0 cancels of a stuck transfer (US-157)
-        char cancels[32] = "";
-        if (_stat_ep0_cancels_win) {
-            snprintf(cancels, sizeof(cancels), ", %u EP0 cancels", (unsigned)_stat_ep0_cancels_win);
-        }
-        // And the transfers of the Q* driver (US-136)
-        char qx[48] = "";
-        if (_stat_qx_ok || _stat_qx_failed) {
-            snprintf(qx, sizeof(qx), ", %u Q* transfers ok, %u failed", (unsigned)_stat_qx_ok,
-                     (unsigned)_stat_qx_failed);
-        }
-        log("INFO", "[USB] Last %u s: %u INPUT reports (%u packets), %u GET_REPORT ok, %u failed%s%s%s%s",
-            (unsigned)((now - _stat_since) / 1000), (unsigned)_stat_input, (unsigned)_stat_in_packets,
-            (unsigned)_stat_get_ok, (unsigned)_stat_get_failed, empty, cycles, cancels, qx);
+    UsbTrafficCounts counts;
+    counts.input = _stat_input;
+    counts.in_packets = _stat_in_packets;
+    counts.get_ok = _stat_get_ok;
+    counts.get_failed = _stat_get_failed;
+    counts.diag_empty = _stat_diag_empty;
+    counts.port_cycles = _stat_port_cycles;
+    counts.ep0_cancels = _stat_ep0_cancels_win;
+    counts.qx_ok = _stat_qx_ok;
+    counts.qx_failed = _stat_qx_failed;
+    if (counts.any()) {
+        char line[224];
+        UsbTrafficSummary::format(counts, (now - _stat_since) / 1000, line, sizeof(line));
+        log("INFO", "%s", line);
     }
     _stat_since = now;
     _stat_input = _stat_in_packets = _stat_get_ok = _stat_get_failed = _stat_diag_empty = 0;
