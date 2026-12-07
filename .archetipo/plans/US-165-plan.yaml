@@ -1,0 +1,295 @@
+schema: archetipo/plan/v2
+spec_code: US-165
+body: |
+  ---
+  type: plan
+  title: "US-165: Righe periodiche di stack, heap e traffico USB nel log solo quando servono — Piano di implementazione"
+  description: "Piano di implementazione per US-165"
+  tags: [plan, implementation, US-165]
+  ---
+  # US-165: Righe periodiche di stack, heap e traffico USB nel log solo quando servono, più un promemoria ogni ora — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-07
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 3
+
+  **User Story**
+  Come manutentore che legge il System Log o il server syslog, voglio che `[DIAG] Stack free` e `[DIAG] Heap` siano scritte solo a un nuovo minimo significativo, e `[USB] Last … s` solo quando il traffico USB ha errori, più un promemoria ogni ora.
+
+  **Criteri di Accettazione**
+  Vedi la spec US-165 (7 criteri): stack −256 B o task che compare/scompare; heap minima −4096 B; riga USB al primo minuto, ai minuti con errori, altrimenti contatori sommati e una riga l'ora; testo e formato invariati; `before restart` invariata e WARN `task snapshot failed` al massimo una l'ora; test nativi; al massimo 2+2+2 righe l'ora su una scheda stabile.
+
+  ---
+
+  ## Soluzione tecnica
+
+  Oggi tre blocchi scrivono ogni 60 s: `TaskStackProbe::log("60 s")` e la riga Heap in `loop()` di `src/core/main.cpp`, `USBHostUPS::logStats()` nel task di poll. Le decisioni vanno in unità pure con test nativi (ADR 0010); gli adattatori restano dove sono e chiamano le unità.
+
+  **Rifattorizzazione preliminare (commit separato, ADR 0010, nessun cambio di comportamento)**
+  - `lib/USBHostUPS/src/UsbTrafficSummary.h` (header-only): `struct UsbTrafficCounts` con i nove contatori di oggi (`input`, `in_packets`, `get_ok`, `get_failed`, `diag_empty`, `port_cycles`, `ep0_cancels`, `qx_ok`, `qx_failed`), `bool any() const` (stessa condizione di oggi per scrivere la riga) e `static size_t UsbTrafficSummary::format(const UsbTrafficCounts&, uint32_t seconds, char*, size_t)` che produce esattamente la riga di oggi (`[USB] Last N s: … INPUT reports (… packets), … GET_REPORT ok, … failed` più i suffissi `empty (export read)`, `USB port power cycles`, `EP0 cancels`, `Q* transfers ok, … failed` solo quando servono). `USBHostUPS::logStats()` riempie la struct e usa `format()`.
+  - `TaskStackProbe::log(when)` si divide in `logReadings(when, r)` (riga INFO di oggi) e `logSnapshotFailed(when)` (riga WARN di oggi); `log()` resta e li compone, così `before restart` non cambia.
+
+  **Unità pura `include/core/diag_log_policy.h` (accanto a `task_stacks.h`)**
+  - Costanti: `DIAG_LOG_REMINDER_MS = 60 min`, `STACK_LOG_STEP = 256`, `HEAP_LOG_STEP = 4096`.
+  - `class StackLogPolicy`: `bool due(const TaskStackReading r[TASK_STACKS_COUNT], uint32_t now)` vera alla prima chiamata, quando la presenza di un task cambia, quando lo stack minimo libero di un task presente scende di almeno 256 B dall'ultima riga scritta (`last - now >= 256`, solo cali), o dopo 60 minuti; `void written(const TaskStackReading r[], uint32_t now)`.
+  - `class HeapLogPolicy`: `due(uint32_t min_free, uint32_t now)` vera alla prima chiamata, quando la heap minima scende di almeno 4096 B dall'ultima riga, o dopo 60 minuti; `written(min_free, now)`. Heap libera e blocco più grande non entrano nella decisione.
+  - `class HourlyThrottle`: `bool take(uint32_t now)` vera la prima volta e poi al massimo una volta ogni 60 minuti (per la WARN `task snapshot failed`).
+  - Sottrazioni `uint32_t`: reggono il giro di `millis()`.
+
+  **Decisione USB in `UsbTrafficSummary` (stesso header della rifattorizzazione)**
+  - Oggetto con i totali dall'ultima riga e l'ora dell'ultima riga.
+  - `bool endMinute(const UsbTrafficCounts& minute, uint32_t now)`: somma i contatori del minuto ai totali; dovuta se è il primo minuto dopo l'avvio, se il minuto ha errori (`get_failed`, `qx_failed`, `port_cycles` o `ep0_cancels` > 0; `diag_empty` non conta), o se dall'ultima riga sono passati almeno 60 minuti; mai dovuta se i totali non hanno traffico né errori (`any()` falso), e in quel caso i totali e l'ora ripartono come oggi.
+  - `const UsbTrafficCounts& totals() const`, `uint32_t seconds(uint32_t now) const` (secondi riassunti, `N` della riga), `void written(uint32_t now)` (azzera i totali).
+  - `USBHostUPS::logStats()` continua ad azzerare i contatori del minuto ogni 60 s; alla fine del minuto chiama `endMinute()` e, se dovuta, scrive `format(totals(), seconds(now))` e chiama `written()`.
+
+  **Adattatori**
+  - `src/core/main.cpp`, blocco da 60 s: `TaskStackProbe::read(r)`; se fallisce, `logSnapshotFailed("60 s")` solo quando `HourlyThrottle::take()`; altrimenti `StackLogPolicy::due` → `logReadings("60 s", r)` e `written`. Heap: lettura dei tre valori, `HeapLogPolicy::due(min_free)` → riga di oggi e `written`.
+  - Il controllo resta ogni 60 s (prima riga un minuto dopo l'avvio, come oggi); l'etichetta `(60 s)` resta perché testo e formato non cambiano.
+
+  **ADR:** rispetta ADR 0010 (decisioni in unità senza hardware, adattatori sottili, rifattorizzazione in un commit a parte); nessuna dipendenza nuova, nessun ADR nuovo.
+
+  **Note di rilascio (alla release):** le righe `[DIAG] Stack free`, `[DIAG] Heap` e `[USB] Last … s` non sono più scritte ogni minuto.
+
+  **Rischio:** la heap minima scende ancora piano nella prima ora dopo l'avvio (US-129: −2 912 B in 16 minuti): nella prima ora possono comparire 1-2 righe Heap in più del promemoria; il criterio delle 2 righe l'ora va letto su una scheda già stabile.
+
+  ---
+
+  ## Strategia di test
+
+  Nessuna modifica alla Web UI: niente e2e.
+
+  - **Rifattorizzazione:** test nativo del formato USB invariato (riga base, ciascun suffisso, tutti insieme, buffer corto) in `test/test_usb_traffic_summary`; `test_task_stacks` verde senza modifiche; build S3.
+  - **Nativi `test/test_diag_log_policy`:** stack — prima chiamata, nessun calo per 60 min meno 1 ms → nessuna riga, a 60 min → riga, calo 255 B → no, 256 B → sì, crescita → no, task che compare (`log_out`) e scompare → sì, confronto con l'ultima riga scritta (due cali da 200 B → riga al secondo), giro di `millis()`; heap — prima, −4095 → no, −4096 → sì, heap libera e blocco ignorati (solo `min_free` in ingresso), 60 min; throttle — prima sì, entro un'ora no, dopo un'ora sì.
+  - **Nativi `test/test_usb_traffic_summary` (decisione):** primo minuto con traffico → riga, N = 60; minuti senza errori → nessuna riga fino ai 60 minuti, poi riga con i totali sommati e N = 3600; minuto con un GET_REPORT fallito → riga con i contatori sommati dall'ultima riga; `qx_failed`, `port_cycles`, `ep0_cancels` → riga; `diag_empty` da solo → nessuna riga anticipata; minuto senza traffico né errori → nessuna riga e totali azzerati; giro di `millis()`.
+  - **Regressione:** suite nativa completa; build `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`.
+  - **Hardware (consenso del maintainer, OTA compreso):** sulla scheda di test, circa 20 minuti di log: una riga Stack, una Heap e una USB un minuto dopo l'avvio, poi solo righe dovute a cali o errori; il promemoria orario resta ai test nativi. `before restart` controllata con un Restart dalla Web UI solo se il maintainer lo approva nella stessa prova.
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-12-07_
+tasks:
+  - id: TASK-01
+    title: 'Rifattorizzazione: formato USB in UsbTrafficSummary.h, TaskStackProbe diviso'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** preparare le unità senza cambiare comportamento (commit separato, ADR 0010).
+
+      **Leggi:** `lib/USBHostUPS/src/USBHostUPS.cpp` (`logStats`, circa riga 558); `lib/USBHostUPS/src/USBHostUPS.h` (contatori `_stat_*`); `src/core/task_stack_probe.h/.cpp`; `lib/USBHostUPS/src/BoundedText.h`; piano, sezione "Rifattorizzazione preliminare".
+
+      **Cambia:**
+      1. Crea `lib/USBHostUPS/src/UsbTrafficSummary.h` con `struct UsbTrafficCounts` (nove contatori, `any()`) e la classe `UsbTrafficSummary` con il solo `static size_t format(const UsbTrafficCounts&, uint32_t seconds, char*, size_t)` per ora; testo identico a quello di `logStats()` (stessi suffissi e stesse condizioni).
+      2. Crea `test/test_usb_traffic_summary/test_main.cpp` con i test del formato: riga base (`[USB] Last 60 s: 0 INPUT reports (0 packets), 206 GET_REPORT ok, 0 failed`), ogni suffisso da solo, tutti insieme, buffer corto terminato.
+      3. `USBHostUPS::logStats()`: riempie `UsbTrafficCounts` dai `_stat_*`, usa `counts.any()` e `format()`, scrive con `log("INFO", "%s", line)`; azzeramento invariato.
+      4. `TaskStackProbe`: aggiungi `logReadings(const char* when, const TaskStackReading r[TASK_STACKS_COUNT])` e `logSnapshotFailed(const char* when)` con le righe di oggi; `log(when)` li usa.
+
+      **Verifica:** `pio test -e native -f test_usb_traffic_summary -f test_task_stacks` verde; `pio run -e esp32-s3-standard` compila.
+
+      **Fatto quando:** testo delle tre righe identico a prima.
+
+      **Blocchi:** nessuno previsto.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/UsbTrafficSummary.h — nuovo
+      - test/test_usb_traffic_summary/test_main.cpp — nuovo (formato)
+      - lib/USBHostUPS/src/USBHostUPS.cpp — logStats usa il formato
+      - src/core/task_stack_probe.h, src/core/task_stack_probe.cpp — log diviso
+
+      ## Criteri di Completamento
+      - [ ] Test del formato verdi
+      - [ ] test_task_stacks verde senza modifiche
+      - [ ] Firmware S3 compilato
+    ref: TASK-01
+  - id: TASK-02
+    title: Test nativi delle regole di stack, heap e throttle
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** descrivere con test nativi quando escono le righe Stack e Heap e la WARN di snapshot fallito.
+
+      **Leggi:** `include/core/task_stacks.h` (`TaskStackReading`); `test/test_task_stacks/test_main.cpp` (stile); piano, sezioni "Unità pura" e "Strategia di test".
+
+      **Cambia:** crea `test/test_diag_log_policy/test_main.cpp` (`#include "core/diag_log_policy.h"`), un test per ogni caso di stack, heap e throttle elencato nella strategia di test.
+
+      **Verifica:** `pio test -e native -f test_diag_log_policy` fallisce perché l'header non esiste (motivo atteso).
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_diag_log_policy/test_main.cpp — nuovo
+
+      ## Criteri di Completamento
+      - [ ] Tutti i casi della strategia hanno un test
+      - [ ] La suite fallisce solo per l'header mancante
+    ref: TASK-02
+  - id: TASK-03
+    title: 'diag_log_policy.h: StackLogPolicy, HeapLogPolicy, HourlyThrottle'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** le unità pure delle righe Stack e Heap.
+
+      **Leggi:** piano, sezione "Unità pura" (firme e regole vincolanti); `include/core/task_stacks.h`.
+
+      **Cambia:** crea `include/core/diag_log_policy.h`, header-only, senza FreeRTOS né Arduino; commenti in inglese che citano US-165.
+
+      **Verifica:** `pio test -e native -f test_diag_log_policy` verde.
+
+      **Fatto quando:** i test di TASK-02 passano senza modificarli.
+
+      **Blocchi:** se un test contraddice il piano, correggi il test e segnalalo.
+
+      ## File Coinvolti
+      - include/core/diag_log_policy.h — nuovo
+
+      ## Criteri di Completamento
+      - [ ] test_diag_log_policy verde
+    ref: TASK-03
+  - id: TASK-04
+    title: Test nativi della decisione della riga USB
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** descrivere con test nativi quando esce la riga `[USB] Last N s` e con quali totali.
+
+      **Leggi:** `test/test_usb_traffic_summary/test_main.cpp` (di TASK-01); piano, sezione "Decisione USB".
+
+      **Cambia:** aggiungi a `test/test_usb_traffic_summary/test_main.cpp` i casi della strategia di test (primo minuto, ora senza errori con N = 3600 e totali sommati, minuto con ciascun tipo di errore, `diag_empty` da solo, minuto vuoto con totali azzerati, giro di `millis()`).
+
+      **Verifica:** la suite non compila per i metodi mancanti (`endMinute`, `totals`, `seconds`, `written`): motivo atteso.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_usb_traffic_summary/test_main.cpp — test della decisione
+
+      ## Criteri di Completamento
+      - [ ] Tutti i casi della strategia hanno un test
+    ref: TASK-04
+  - id: TASK-05
+    title: 'UsbTrafficSummary: totali, minuto con errori e promemoria orario'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** la decisione della riga USB nell'unità pura.
+
+      **Leggi:** `lib/USBHostUPS/src/UsbTrafficSummary.h`; piano, sezione "Decisione USB".
+
+      **Cambia:** aggiungi a `UsbTrafficSummary` lo stato (totali, ora dell'ultima riga, primo minuto) e `endMinute`, `totals`, `seconds`, `written`; un helper `errors()` su `UsbTrafficCounts`.
+
+      **Verifica:** `pio test -e native -f test_usb_traffic_summary` verde.
+
+      **Fatto quando:** i test di TASK-01 e TASK-04 passano senza modificarli.
+
+      **Blocchi:** se un test contraddice il piano, correggi il test e segnalalo.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/UsbTrafficSummary.h — decisione
+
+      ## Criteri di Completamento
+      - [ ] test_usb_traffic_summary verde
+    ref: TASK-05
+  - id: TASK-06
+    title: 'Adattatori: main.cpp (stack, heap) e USBHostUPS::logStats'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** il firmware applica le nuove regole.
+
+      **Leggi:** `src/core/main.cpp` (blocco `last_stack_log`); `lib/USBHostUPS/src/USBHostUPS.cpp` (`logStats`), `USBHostUPS.h`; piano, sezione "Adattatori".
+
+      **Cambia:**
+      1. `main.cpp`: `#include "core/diag_log_policy.h"`; statici `StackLogPolicy`, `HeapLogPolicy`, `HourlyThrottle`; nel blocco da 60 s la logica del piano (snapshot fallito → WARN solo con il throttle; riga Stack e riga Heap solo se dovute, testo invariato).
+      2. `USBHostUPS.h`: membro `UsbTrafficSummary _traffic_summary;`. `logStats()`: alla fine di ogni minuto `if (_traffic_summary.endMinute(counts, now))` → `format(totals(), seconds(now))`, log, `written(now)`; poi azzeramento dei contatori del minuto come oggi.
+
+      **Verifica:** `pio run -e esp32-s3-standard` compila.
+
+      **Blocchi:** nessuno previsto.
+
+      ## File Coinvolti
+      - src/core/main.cpp — stack e heap
+      - lib/USBHostUPS/src/USBHostUPS.h, lib/USBHostUPS/src/USBHostUPS.cpp — riga USB
+
+      ## Criteri di Completamento
+      - [ ] Righe invariate nel testo, scritte solo quando dovute
+      - [ ] Firmware S3 compilato
+    ref: TASK-06
+  - id: TASK-07
+    title: 'Regressione: suite nativa completa e build delle tre schede'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-06
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare che nulla si sia rotto.
+
+      **Passi:**
+      1. `pio test -e native` (PATH con `C:\msys64\ucrt64\bin`).
+      2. `pio run -e esp32-s3-standard`, `-e arduino-nano-esp32`, `-e esp32-p4-eth`.
+      3. `git diff --numstat` senza file binari.
+
+      **Verifica:** tutto verde.
+
+      **Blocchi:** un test non legato a US-165 che fallisce si ripete una volta; se fallisce di nuovo, fermati e riporta l'output.
+
+      ## File Coinvolti
+      - nessun file nuovo: solo test e build
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa verde
+      - [ ] Tre build compilate
+    ref: TASK-07
+  - id: TASK-08
+    title: 'Prova sulla scheda di test: circa 20 minuti di log'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare sull'Eaton 3S che le tre righe escano un minuto dopo l'avvio e poi solo quando dovute.
+
+      **Prima di iniziare:** consenso esplicito del maintainer per l'OTA; credenziali dal file JSON locale, mai stampate.
+
+      **Passi:**
+      1. OTA del firmware `esp32-s3-standard` di TASK-07.
+      2. `watch_ups_lines.py` (scratchpad) o equivalente per circa 20 minuti; conta le righe `[DIAG] Stack free`, `[DIAG] Heap`, `[USB] Last`.
+      3. Atteso: una riga per tipo un minuto dopo l'avvio; altre righe solo con cali oltre soglia o errori USB (annotali con i valori).
+      4. Esiti in `docs/test-results/US-165/field.md` e nel tracking.
+
+      **Verifica:** criteri 1, 2, 3 e 7 della spec osservati per quanto possibile in 20 minuti; il promemoria orario resta ai test nativi.
+
+      **Blocchi:** senza consenso la prova non si fa: annotalo e lascia la verifica al review.
+
+      ## File Coinvolti
+      - docs/test-results/US-165/field.md — esiti (non versionato)
+      - docs/tracking/specs/US-165.md — cronologia
+
+      ## Criteri di Completamento
+      - [ ] Consenso chiesto prima dell'OTA
+      - [ ] Conteggio delle righe annotato
+    ref: TASK-08

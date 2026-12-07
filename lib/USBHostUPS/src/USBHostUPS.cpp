@@ -9,7 +9,6 @@
 #include "QxDriver.h"
 #include "QxUsbTransports.h"
 #include "PortPowerOffGuard.h"
-#include "UsbTrafficSummary.h"
 #include <stdarg.h>
 #include <math.h>
 #include "esp_task_wdt.h"
@@ -568,10 +567,12 @@ void USBHostUPS::logStats(uint32_t now) {
     counts.ep0_cancels = _stat_ep0_cancels_win;
     counts.qx_ok = _stat_qx_ok;
     counts.qx_failed = _stat_qx_failed;
-    if (counts.any()) {
+    if (_traffic_summary.endMinute(counts, now)) {
         char line[224];
-        UsbTrafficSummary::format(counts, (now - _stat_since) / 1000, line, sizeof(line));
+        UsbTrafficSummary::format(_traffic_summary.totals(), _traffic_summary.seconds(now), line,
+                                  sizeof(line));
         log("INFO", "%s", line);
+        _traffic_summary.written(now);
     }
     _stat_since = now;
     _stat_input = _stat_in_packets = _stat_get_ok = _stat_get_failed = _stat_diag_empty = 0;
