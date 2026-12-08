@@ -41,7 +41,8 @@ void AppLogger::write(const String& level, const String& msg, bool notice) {
     Serial.printf("[%lu] [%s] %s\n", (unsigned long)now, level.c_str(), msg.c_str());
 
     // Add to buffer
-    logBuffer[head].id = nextId++;
+    const uint32_t id = nextId++;
+    logBuffer[head].id = id;
     logBuffer[head].time = now;
     logBuffer[head].level = level;
     logBuffer[head].msg = msg;
@@ -52,7 +53,7 @@ void AppLogger::write(const String& level, const String& msg, bool notice) {
     }
 
     // Remote outputs: a non-blocking copy into the log queue (issue #69)
-    if (forwarder) forwarder(forwarderCtx, level.c_str(), msg.c_str(), notice, now);
+    if (forwarder) forwarder(forwarderCtx, level.c_str(), msg.c_str(), notice, now, id);
 }
 
 void AppLogger::log(const char* level, const char* format, ...) {

@@ -55,9 +55,10 @@ bool LogDispatcher::stopIfIdle() {
     return true;
 }
 
-void LogDispatcher::submit(const char* level, const char* msg, bool notice, uint32_t uptime_ms) {
+void LogDispatcher::submit(const char* level, const char* msg, bool notice, uint32_t uptime_ms, uint32_t id) {
     if (!_queue) return;
     LogRecord r;
+    r.id = id;
     r.uptime_ms = uptime_ms;
     r.level = logLevelOf(level);
     r.notice = notice;
@@ -88,6 +89,7 @@ void LogDispatcher::run() {
         uint32_t drops = _queue_drops;
         if (drops != _reported_drops) {
             LogRecord lost;
+            lost.id = 0;  // not a System Log line
             lost.uptime_ms = now;
             lost.level = LogLevel::WARN;
             lost.notice = false;

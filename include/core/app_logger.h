@@ -35,8 +35,10 @@ public:
     // Remote outputs (issue #69): every line is also handed to fn, which must not block
     // (LogDispatcher::submit copies it into a queue). nullptr turns it off.
     // uptime_ms: millis() of the line, the same value kept in the buffer, so the System
-    // Log page and the syslog server show the same time (US-118)
-    typedef void (*Forwarder)(void* ctx, const char* level, const char* msg, bool notice, uint32_t uptime_ms);
+    // Log page and the syslog server show the same time (US-118). id: the id of the line in
+    // the buffer, the "id" of getLogsJSON() (US-168)
+    typedef void (*Forwarder)(void* ctx, const char* level, const char* msg, bool notice, uint32_t uptime_ms,
+                              uint32_t id);
     static void setForwarder(Forwarder fn, void* ctx);
 
 private:
