@@ -178,6 +178,11 @@ test.describe('UPS Commands page (US-059)', () => {
     await openCommandsTab(page);
 
     const row = page.locator('.cmd-row[data-cmd="beeper.enable"]');
+    // The page slides in (fadeIn, 0.4 s): measured during it, the heights differ by a few
+    // hundred-thousandths of a pixel from the ones after it. Only the page's own animation:
+    // the subtree has endless ones (pulsing indicators)
+    await page.locator('#content-commands').evaluate(el =>
+      Promise.all(el.getAnimations().map(a => a.finished)));
     // Positions relative to the row: the click may scroll the page
     const layout = () => row.evaluate(r => {
       const rb = r.getBoundingClientRect();
