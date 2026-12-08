@@ -1,5 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
-import { serveIndex } from './support/webui';
+import { clickTab, serveIndex } from './support/webui';
 
 // US-068 — "UPS Settings" page (writable UPS variables). Serves the real
 // data/www sources (support/webui.ts) and mocks every API the page calls with
@@ -87,7 +87,7 @@ function record(route: { request(): { method(): string; headers(): Record<string
 
 async function openSettingsTab(page: Page) {
   await page.goto('http://esp32.local/');
-  await page.locator('button.tab[data-target="settings"]').click();
+  await clickTab(page, 'settings');
   await expect(page.locator('#content-settings')).toHaveClass(/active/);
   // The GET of the opening is counted before the tests read mock.getHits:
   // the class switches at the click, the request may start a moment later.

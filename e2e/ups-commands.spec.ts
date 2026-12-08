@@ -1,5 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
-import { serveIndex } from './support/webui';
+import { clickTab, serveIndex } from './support/webui';
 
 // US-059 — "UPS Commands" page. Serves the real data/www sources (support/webui.ts)
 // and mocks every API the page calls with page.route. US-068: destructive
@@ -50,7 +50,7 @@ function defaultMock(): Mock {
 
 async function openCommandsTab(page: Page) {
   await page.goto('http://esp32.local/');
-  await page.locator('button.tab[data-target="commands"]').click();
+  await clickTab(page, 'commands');
   await expect(page.locator('#content-commands')).toHaveClass(/active/);
 }
 

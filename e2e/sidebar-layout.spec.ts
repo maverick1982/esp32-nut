@@ -72,7 +72,8 @@ async function geometry(page: Page): Promise<Record<string, Box[]>> {
 // UPS status lines are final: each one changes the size of the sidebar text
 async function openApp(page: Page) {
   await page.goto('http://esp32.local/');
-  await expect(page.locator('#sidebar-session')).toBeVisible();
+  // Shown by bundle.js with a valid session; on mobile it is in the closed menu (US-167)
+  await expect.poll(() => page.locator('#sidebar-session').evaluate(e => (e as HTMLElement).hidden)).toBe(false);
   await expect(page.locator('#lbl-wifi')).toHaveText('Wi-Fi: Connected');
   await expect(page.locator('#lbl-ups')).not.toHaveText('UPS: --');
   await page.evaluate(() => document.fonts.ready);
@@ -289,6 +290,8 @@ test.describe('Sidebar layout (US-083)', () => {
     const reference = (await geometry(page))['.sidebar'][0];
     expect(Math.abs(reference.width - 375), 'sidebar width').toBeLessThanOrEqual(0.5);
 
+    // US-167: the tabs are in the menu of the bar
+    await page.getByRole('button', { name: 'Menu' }).click();
     await openTab(page, 'commands');
     const sidebar = (await geometry(page))['.sidebar'][0];
     for (const k of ['x', 'y', 'width', 'height'] as const) {

@@ -315,6 +315,53 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    // US-167: below 768 px the tabs, status and session rows are in a panel opened by the
+    // bar button. It closes on a tab (also the Time row and the data-goto links, which
+    // click a tab), on Esc and on a tap outside. Above 768 px the button is hidden and
+    // the panel has no box (bundle.css), so the class has no effect there.
+    const sidebar = document.querySelector('.sidebar');
+    const menuToggle = document.getElementById('menu-toggle');
+    const sidebarMenu = document.getElementById('sidebar-menu');
+    if (sidebar && menuToggle && sidebarMenu) {
+        const isMenuOpen = () => sidebar.classList.contains('menu-open');
+        const setMenuOpen = (open, restoreFocus) => {
+            sidebar.classList.toggle('menu-open', open);
+            menuToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (!open && restoreFocus) menuToggle.focus();
+        };
+        menuToggle.addEventListener('click', () => {
+            const open = !isMenuOpen();
+            setMenuOpen(open, !open);
+        });
+        // The focus was in the panel (a tab, the Time row): the panel hides it, so it moves
+        // to the title of the page just opened instead of falling back to the body
+        tabs.forEach(tab => tab.addEventListener('click', () => {
+            if (!isMenuOpen()) return;
+            const focusWasInMenu = sidebarMenu.contains(document.activeElement);
+            setMenuOpen(false, false);
+            if (focusWasInMenu && pageTitle) pageTitle.focus({ preventScroll: true });
+        }));
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && isMenuOpen()) setMenuOpen(false, true);
+        });
+        document.addEventListener('pointerdown', (e) => {
+            if (!isMenuOpen() || sidebarMenu.contains(e.target) || menuToggle.contains(e.target)) return;
+            setMenuOpen(false, false);
+        });
+    }
+
+    // US-167: the bar dots copy the class of the Wi-Fi and UPS indicators, whoever sets it
+    function mirrorIndicator(sourceId, targetId) {
+        const source = document.getElementById(sourceId);
+        const target = document.getElementById(targetId);
+        if (!source || !target) return;
+        const copy = () => { target.className = source.className; };
+        copy();
+        new MutationObserver(copy).observe(source, { attributes: true, attributeFilter: ['class'] });
+    }
+    mirrorIndicator('ind-wifi', 'bar-ind-wifi');
+    mirrorIndicator('ind-ups', 'bar-ind-ups');
+
     const ssidInput = document.getElementById('ssid');
     const pwdInput = document.getElementById('password');
     const btnConnect = document.getElementById('btn-connect');

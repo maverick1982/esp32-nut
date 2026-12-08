@@ -84,6 +84,18 @@ export async function serveIndex(page: Page): Promise<void> {
 }
 
 /**
+ * Clicks the tab `target` (its data-target) the way a user does at any width: below
+ * 768 px the tabs are in the menu of the bar (US-167), so the menu is opened first.
+ */
+export async function clickTab(page: Page, target: string): Promise<void> {
+  const toggle = page.locator('#menu-toggle');
+  if (await toggle.isVisible() && (await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await toggle.click();
+  }
+  await page.locator(`button.tab[data-target="${target}"]`).click();
+}
+
+/**
  * Serves the login page (US-061) with its real assets.
  *
  * - API catch-all (see `routeApiCatchAll`): `/api/auth/status` answers `{}`
