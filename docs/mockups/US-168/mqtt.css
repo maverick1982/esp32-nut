@@ -1,0 +1,86 @@
+/* US-168 mockup: the new classes, as they would be added to data/www/bundle.css.
+   Everything else on the page reuses classes that already exist (local copy of
+   data/www/bundle.css): .board-panel, .board-section, .cred-section, .board-row,
+   .link-status/.link-grid/.link-kv/.link-badge, .rlog-form/.rlog-fields, .set-field,
+   .set-counter, .nut-hint, .auth-alert, .syslog-chip, .inline-link, .cmd-result. */
+
+/* --- MQTT tab: broker form on the .rlog-fields grid (4 columns) ---
+   Host span 3 + Port (as the syslog Server/Port row), Username and Password half each,
+   Base topic full width. */
+.rlog-fields .half { grid-column: span 2; }
+.rlog-fields .full { grid-column: 1 / -1; }
+
+/* Password inside a .set-field: same metrics as the text inputs, room for the eye */
+.set-field input[type="password"] {
+    width: 100%;
+    padding: 0.5rem 2.6rem 0.5rem 0.7rem;
+    font-size: 0.85rem;
+}
+.set-field.has-eye input[type="text"] { padding-right: 2.6rem; }
+.set-field .btn-icon {
+    top: 50%;
+    right: 0.35rem;
+    transform: translateY(-50%);
+}
+
+/* Hint under a field (reuses the .nut-hint look of the NUT password state) */
+.form-group .nut-hint { margin-top: 0; line-height: 1.45; }
+.nut-hint code { color: var(--text-primary); font-family: var(--font-mono); }
+
+/* --- "Used by" line under the status grid ---
+   One entry per use of the shared client: Logs today, UPS state in US-169. */
+.mqtt-uses {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 1rem;
+    margin: 0;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+}
+.mqtt-uses-label {
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+}
+.mqtt-use {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+.mqtt-use .status-indicator { width: 7px; height: 7px; }
+.mqtt-uses .none { color: rgba(138, 155, 179, 0.55); }
+
+/* Read-only topic in the status grid: the value, and where to change it */
+.link-kv dd.topic { flex-direction: column; align-items: flex-start; gap: 0.2rem; }
+.link-kv dd.topic .main { white-space: normal; overflow-wrap: anywhere; }
+.link-kv dd.topic .sub .inline-link { font-size: inherit; }
+.link-kv dd .sub { white-space: normal; }
+
+/* --- Remote logging, MQTT section without a broker: note with the link to the tab --- */
+.rlog-note { align-items: center; }
+.rlog-note .btn {
+    margin-left: auto;
+    flex-shrink: 0;
+    padding: 0.4rem 0.85rem;
+    font-size: 0.72rem;
+}
+.rlog-form.is-disabled .rlog-fields { opacity: 0.45; }
+/* .link-status sets display:flex: the grid hidden by the note needs an explicit rule */
+.link-status[hidden] { display: none; }
+
+/* --- Toolbar: the MQTT chip is a second .syslog-chip. .auto-refresh sets display:flex,
+   so [hidden] (Send to MQTT off) needs an explicit rule --- */
+.syslog-chip[hidden] { display: none; }
+
+@media (max-width: 1180px) {
+    .rlog-fields .half { grid-column: span 1; }
+}
+
+@media (max-width: 768px) {
+    .rlog-fields .half,
+    .rlog-fields .full { grid-column: auto; }
+    .rlog-note { flex-wrap: wrap; }
+    .rlog-note .btn { width: 100%; margin-left: 0; justify-content: center; }
+}
