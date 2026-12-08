@@ -17,6 +17,7 @@ public:
     bool ready() const override { return is_ready; }
     bool deliver(const LogRecord& r) override {
         lines.push_back(std::string(r.msg));
+        ids.push_back(r.id);
         return accept;
     }
 
@@ -27,6 +28,7 @@ public:
     int wanted_override = -1;
     int polls = 0;
     std::vector<std::string> lines;
+    std::vector<uint32_t> ids;
     void setEnabledAt(uint32_t t) { _enabled_at = t; }
 
 private:
@@ -34,8 +36,9 @@ private:
     const char* _tag;
 };
 
-static LogRecord rec(LogLevel level, const char* msg, bool notice = false) {
+static LogRecord rec(LogLevel level, const char* msg, bool notice = false, uint32_t id = 1) {
     LogRecord r;
+    r.id = id;
     r.uptime_ms = 0;
     r.level = level;
     r.notice = notice;
@@ -110,6 +113,20 @@ void test_rate_limit_then_one_summary_line(void) {
     TEST_ASSERT_EQUAL(22, (int)a.lines.size());
     TEST_ASSERT_EQUAL_STRING("[LOG] 5 lines not sent (rate limit 1/s)", a.lines[20].c_str());
     TEST_ASSERT_EQUAL_STRING("next", a.lines[21].c_str());
+}
+
+// The summary is not a System Log line: id 0. The line after it keeps its own id (US-168)
+void test_summary_line_has_no_system_log_id(void) {
+    LogFanout f;
+    FakeOutput a("mqtt");
+    a.filter().configure(LogLevel::INFO, 1);  // burst 20
+    f.add(&a);
+    for (int i = 0; i < 21; i++) f.deliver(rec(LogLevel::ERROR, "burst", false, 100 + i), 0);
+    f.deliver(rec(LogLevel::INFO, "next", false, 500), 1000);
+    TEST_ASSERT_EQUAL(22, (int)a.ids.size());
+    TEST_ASSERT_EQUAL_UINT32(100, a.ids[0]);
+    TEST_ASSERT_EQUAL_UINT32(0, a.ids[20]);
+    TEST_ASSERT_EQUAL_UINT32(500, a.ids[21]);
 }
 
 void test_transport_failures_are_counted(void) {
@@ -304,5 +321,6 @@ int main(int argc, char **argv) {
     RUN_TEST(test_enabled_output_is_wanted);
     RUN_TEST(test_pending_change_keeps_the_output_wanted);
     RUN_TEST(test_one_wanted_output_is_enough);
+    RUN_TEST(test_summary_line_has_no_system_log_id);
     return UNITY_END();
 }

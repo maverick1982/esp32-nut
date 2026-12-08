@@ -86,6 +86,7 @@ public:
             uint32_t missed = out->filter().takeSuppressed();
             if (missed > 0) {
                 LogRecord summary;
+                summary.id = 0;
                 summary.uptime_ms = record.uptime_ms;
                 summary.level = LogLevel::WARN;
                 summary.notice = false;

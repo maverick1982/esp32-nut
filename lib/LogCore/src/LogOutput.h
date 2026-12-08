@@ -16,6 +16,9 @@
 static const size_t LOG_RECORD_MSG = 240;
 
 struct LogRecord {
+    // Id of the line in the System Log (AppLogger), the "id" of GET /api/logs; 0 for the lines
+    // the log task makes itself, which are not in the System Log (US-168)
+    uint32_t id;
     uint32_t uptime_ms;
     LogLevel level;
     // Change of the remote logging itself (enabled, level changed): it passes the
