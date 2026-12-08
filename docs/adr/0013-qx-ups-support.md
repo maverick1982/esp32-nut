@@ -106,6 +106,8 @@ Each step in its own spec and PR, behavior-preserving steps first:
 
 *Note (2026-11-30):* the 5 s `usleep()` of `voltronic_claim()` after a silent `QGS` is a pause of the prober (`QxEngine::pauseClaim()`, `QxProber::Step::Paused`): the claim returns, the steps of the pause send nothing, and the same attempt then sends the second `QGS`. The poll task keeps running in the meantime, and a step blocks for no more than the commands of one attempt (`qxStepBoundMs()`, US-136), as the "bounded wait" above requires. The flush upstream does before that `QGS` is the one every transport already does before each command.
 
+*Note (2026-12-08):* `voltronic-qs-hex` (`nutdrv_qx_voltronic-qs-hex.c`, "Voltronic-QS-Hex 0.12") is ported in its upstream position, right after `voltronic`, for an INNO TECH `0665:5161` on the cypress transport (#169): its table rows identical to upstream, the raw `QS` answer decoded by its answer preprocess. A command the unit runs without a reply (`beeper.toggle`, `Q\r`) fails on the cypress timeout, as `instcmd()` reports it upstream.
+
 Flash is measured at each Q* step on the classic ESP32 image (#93). The Q* code is in every image: no `#if` per board or per protocol family (ADR 0010).
 
 ## Consequences
