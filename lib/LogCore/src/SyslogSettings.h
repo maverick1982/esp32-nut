@@ -5,6 +5,7 @@
 #include "LogLevel.h"
 #include "LogOutputFilter.h"
 #include "SyslogFormat.h"
+#include "ServerHost.h"
 
 /**
  * @brief User settings of the syslog output (issue #69). Pure logic, native tests.
@@ -25,7 +26,7 @@ struct SyslogSettings {
 
 static const uint16_t SYSLOG_DEFAULT_PORT = 514;
 static const uint8_t SYSLOG_DEFAULT_FACILITY = 16;  // local0
-static const size_t SYSLOG_HOST_MAX = 63;
+static const size_t SYSLOG_HOST_MAX = SERVER_HOST_MAX;
 
 inline SyslogSettings syslogDefaults() {
     SyslogSettings s = { false, String(""), SYSLOG_DEFAULT_PORT, SyslogProtocol::RFC3164,
@@ -33,15 +34,9 @@ inline SyslogSettings syslogDefaults() {
     return s;
 }
 
-// A host name (letters, digits, '-', '.') or an IPv4 address, 1-63 characters
+// A host name (letters, digits, '-', '.') or an IPv4 address, 1-63 characters (ServerHost.h)
 inline bool validSyslogHost(const String& host) {
-    if (host.length() == 0 || host.length() > SYSLOG_HOST_MAX) return false;
-    for (size_t i = 0; i < host.length(); i++) {
-        char c = host[i];
-        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
-        if (!ok) return false;
-    }
-    return host[0] != '.' && host[0] != '-' && host[host.length() - 1] != '.';
+    return validServerHost(host);
 }
 
 // Values a corrupted NVS entry could hold go back to the defaults; enabled without a
