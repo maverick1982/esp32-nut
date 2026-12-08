@@ -32,8 +32,9 @@
 #include <stdio.h>
 #include <string.h>
 
-QxProber::QxProber(IQxTransport& transport, const QxSubdriver* const* list, QxLogFn log, void* logCtx)
-    : _transport(transport), _list(list), _log(log), _logCtx(logCtx) {
+QxProber::QxProber(IQxTransport& transport, const QxSubdriver* const* list, QxLogFn log, void* logCtx,
+                   QxClockFn clock, void* clockCtx)
+    : _transport(transport), _list(list), _log(log), _logCtx(logCtx), _clock(clock), _clockCtx(clockCtx) {
     _protocol[0] = '\0';
     restart();
 }
@@ -132,14 +133,16 @@ QxProber::Step QxProber::step(UPSData& data, uint32_t nowMs) {
         memset(_statTries, 0, sizeof(_statTries));
         memset(_statPauses, 0, sizeof(_statPauses));
     }
-    _cycleLastMs = nowMs;
     const bool counted = (size_t)_index < STATS_MAX;
     if (counted && !resumed && _statTries[_index] < UINT8_MAX) _statTries[_index]++;
 
     // "Give every subdriver some tries" (nutdrv_qx.c:4347-4362), one per step
+    const uint32_t claimStartMs = clockMs();
     _engine->setClaimResumed(resumed);
     const bool ok = _engine->claim(data);
     _engine->setClaimResumed(false);
+    // The attempt ends after its commands: the time of the step plus the length of the claim
+    _cycleLastMs = nowMs + (clockMs() - claimStartMs);
     if (ok) {
         _claimed = sub;
         _cycleOpen = false;
@@ -173,7 +176,6 @@ QxProber::Step QxProber::step(UPSData& data, uint32_t nowMs) {
 QxProber::Step QxProber::endCycle(uint32_t nowMs) {
     // The engine stays allocated through the back-off: the next cycle reuses it
     _tries = 0;
-    if (_cycleOpen) _cycleLastMs = nowMs;
     _cycleOpen = false;
     if (_failedCycles < UINT16_MAX) _failedCycles++;
     if (_retryDelayMs == 0) {

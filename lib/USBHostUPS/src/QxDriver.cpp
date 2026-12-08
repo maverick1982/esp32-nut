@@ -52,7 +52,7 @@ private:
 QxDriver::QxDriver(std::unique_ptr<QxTransport> transport, IQxHostPort& host, uint16_t vid, uint16_t pid,
                    const QxSubdriver* const* list)
     : _transport(std::move(transport)), _host(host), _vid(vid), _pid(pid), _recorder(*this),
-      _prober(_recorder, list, &QxDriver::logThunk, this) {
+      _prober(_recorder, list, &QxDriver::logThunk, this, &QxDriver::clockThunk, this) {
     // The defaults upsdrv_initups() picks by USB ID once the device is open (US-141)
     _transport->setDevice(vid, pid);
 }
@@ -61,6 +61,10 @@ QxDriver::~QxDriver() = default;
 
 void QxDriver::logThunk(void* ctx, const char* level, const char* text) {
     static_cast<QxDriver*>(ctx)->_host.log(level, text);
+}
+
+uint32_t QxDriver::clockThunk(void* ctx) {
+    return static_cast<QxDriver*>(ctx)->_transport->nowMs();
 }
 
 const IUpsControl& QxDriver::control() const {

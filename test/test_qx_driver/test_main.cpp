@@ -259,6 +259,24 @@ void test_not_supported_when_no_protocol_claims(void) {
     for (const UsbDiagQxAttempt& a : d.probe_attempts) TEST_ASSERT_EQUAL_MESSAGE(QX_MAXTRIES, a.tries, a.protocol.c_str());
 }
 
+// The detection time runs past the start of the claiming step: the prober reads the clock of
+// the transport for the length of the claim (#161: "found in 0.0 s" after a 0.4 s claim)
+void test_detection_time_includes_the_claiming_commands(void) {
+    Rig r;
+    const uint32_t first = r.usb.clock;
+    uint32_t claimStep = first;
+    for (int i = 0; i < 1000 && r.host.count("Using protocol") == 0; i++) {
+        claimStep = r.usb.clock;
+        r.step();
+    }
+    TEST_ASSERT_EQUAL(1, r.host.count("Using protocol"));
+    UsbDiagQx d;
+    r.host.lock();
+    r.driver.fillDiagnostics(d);
+    r.host.unlock();
+    TEST_ASSERT_TRUE(d.probe_ms > claimStep - first);
+}
+
 void test_diagnostics_keep_the_last_20_exchanges(void) {
     Rig r;
     TEST_ASSERT_TRUE(r.runUntilFirstData());
@@ -1113,6 +1131,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_stale_after_consecutive_failed_polls_then_reestablished);
     RUN_TEST(test_poll_step_stays_within_the_bound_with_a_mute_ups);
     RUN_TEST(test_not_supported_when_no_protocol_claims);
+    RUN_TEST(test_detection_time_includes_the_claiming_commands);
     RUN_TEST(test_diagnostics_keep_the_last_20_exchanges);
     RUN_TEST(test_exchange_log_ring_drops_the_oldest);
     RUN_TEST(test_setup_after_a_recovery_probes_again_and_keeps_the_values);

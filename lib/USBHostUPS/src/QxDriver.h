@@ -92,6 +92,8 @@ private:
     };
 
     static void logThunk(void* ctx, const char* level, const char* text);
+    // The clock of the transport, for the length of the probing attempts
+    static uint32_t clockThunk(void* ctx);
     // Makes data equal to the shadow, under the host lock, when the shadow changed
     void publish(UPSData& data);
     void stepPolling(uint32_t now);
