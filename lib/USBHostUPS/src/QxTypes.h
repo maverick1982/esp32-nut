@@ -119,7 +119,6 @@ struct QxSubdriver {
     // voltronic_r_eco_volt_max/min, nutdrv_qx_voltronic.c:702-714). nullptr, as for every
     // other protocol: item.info_rw. See QxEngine::infoRw()
     const QxInfoRw* (*info_rw)(QxEngine& qx, const QxItem& item);
-    bool noReplyOnCmd = false;     // Treat transport timeout/error as empty reply on QX_FLAG_CMD rows
 };
 
 // The ups.conf flags of the blazer protocols (testvar() upstream); novendor becomes a

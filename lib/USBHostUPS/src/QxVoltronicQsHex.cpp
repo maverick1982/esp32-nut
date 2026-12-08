@@ -227,5 +227,4 @@ const QxSubdriver QX_VOLTRONIC_QS_HEX = {
     "ACK",
     nullptr,
     nullptr,
-    true,
 };

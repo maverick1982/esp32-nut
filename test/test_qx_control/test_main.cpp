@@ -182,6 +182,17 @@ void test_transport_error_fails(void) {
     TEST_ASSERT_EQUAL((int)HANDLED, (int)r.cmd("beeper.toggle"));
 }
 
+// #169: a Voltronic-QS-Hex unit runs Q\r without a reply, so the cypress read times out. NUT
+// reports the command as failed (instcmd(), nutdrv_qx.c:3157-3187: qx_process() fails on the
+// timeout of usb_interrupt_read(), usb-common.h:238-262), and so does the board
+void test_unanswered_command_fails_as_nut(void) {
+    Run r(QX_VOLTRONIC_QS_HEX, VOLTRONIC_QS_HEX_TESTING);
+    TEST_ASSERT_TRUE(r.start());
+    r.t.failNext(1);
+    TEST_ASSERT_EQUAL((int)FAILED, (int)r.cmd("beeper.toggle"));
+    TEST_ASSERT_EQUAL_STRING("Q\r", r.last().c_str());
+}
+
 void test_failed_preprocess_sends_nothing(void) {
     // battery test time out of range [60..5940] seconds
     Run r(QX_MEGATEC, MEGATEC_TESTING);
@@ -690,6 +701,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_echoed_command_is_rejected);
     RUN_TEST(test_rejected_reply_of_the_protocol_fails);
     RUN_TEST(test_transport_error_fails);
+    RUN_TEST(test_unanswered_command_fails_as_nut);
     RUN_TEST(test_failed_preprocess_sends_nothing);
     RUN_TEST(test_command_not_in_the_protocol_is_invalid);
     RUN_TEST(test_skipped_command_row_is_invalid);
