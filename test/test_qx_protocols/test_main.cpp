@@ -390,7 +390,7 @@ void test_protocol_name_match(void) {
 
 // US-138: the names of Board Settings, in the order of the list
 void test_protocol_names_in_list_order(void) {
-    const char* expected[] = { "voltronic", "voltronic-qs-he", "mustek", "megatec/old", "megatec", "zinto",
+    const char* expected[] = { "voltronic", "voltronic-qs-hex", "mustek", "megatec/old", "megatec", "zinto",
                                "hunnox", "innovatae", "q1" };
     char name[QX_PROTOCOL_NAME_MAX];
     size_t i = 0;
@@ -417,8 +417,19 @@ void test_find_protocol(void) {
     TEST_ASSERT_NULL(qxFindProtocol("megatec-old"));
     TEST_ASSERT_TRUE(qxFindProtocol("voltronic") == &QX_VOLTRONIC);
     TEST_ASSERT_NULL(qxFindProtocol("voltronic-qs"));
+    TEST_ASSERT_TRUE(qxFindProtocol("Voltronic-QS-Hex") == &QX_VOLTRONIC_QS_HEX);
     TEST_ASSERT_NULL(qxFindProtocol(""));
     TEST_ASSERT_NULL(qxFindProtocol(nullptr));
+}
+
+// #169: the name Board Settings saves (qxProtocolName() into QX_PROTOCOL_NAME_MAX) finds its
+// protocol again, for every protocol of the list
+void test_saved_protocol_names_find_their_protocol(void) {
+    for (const QxSubdriver* const* s = QX_SUBDRIVER_LIST; *s; s++) {
+        char name[QX_PROTOCOL_NAME_MAX];
+        qxProtocolName(**s, name, sizeof(name));
+        TEST_ASSERT_TRUE_MESSAGE(qxFindProtocol(name) == *s, (*s)->name);
+    }
 }
 
 // --- Status (blazer_process_status_bits) -------------------------------------------------
@@ -733,6 +744,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_protocol_name_match);
     RUN_TEST(test_protocol_names_in_list_order);
     RUN_TEST(test_find_protocol);
+    RUN_TEST(test_saved_protocol_names_find_their_protocol);
     RUN_TEST(test_status_on_battery);
     RUN_TEST(test_status_on_battery_low);
     RUN_TEST(test_status_boost);

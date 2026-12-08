@@ -31,14 +31,14 @@ extern const QxSubdriver* const QX_SUBDRIVER_LIST[];
  * @brief The protocol filter of subdriver_matcher() (nutdrv_qx.c:4329-4345): the protocol
  * name up to the first space, compared case-insensitively with protocol.
  *
- * The names are the ones of protocol in ups.conf: "voltronic", "mustek", "megatec/old" (with
- * the slash, not "megatec-old"), "megatec", "zinto", "hunnox", "innovatae", "q1". A null
- * protocol never matches.
+ * The names are the ones of protocol in ups.conf: "voltronic", "voltronic-qs-hex", "mustek",
+ * "megatec/old" (with the slash, not "megatec-old"), "megatec", "zinto", "hunnox",
+ * "innovatae", "q1". A null protocol never matches.
  */
 bool qxProtocolMatches(const QxSubdriver& sub, const char* protocol);
 
-// Room for a protocol name of the list and its NUL ("megatec/old" is the longest, 11 chars)
-static const size_t QX_PROTOCOL_NAME_MAX = 16;
+// Room for a protocol name of the list and its NUL ("voltronic-qs-hex" is the longest, 16 chars)
+static const size_t QX_PROTOCOL_NAME_MAX = 17;
 
 /**
  * @brief The ups.conf name of a protocol (US-138): sub.name up to the first space, lower
