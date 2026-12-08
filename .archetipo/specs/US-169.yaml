@@ -6,7 +6,7 @@ epic:
   title: Connettività di Rete e Configurazione
 priority: MEDIUM
 points: 3
-status: TODO
+status: DONE
 body: |
   #### US-169: Stato dell'UPS via MQTT, con la stringa di stato e un JSON delle variabili, periodico e a ogni cambio di ups.status
 
@@ -45,10 +45,11 @@ body: |
     - test nativi per la costruzione del JSON (tipi, esclusione di `ups.status.*`, escape), il rilevamento del cambio di stato e la regola di `ups_connected`;
     - e2e per l'interruttore e l'intervallo;
     - build di tutte le schede ok, con lo spazio flash del 4 MB (#93) riportato nella PR.
-  - [ ] **Prova sul campo** sull'Eaton, riportata nella spec:
+  - [x] **Prova sul campo** sull'Eaton, riportata nella spec:
     - pubblicazione periodica;
     - passaggio OL → OB → OL, con il distacco della rete fatto dal maintainer;
     - UPS staccato e riattaccato.
+    - **Esito (2026-12-09, `docs/test-results/US-169/README.md`):** broker Mosquitto sul notebook rimasto a batteria durante il blackout. Pubblicazione ogni 30 s con i log spenti; `ups_connected`, `status` (QoS 1) e `state` (QoS 0) retained; `state` di 921 B con 37 variabili, numeri come numeri JSON, senza `ups.status.*`. Blackout di 28 s: `OB DISCHRG` letto a bordo alle 18:19:06.684 e pubblicato alle 18:19:07, `OL` 18:19:34.837 → 18:19:35, senza aspettare l'intervallo. UPS staccato: `ups_connected false` quando NUT considera i dati stale (5 s dopo il distacco, regola allineata a NUT in `b9c0c21`), nessun `status`/`state` vecchio; un riattacco entro la finestra non dà `false`; al ritorno dei dati `true`, `status` e `state` entro 1 s. Spegni e riaccendi: client fermo e "Last published" di nuovo "never". 0 invii falliti, `alloc_failed` 0; heap libera con lo stato acceso circa 101-103 KB, minima 81 560 B dopo due riconnessioni USB; stack minimi `log_out` 3236 B, `mqtt_task` 4096 B. Build delle 4 schede ok; `firmware.bin` S3 2 624 528 B, +14,4 KB su US-168, sempre oltre lo slot da 4 MB di #93.
 
   **Assunzioni**
   - **Forma del payload, decisa il 2026-12-08:** JSON unico più `status` separato.
@@ -61,3 +62,11 @@ body: |
 history:
   - status: TODO
     at: "2026-12-08T13:22:52Z"
+  - status: PLANNED
+    at: "2026-12-08T20:42:37Z"
+  - status: IN PROGRESS
+    at: "2026-12-08T20:46:40Z"
+  - status: REVIEW
+    at: "2026-12-09T17:34:22Z"
+  - status: DONE
+    at: "2026-12-09T17:41:08Z"
