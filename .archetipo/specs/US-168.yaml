@@ -6,7 +6,7 @@ epic:
   title: Connettività di Rete e Configurazione
 priority: MEDIUM
 points: 5
-status: TODO
+status: DONE
 body: |
   #### US-168: Log via MQTT, con la scheda MQTT per il broker e la sezione MQTT in Remote logging (#69)
 
@@ -70,10 +70,12 @@ body: |
     - test nativi per validazione, costruzione di topic e payload, regola di avvio e arresto del client e statistiche;
     - e2e per la scheda MQTT, la sezione in Remote logging e il chip;
     - build di tutte le schede ok, con lo spazio flash del 4 MB (#93) controllato e riportato nella PR.
-  - [ ] **Prova sul campo** sull'Eaton, con Mosquitto in LAN (porta 1883, utente e password), riportata nella spec:
+  - [x] **Prova sul campo** sull'Eaton, con Mosquitto in LAN (porta 1883, utente e password), riportata nella spec:
     - connessione, righe ricevute, broker spento e riacceso, client fermo con "Send to MQTT" spento;
     - minimo di heap (`heap_min_free`, righe `[DIAG] Heap`) durante la connessione e la pubblicazione dei log, confrontato con l'upload OTA;
     - nessun riavvio.
+    - **Esito (2026-12-08, `docs/test-results/US-168/field.md`):** connessione in meno di 1 s, righe JSON e `online`/`offline` retained ricevuti; broker spento per 100 s con una sola riga `[MQTT]`, NUT invariato, riconnessione 1 s dopo il riavvio del broker; client e `log_out` fermi entro 1 s dallo spegnimento; impostazioni intatte dopo il riavvio. Heap: MQTT acceso costa circa 29 KB; picco dell'upload OTA circa 12 KB (heap_min_free 108 140 B spento, 83 420 B acceso), minimo assoluto 82 136 B nei cicli acceso/spento; nessuna perdita permanente dopo 28 cicli. Stack minimi: `log_out` 2 784 B, `mqtt_task` 3 812 B su 6 144. Nessun riavvio non voluto, `alloc_failed` 0.
+    - **Esito della rework (2026-12-08 sera):** `device_id`, client id e topic base invariati (`ESP32-S3-D2F3B4`). Restart dalla Web UI e OTA con MQTT connesso: `offline` retained e DISCONNECT prima del riavvio, nessun "session taken over". Durata del riavvio circa 2,5–2,9 s con MQTT spento, connesso, broker spento o host irraggiungibile; la prima build aspettava 5,5 s a broker spento, corretta facendo aspettare `announceRestart()` solo con la sessione aperta.
 
   **Assunzioni**
   - **Decisioni del 2026-12-08** (`docs/plans/mqtt-support.md`, tracking di #69):
@@ -91,6 +93,30 @@ body: |
     - comandi via MQTT;
     - sessioni persistenti e QoS 1 per i log.
   - **Prova sul campo:** sull'UPS reale solo dopo un sì esplicito.
+
+  ## Rework Feedback
+
+  <!-- Added by request-changes. archetipo-plan converts each item into a Fix task. -->
+
+  - **src/network/web_config_server.cpp:290** — Publish `offline` before every wanted restart. Acceptance criterion "Connessione": before a wanted disconnection the board publishes `offline`, and a firmware-initiated restart is a wanted disconnection (maintainer, 2026-12-08). Field test: a restart from the Web UI closes TCP without DISCONNECT, so the broker publishes the Last Will only when the board reconnects ("session taken over") or after 90 s. With MQTT connected, publish `offline` (retained) and close the session before the restart, with a short bounded wait that never blocks the restart if the broker does not answer. Paths: restart from the Web UI, end of an OTA upload, settings save and restore (this line). Excluded: the manual AP timeout restart (main.cpp:532), where the MQTT client is never connected.
+  - **src/core/main.cpp:569** — Same as the previous item for the USB recovery controlled restart (RestartPolicy RESTART): publish `offline` (retained) and close the MQTT session before esp_restart(), with a short bounded wait that does not delay the recovery when the broker is unreachable.
+  - **src/network/network_manager.cpp:208** — Device ID from one fixed MAC. deviceId() takes the MAC of the active link: with no active link it is all zeros (ESP32-S3-000000), and in AP WiFi.macAddress() may give zeros when the station netif has not started (wifi_links.cpp:35 saw it after WiFi.mode(); in AP it is a hypothesis). Build it from the same source as defaultHostname() (US-127): the station MAC from eFuse on boards with Wi-Fi, the Ethernet MAC on boards without, independent of the active link and never zero. It feeds device_id of /api/system-status, the MQTT client id and the default base topic. On the test board the value stays ESP32-S3-D2F3B4.
 history:
   - status: TODO
     at: "2026-12-08T13:22:52Z"
+  - status: PLANNED
+    at: "2026-12-08T16:29:03Z"
+  - status: IN PROGRESS
+    at: "2026-12-08T16:42:50Z"
+  - status: REVIEW
+    at: "2026-12-08T18:31:25Z"
+  - status: TODO
+    at: "2026-12-08T18:53:21Z"
+  - status: PLANNED
+    at: "2026-12-08T18:58:03Z"
+  - status: IN PROGRESS
+    at: "2026-12-08T19:00:18Z"
+  - status: REVIEW
+    at: "2026-12-08T20:07:09Z"
+  - status: DONE
+    at: "2026-12-08T20:30:18Z"

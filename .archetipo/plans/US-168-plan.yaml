@@ -1,0 +1,749 @@
+schema: archetipo/plan/v2
+spec_code: US-168
+body: "---\ntype: plan\ntitle: \"US-168: Log via MQTT, con la scheda MQTT per il broker e la sezione MQTT in Remote logging (#69) — Piano di implementazione\"\ndescription: \"Piano di implementazione per US-168\"\ntags: [plan, implementation, US-168, mqtt, log]\n---\n# US-168: Log via MQTT, con la scheda MQTT per il broker e la sezione MQTT in Remote logging (#69) — Piano di implementazione\n\n**Generato da:** ARchetipo Planning Team\n**Data:** 2026-12-08\n\n---\n\n## Spec\n\n**Epic:** EP-002 — Connettività di Rete e Configurazione\n**Priorità:** MEDIUM | **Punti:** 5\n\n**User Story**\nCome utente che ha già un broker MQTT (Mosquitto, add-on di Home Assistant) e monitora l'UPS con NUT, voglio che la scheda mandi il System Log al broker senza pubblicare lo stato dell'UPS, in modo da raccogliere i log con gli strumenti che uso già (Node-RED, Telegraf) e conservarli oltre il buffer della scheda.\n\n**Criteri di Accettazione**\nVedi la spec US-168 (12 criteri: scheda MQTT, stato della connessione, API, validazione, sezione MQTT in Remote logging, chip, connessione, righe di log, righe `[MQTT]`, schede e modalità, moduli e ADR, test e build, prova sul campo).\n\n---\n\n## Soluzione tecnica\n\nMQTT diventa la seconda uscita del fanout dei log (ADR 0012) e il primo pezzo del modulo `mqtt` della mappa dell'ADR 0010. Il client è `esp-mqtt`, già nel core precompilato (`libmqtt.a` per S3, P4 e P4 pre-v3, linkato da `flags/ld_libs`; sdkconfig del core: MQTT 3.1.1, `CONFIG_MQTT_SKIP_PUBLISH_IF_DISCONNECTED` spento). Nessuna libreria esterna, nessun `#if` per scheda.\n\n**ADR:** rispetta ADR 0012 (coda e task `log_out`, `ILogOutput`, `tag()`, notice, namespace `logout`) e ADR 0009 (`guarded()`, nessuna rotta pubblica); rende effettivo il modulo `mqtt` dell'ADR 0010 (riga della mappa e proprietà del task MQTT). Entrambe le ADR si aggiornano nella descrizione, senza cambiare decisioni. Non tocca ADR 0008: nessuna modifica al layer USB.\n\n### Moduli e file\n\n- **`lib/MqttCore/` (nuova libreria, logica pura, test nativi `test/test_mqtt_core`).** Impostazioni del broker (`MqttSettings.h`: host, porta, utente, password, topic base; predefiniti, validazione con i messaggi d'errore, `sanitize`, `mqttConfigured()`), topic (`MqttTopics.h`: `esp32-nut/<device id>`, `<base>/log`, `<base>/availability`), riepilogo dei cambi del broker per l'avviso (`MqttSettingsChange.h`, mai la password, solo \"password changed\"), regola di avvio e arresto (`MqttRunRule.h`), stato per la Web UI (`MqttStatus.h`), testi degli errori di connessione e regola \"una riga per periodo di errore\" (`MqttConnLog.h`). `library.json` con `platforms: [\"espressif32\", \"native\"]` come `LogCore`.\n- **`lib/NetCore/` (refactoring, commit separato).** `DeviceId.h` (`formatDeviceId(model, mac)`, la stringa `ESP32-S3-A1B2C3` oggi calcolata inline in `handleSystemStatus`) e `ServerHost.h` (`validServerHost()`, la regola di `validSyslogHost()`): li usano syslog e MQTT senza duplicare la logica.\n- **`lib/LogCore/`.** `MqttLogSettings.h` (acceso, livello, righe/s; predefiniti spento, INFO, 10), `MqttLogChange.h` (avvisi dei cambi, come `SyslogChange.h`: `to_old`, `to_new`, `local`), `LogRecordJson.h/.cpp` (payload JSON di una riga). `LogRecord` riceve il campo `id` (refactoring, commit separato): `AppLogger` passa al forwarder l'id della riga del System Log.\n- **`src/core/` (modulo `config`).** `mqtt_settings_store.*`: namespace NVS `mqtt` (chiavi `host`, `port`, `user`, `pass`, `base`), separato da `config_json`, quindi resta dopo l'OTA. `LogSettingsStore` aggiunge `loadMqttLog()`/`saveMqttLog()` nel namespace `logout` (chiavi `mq_on`, `mq_lvl`, `mq_rate`).\n- **`src/mqtt/` (modulo `mqtt`, adattatori sottili).**\n  - `mqtt_connection.*` — classe `MqttConnection`: unico codice che chiama `esp-mqtt`. Condivisa con gli usi futuri (US-169 aggiungerà l'uso \"stato UPS\").\n  - `mqtt_log_output.*` — classe `MqttLogOutput : ILogOutput`, l'uscita dei log.\n- **`src/network/web_config_server.cpp`, `lib/WebApi/`.** `GET`/`POST /api/mqtt` e la parte `mqtt` di `/api/logging`; JSON e validazione in `WebApiJson` (test nativi in `test_web_api`).\n- **`src/core/main.cpp`.** Composizione: store, connessione, uscita, registrazione nel `LogDispatcher`, come il syslog.\n\n### Connessione (`MqttConnection`)\n\n- **Configurazione `esp_mqtt_client_config_t`:** `broker.address.hostname` + `port`, `transport = MQTT_TRANSPORT_OVER_TCP` (mai `mqtts`), `session.protocol_ver = MQTT_PROTOCOL_V_3_1_1`, `credentials.client_id = device_id`, `username`, `authentication.password` (solo se non vuoti), `session.keepalive = 60`, `session.last_will = { <base>/availability, \"offline\", qos 0, retain 1 }`, `network.reconnect_timeout_ms = 10000` (riconnessione automatica, `disable_auto_reconnect = false`), `network.timeout_ms = 10000`, `task.priority = 1` (il predefinito di esp-mqtt è 5, pari al task HID: ADR 0012 vuole i task di rete sotto i task USB), `task.stack_size = 6144`, `buffer.size = 1024`, `buffer.out_size = 1024`, `outbox.limit = MQTT_OUTBOX_LIMIT` (4096 byte, costante in `MqttCore`). Le stringhe passate restano membri della classe per tutta la vita del client.\n- **Chi chiama `esp-mqtt`.** Avvio, arresto e cambio del broker solo in `poll()`, che in questa spec gira nel task `log_out` (chiamato da `MqttLogOutput::poll()`). `esp_mqtt_client_stop()` aspetta la fine del task MQTT: può bloccare per secondi, quindi mai dal loopTask (web server, NUT). Il web server chiama solo `configure()` (impostazioni in attesa sotto mutex, come `SyslogOutput`) e `status()` (copia sotto mutex).\n- **Regola di avvio (`MqttRunRule`, pura).** Ingressi: broker configurato, maschera degli usi accesi (`MqttUse::Log` in questa spec), rete su (stazione o Ethernet, mai AP), client attivo, impostazioni cambiate. Uscite: `None`, `Start`, `Stop`, `Restart`. Parte solo con broker configurato, almeno un uso e rete su; si ferma senza usi o senza broker; con il client attivo una caduta della rete non lo ferma (la riconnessione è di esp-mqtt); un cambio del broker con il client attivo dà `Restart`. Con tutti gli usi spenti non esiste nessun client e nessun task MQTT.\n- **Arresto voluto.** Se connesso: `esp_mqtt_client_publish(<base>/availability, \"offline\", qos 0, retain 1)` (sincrona, nel task `log_out`), poi `esp_mqtt_client_stop()` e `esp_mqtt_client_destroy()`.\n- **Gestore degli eventi (task MQTT).** Solo flag atomici e contatori, nessun `AppLogger::log()` (lo stack del task MQTT resta per esp-mqtt): `MQTT_EVENT_BEFORE_CONNECT` → connecting; `MQTT_EVENT_CONNECTED` → `esp_mqtt_client_enqueue(<base>/availability, \"online\", qos 0, retain 1, store true)` e connected; `MQTT_EVENT_DISCONNECTED` → non connesso; `MQTT_EVENT_ERROR` → tipo d'errore, codice di ritorno del CONNACK, `esp_transport_sock_errno`. `poll()` traduce i flag in stato (`MqttStatus`) e in righe `[MQTT]`, una per periodo di errore (`MqttConnLog`): \"Connected to host:port\", \"Connection to host:port lost, reconnecting\", \"Cannot connect to host:port: Connection refused: bad username or password\" / \"broker unreachable (errno N)\".\n- **Pubblicazione.** `publish(topic, payload, len)` usa `esp_mqtt_client_enqueue(..., qos 0, retain 0, store true)`: per l'header di esp-mqtt è la versione non bloccante di `publish()`, l'invio avviene nel task MQTT; con `store false` un messaggio QoS 0 non verrebbe accodato. Si chiama solo da connessi. `-1` o `-2` (outbox pieno) → `false` e contatore \"failed\"; altrimenti \"published\". La heap della coda in uscita non supera `outbox.limit`.\n- **Stato per la Web UI.** `connected`, `connecting`, `error`, `idle` con il motivo: `nothing_to_publish` (nessun uso acceso), `not_configured`, `not_connected` (AP o nessuna rete); broker `host:port`, client id, pubblicati, falliti, ultimo errore, usi accesi (`[\"log\"]`).\n\n### Uscita dei log (`MqttLogOutput`)\n\n- `name()` `\"mqtt\"`, `tag()` `\"[MQTT]\"`: le righe che la scheda scrive su MQTT restano nel System Log e vanno al syslog, non a MQTT (regola già in `LogFanout`, nessuna modifica).\n- `configure(MqttLogSettings, who)` dal web server, applicata in `poll()` come il syslog: filtro (`_filter.configure(level, rate)`), `_enabled_at`, avvisi da `planMqttLogChange()`; prima di uno spegnimento la riga `to_old` va pubblicata direttamente sul topic dei log, poi `setUse(Log, false)` e `poll()` della connessione (che pubblica `offline` e ferma il client).\n- `wanted()`: acceso, oppure impostazioni in attesa, oppure connessione con lavoro in sospeso (client da fermare o impostazioni del broker da applicare): così il task `log_out` resta vivo finché il client non è fermo (US-151).\n- `ready()`: acceso e connessione connessa. A broker non pronto `LogFanout` trattiene le righe per 60 s dopo l'accensione, poi le conta in `not_ready` (\"perse a broker non pronto\"): niente crescita della heap durante un'interruzione.\n- `deliver()`: payload con `formatLogRecordJson()` in un buffer di 512 byte sullo stack del task `log_out`, poi `publish(<base>/log)`.\n\n### Payload delle righe\n\n`{\"id\":42,\"time\":123456,\"level\":\"INFO\",\"msg\":\"[NUT] Client connected\"}` più `\"board_time\":\"2026-12-08T10:15:03.007+01:00\"` quando la scheda ha l'ora: stessi campi e stesso significato di una riga di `GET /api/logs` (da cui nasce l'export della Web UI). `time` sono i millis della riga (`LogRecord.uptime_ms`). `id` è omesso per le righe create dal task dei log, che non sono nel System Log (`[LOG] N lines lost`, riepilogo del limite). Escape JSON di `\"`, `\\` e dei caratteri di controllo; un messaggio troppo lungo per il buffer si tronca senza produrre JSON invalido.\n\n### API\n\n- `GET /api/mqtt` → `{\"mqtt\":{\"host\",\"port\",\"username\",\"has_password\",\"base_topic\",\"default_base_topic\"},\"status\":{\"state\",\"idle_reason\",\"broker\",\"client_id\",\"published\",\"failed\",\"error\",\"uses\"},\"limits\":{\"host_max\":63,\"topic_max\":64,\"user_max\":64,\"password_max\":64}}`. La password non torna mai.\n- `POST /api/mqtt` `{\"mqtt\":{...}}`: campi assenti invariati; password vuota o assente mantiene quella salvata, `\"remove_password\": true` la cancella (come le credenziali NUT, US-125). 400 `{\"error\",\"field\"}`: \"Invalid request\", \"Invalid host\" (vuoto, oltre 63, caratteri non ammessi), \"Invalid port\" (fuori da 1–65535), \"Invalid base topic\" (vuoto, oltre 64, `+`, `#`, caratteri di controllo), \"Username too long\", \"Password too long\". Salvataggio in NVS, avviso `[MQTT] Broker settings changed by '<user>': ...` con `AppLogger::logNotice()`, `configure()` della connessione, e con l'invio dei log acceso `LogDispatcher::start()` (idempotente) perché il task `log_out` applichi il cambio. Nessun riavvio.\n- `/api/logging`: `GET` aggiunge `\"mqtt\":{\"enabled\",\"min_level\",\"rate\"}` e `\"status\":{\"mqtt\":{\"state\",\"broker_configured\",\"topic\",\"sent\",\"failed\",\"rate_limited\",\"not_ready\"}}`; `POST` accetta `\"mqtt\":{...}` da solo o insieme a `\"syslog\"` (il comportamento della sola parte `syslog` non cambia). Accensione senza broker → 400 \"MQTT broker not configured\". Con \"Send to MQTT\" acceso: `configure()` dell'uscita poi `LogDispatcher::start()`, come il syslog.\n- Rotte registrate con `guarded()`; `AuthPolicy` non cambia (test nativo che `/api/mqtt` non è pubblica).\n- Il topic base predefinito si calcola da `device_id` (`formatDeviceId()`); è salvato solo quando l'utente lo cambia (chiave assente = predefinito).\n\n### Web UI\n\n- **Scheda MQTT** (`data-target=\"mqtt\"`, `#content-mqtt`) subito dopo NUT Server: dati del broker, stato della connessione nello schema `link-status`, avviso \"non cifrato\", nessun interruttore generale. In AP la scheda resta visibile e lo stato è \"Idle: not connected\". Riferimento visivo: i mockup.\n- **Remote logging:** sezione `#mqtt-log-section` dopo \"Syslog\", con \"Send to MQTT\", livello, righe/s, topic in sola lettura, statistiche delle righe, testo di aiuto sull'archiviazione; senza broker campi disattivati, nota \"Broker not configured\" e link `data-goto=\"mqtt\"`.\n- **Chip** `#mqtt-chip` in `.logs-status` accanto a `#syslog-chip`, visibile solo con \"Send to MQTT\" acceso; clic → sezione MQTT. Riusa le classi del chip syslog; su smartphone resta nel layout di US-167.\n- Dopo ogni modifica in `data/www/`: `python scripts/embed_web.py`.\n\n### Memoria\n\nCon l'invio acceso: task MQTT 6 KB di stack, buffer 2 KB, outbox fino a 4 KB, più coda e task `log_out` già noti (circa 16 KB, ADR 0012). Con tutto spento: nulla. Il minimo di heap si misura nella prova sul campo (`heap_min_free`, righe `[DIAG] Heap`), confrontato con l'upload OTA; `mqtt_task` entra nei task osservati di `task_stack_free` (US-152).\n\n### Assunzioni e punti aperti\n\n- **Host obbligatorio:** la scheda MQTT non offre \"rimuovi broker\" (non richiesto); per fermare il client si spegne l'uso.\n- **QoS 0 anche per il Last Will e `online`/`offline`**, retained: la spec chiede solo il retained.\n- **Ipotesi da verificare sul campo:** durante un tentativo di connessione esp-mqtt tiene il suo lock interno fino a `network.timeout_ms`; un `enqueue()` del task `log_out` in quel momento può attendere. Effetto limitato al task `log_out` (ADR 0012); `deliver()` pubblica solo da connessi, quindi il caso è raro. Si osserva nella prova sul campo (broker spento e riacceso).\n- **Rischio sul layout mobile:** una scheda in più nel menu di US-167 aggiunge una riga alla griglia a due colonne; `e2e/responsive.spec.ts` (Log out visibile a 375×667) deve restare verde.\n\n---\n\n## Strategia di test\n\nTDD: la logica decisionale sta in `lib/MqttCore` e `lib/LogCore` con test nativi scritti prima del codice; gli adattatori `esp-mqtt` e NVS sono sottili e si verificano con la build e la prova sul campo (ADR 0010: nessun test nativo per le chiamate ESP-IDF).\n\n- **Nativi, `test/test_mqtt_core` (nuovo):** validazione del broker (host vuoto, 64 caratteri, caratteri non ammessi; porta 0, 65536; topic vuoto, 65 caratteri, `+`, `#`), `sanitize`, topic base predefinito da `device_id`, topic `log`/`availability`, regola di avvio e arresto (tabella completa degli ingressi), stato e motivo di idle, testi dei codici CONNACK ed errno, una riga per periodo di errore, riepilogo dei cambi del broker senza password.\n- **Nativi, `test/test_net_device_id` e `test_log_core`/`test_log_fanout`:** `formatDeviceId()`, `validServerHost()` con i casi di `validSyslogHost()` (refactoring a test verdi); `MqttLogSettings` (predefiniti, `sanitize`), `planMqttLogChange()` (boot, acceso, spento, livello e limite cambiati), `formatLogRecordJson()` (campi, `board_time` opzionale, `id` omesso a 0, escape, troncamento con JSON valido); un test di `LogFanout` con un'uscita di tag `[MQTT]` che non riceve le proprie righe ma riceve le `[SYSLOG]`.\n- **Nativi, `test_web_api` e `test_web_auth`:** `mqttJson()` senza password, `checkMqttBody()` (ogni messaggio d'errore e il campo, password vuota mantenuta, `remove_password`), la parte `mqtt` di `remoteLogJson()`/`checkMqttLogBody()` con \"MQTT broker not configured\"; `/api/mqtt` non pubblica.\n- **Build:** tutte e quattro le schede; dimensione del firmware prima e dopo, margine sullo slot di 4 MB (0x1F0000, #93) riportato nella PR.\n- **Prova sul campo:** Eaton con Mosquitto in LAN (1883, utente e password), solo dopo un sì esplicito.\n\n### Test E2E — Simulazione utente\n\n**Framework:** Playwright (`playwright.config.ts`, `e2e/`, `serveIndex` di `e2e/support/webui.ts`, API mockate con `page.route`)\n**Video demo:** sì, la Dimostrazione è visibile nella Web UI (registrato poi da `archetipo-review`, non durante l'implementazione)\n\n| Scenario | Flusso utente |\n|---|---|\n| Configura il broker | apre il menu, la scheda MQTT è subito dopo NUT Server; inserisce `192.168.1.10`, 1883, utente, password; topic base precompilato `esp32-nut/ESP32-S3-A1B2C3`; salva → il POST contiene i campi, la risposta non contiene la password, stato \"Idle: nothing to publish\", suggerimento \"Password saved\" |\n| Validazione broker | host vuoto, porta 70000, topic con `#`: messaggio chiaro nella pagina e nessun POST; un 400 del firmware mostra il suo messaggio sul campo giusto |\n| Stati della connessione | badge Connected, Connecting, Error (con l'ultimo errore), Idle; in AP \"Idle: not connected\"; avviso \"non cifrato\" sempre visibile |\n| Accende i log | System Logs → Remote logging → sezione MQTT: \"Send to MQTT\", INFO, 10 righe/s, topic `…/log` in sola lettura; salva → POST `/api/logging` con `mqtt`, compare il chip \"MQTT:\" accanto a \"Syslog:\", la scheda MQTT mostra Connected e \"Used by: Logs\" |\n| Senza broker | sezione MQTT con campi disattivati, nota \"Broker not configured\" e link che apre la scheda MQTT |\n| Chip | visibile solo con l'invio acceso; clic → la sezione MQTT è nella viewport; spegnendo l'invio il chip sparisce |\n| Smartphone | 390×844: la barra dei log con entrambi i chip resta usabile, nessuno scroll orizzontale; i test di `responsive.spec.ts` (US-167) restano verdi |\n\n---\n\n## Rework (review del 2026-12-08)\n\nFeedback del maintainer nella review di accettazione (sezione \"Rework Feedback\" della spec):\n\n1. **`offline` prima di ogni riavvio voluto.** Il criterio \"Connessione\" chiede `offline` prima di una disconnessione voluta, e un riavvio deciso dal firmware lo è. Nella prova sul campo un restart dalla Web UI chiude il TCP senza DISCONNECT: il broker pubblica il Last Will solo alla riconnessione (\"session taken over\") o dopo 90 s. Percorsi: riavvii del web server (restart dalla Web UI, fine dell'OTA, salvataggio delle impostazioni, ripristino; `web_config_server.cpp:290`) e riavvio controllato del recupero USB (`main.cpp:569`). Escluso il timeout dell'AP manuale (`main.cpp:532`): in AP il client non è mai connesso.\n2. **Device ID da un solo MAC fisso**, come `defaultHostname()` (US-127): MAC della stazione da eFuse sulle schede con Wi-Fi, MAC Ethernet da eFuse sulle altre; indipendente dal collegamento attivo, mai zero. Vale per `device_id` di `/api/system-status`, client id e topic base predefinito di MQTT.\n\n### Soluzione della rework\n\n- **Annuncio del riavvio (`MqttConnection::announceRestart(wait_ms)`).** Chiamata dal loopTask subito prima del riavvio. Non chiama esp-mqtt (la regola del proprietario unico resta: solo il task `log_out` lo fa): se il client non esiste torna subito (nessun ritardo con MQTT spento); altrimenti alza il flag atomico `_restarting` e attende, con `vTaskDelay` di 20 ms, che `_running` torni falso, al massimo `MQTT_RESTART_WAIT_MS` (3000 ms, costante in `MqttCore`). Il task `log_out` passa da `poll()` almeno una volta al secondo (`xQueueReceive` con 1000 ms in `LogDispatcher::run()`): `decideMqttRun()` con il nuovo ingresso `restarting` dà `Stop`, e `stop()` già esistente pubblica `offline` retained (se connesso), chiude con DISCONNECT (`esp_mqtt_client_stop()`) e distrugge il client. Con `restarting` il client non riparte più. Se il broker non risponde o `stop()` resta bloccato, scaduta l'attesa il riavvio procede comunque: resta il Last Will.\n- **Regola (`MqttRunRule.h`).** `decideMqttRun(..., bool restarting = false)`: con `restarting` dà `Stop` se il client gira, altrimenti `None`; mai `Start` né `Restart`. Parametro in coda con predefinito: i test esistenti non cambiano.\n- **Chiamanti.** `WebConfigServer::loop()` prima di `ESP.restart()` (un solo punto per tutti i `should_restart`), se `mqtt_connection` è impostato; `main.cpp` prima di `esp_restart()` del `RestartPolicy::Decision::RESTART`. Il timeout dell'AP manuale resta com'è.\n- **Limite noto, fuori dal feedback:** le righe di log ancora nell'outbox al momento dello `stop()` si perdono (ADR 0012, outbox scartato allo stop), compresa la riga del motivo del riavvio. `offline` invece è sincrona (`publishNow`).\n- **Device ID (`NetCore/DeviceId.h`).** Funzione pura `deviceIdMac(has_wifi, sta_ok, sta, eth_ok, eth, out)`: con Wi-Fi e STA leggibile il MAC della stazione, poi il MAC Ethernet, poi quello della stazione, altrimenti zeri (solo se l'eFuse non si legge). `AppNetworkManager::deviceId()` legge i due MAC con `esp_read_mac()` (`ESP_MAC_WIFI_STA`, `ESP_MAC_ETH`) e usa `m_hasWifi`. Sulle schede con Wi-Fi il valore è quello di oggi in stazione (`ESP32-S3-D2F3B4` sulla scheda di test) e resta lo stesso in AP, in Ethernet (W5500 col MAC della stazione, #64) e senza collegamento. Sulle P4 senza Wi-Fi è il MAC Ethernet, come oggi; per un modulo SPI il primo byte diverso (US-126) non conta, l'id usa gli ultimi tre. `defaultHostname()` non cambia.\n- **ADR.** Rispetta ADR 0010 (decisioni in `MqttCore`/`NetCore` con test nativi, adattatori sottili) e ADR 0012 (esp-mqtt solo dal task `log_out`). Si aggiorna la riga MQTT dell'ADR 0012: `offline` anche prima dei riavvii voluti. Nessuna ADR nuova.\n\n### Test della rework\n\n- Nativi, prima del codice: `test_mqtt_core` (regola con `restarting`: Stop se gira, None se fermo, mai Start/Restart anche con impostazioni cambiate), `test_net_device_id` (`deviceIdMac`: STA con Wi-Fi, ETH senza Wi-Fi, ripiego su ETH se la STA non si legge, ripiego su STA senza Wi-Fi se ETH non si legge, zeri solo senza letture).\n- L'attesa di `announceRestart()` e lo `stop()` dipendono da FreeRTOS ed esp-mqtt: nessun test nativo (ADR 0010); verifica con build e prova sul campo.\n- Nessuna modifica alla Web UI: nessun e2e nuovo, la suite esistente resta verde.\n- Prova sul campo (consenso a parte): restart dalla Web UI e fine di un upload OTA con MQTT connesso → nel log di Mosquitto `offline` retained e DISCONNECT prima della caduta, nessun \"session taken over\"; riavvio rapido con MQTT spento; `device_id` invariato. Il riavvio del recupero USB non si provoca a comando: usa lo stesso `announceRestart()`, verificato dalla build e dalla lettura del codice.\n\n---\n\n> \U0001F3A8 I mockup di questa spec sono in `docs/mockups/US-168/`\n\n_Piano generato con ARchetipo Planning — 2026-12-08_\n"
+tasks:
+  - id: TASK-01
+    title: 'Refactoring: device id e regola dell''host del server in NetCore'
+    type: Impl
+    status: DONE
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** estrarre due regole che MQTT riusa, senza cambiare comportamento (commit di refactoring separato, ADR 0010).
+
+      **Leggi:** `src/network/web_config_server.cpp` (`handleSystemStatus`, calcolo di `device_id`), `lib/LogCore/src/SyslogSettings.h` (`validSyslogHost`), `lib/NetCore/src/NetHostname.h` (stile della libreria), `test/test_log_core/test_main.cpp` (casi dell'host syslog).
+
+      **Modifica:**
+      - `lib/NetCore/src/DeviceId.h`: `String formatDeviceId(const char* chip_model, const uint8_t mac[6])` → `"<model>-%02X%02X%02X"` con gli ultimi 3 byte del MAC.
+      - `lib/NetCore/src/ServerHost.h`: `SERVER_HOST_MAX = 63` e `bool validServerHost(const String&)` con la regola attuale di `validSyslogHost`.
+      - `handleSystemStatus` usa `formatDeviceId(ESP.getChipModel(), mac)`; `validSyslogHost()` delega a `validServerHost()` (resta per i chiamanti esistenti).
+
+      **Passi:**
+      1. Scrivi `test/test_net_device_id/test_main.cpp` (formato, zeri iniziali, maiuscole) e casi di `validServerHost()` (copia dei casi syslog); falliscono perché gli header non esistono.
+      2. Crea gli header, poi sostituisci il codice inline.
+      3. `pio test -e native -f test_net_device_id -f test_log_core -f test_web_api`.
+
+      **Verifica:** test verdi; `GET /api/system-status` dà lo stesso `device_id` (stessa stringa di formato).
+
+      **Fatto quando:** nessuna logica duplicata tra syslog e device id; nessun cambio di comportamento.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - `lib/NetCore/src/DeviceId.h` — nuovo
+      - `lib/NetCore/src/ServerHost.h` — nuovo
+      - `lib/LogCore/src/SyslogSettings.h` — `validSyslogHost` delega
+      - `src/network/web_config_server.cpp` — `handleSystemStatus` usa `formatDeviceId`
+      - `test/test_net_device_id/test_main.cpp` — nuovo
+
+      ## Criteri di Completamento
+      - [ ] Test nativi nuovi scritti prima e falliti per l'assenza degli header
+      - [ ] `test_log_core` e `test_web_api` verdi senza modifiche ai casi esistenti
+      - [ ] Commit `refactor(net): ...` separato dai commit di comportamento
+    ref: TASK-01
+  - id: TASK-02
+    title: 'Refactoring: id della riga del System Log in LogRecord'
+    type: Impl
+    status: DONE
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** il payload MQTT porta l'`id` della riga del System Log; oggi `LogRecord` non lo ha. Refactoring senza cambi visibili (commit separato).
+
+      **Leggi:** `include/core/app_logger.h`, `src/core/app_logger.cpp` (`write`, `nextId`, chiamata al forwarder), `lib/LogCore/src/LogOutput.h`, `src/core/log_dispatcher.*` (`submit`, `forward`, righe create in `run()`), `lib/LogCore/src/LogFanout.h` (riepilogo del limite), `test/test_log_fanout/test_main.cpp`.
+
+      **Modifica:**
+      - `LogRecord` riceve `uint32_t id` (0 = riga non presente nel System Log).
+      - `AppLogger::Forwarder` riceve anche l'id: `(ctx, level, msg, notice, uptime_ms, id)`; `write()` passa l'id assegnato alla riga.
+      - `LogDispatcher::submit()`/`forward()` copiano l'id; le righe create da `run()` (`[LOG] N lines lost`) e da `LogFanout` (riepilogo del limite) hanno `id = 0`.
+
+      **Passi:**
+      1. Aggiorna i test di `test_log_fanout` che costruiscono `LogRecord` (inizializzano `id`) e aggiungi un test che il riepilogo del limite ha `id == 0`.
+      2. Modifica le firme; compila `pio run -e esp32-s3-standard`.
+      3. `pio test -e native -f test_log_fanout -f test_log_core`.
+
+      **Verifica:** nessun cambio nel syslog (non usa l'id); test verdi; build S3 ok.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - `lib/LogCore/src/LogOutput.h` — campo `id`
+      - `include/core/app_logger.h`, `src/core/app_logger.cpp` — forwarder con l'id
+      - `src/core/log_dispatcher.h`, `src/core/log_dispatcher.cpp` — copia dell'id, 0 per le righe proprie
+      - `lib/LogCore/src/LogFanout.h` — riepilogo con `id = 0`
+      - `test/test_log_fanout/test_main.cpp` — test aggiornati
+
+      ## Criteri di Completamento
+      - [ ] `LogRecord.id` valorizzato dal System Log, 0 per le righe del task dei log
+      - [ ] Syslog invariato, test nativi dei log verdi
+      - [ ] Commit `refactor(log): ...` separato
+    ref: TASK-02
+  - id: TASK-03
+    title: 'MqttCore: impostazioni del broker, topic e riepilogo dei cambi (TDD)'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** logica pura del broker con test nativi scritti prima.
+
+      **Leggi:** `lib/LogCore/src/SyslogSettings.h` e `SyslogChange.h` (stile), `lib/LogCore/library.json`, `lib/NetCore/src/ServerHost.h` (TASK-01), il piano (sezioni API e Payload).
+
+      **Modifica:** nuova libreria `lib/MqttCore/` (`library.json` con `platforms: ["espressif32", "native"]`):
+      - `MqttSettings.h`: `struct MqttSettings { String host; uint16_t port; String username; String password; String base_topic; }`; costanti `MQTT_DEFAULT_PORT = 1883`, `MQTT_TOPIC_MAX = 64`, `MQTT_USER_MAX = 64`, `MQTT_PASSWORD_MAX = 64`, `MQTT_OUTBOX_LIMIT = 4096`; `mqttDefaults(const String& default_base)`; `enum class MqttSettingsError { None, Host, Port, BaseTopic, Username, Password }` con `mqttSettingsErrorText()` ("Invalid host", "Invalid port", "Invalid base topic", "Username too long", "Password too long") e `mqttSettingsErrorField()` ("host", "port", "base_topic", "username", "password"); `validateMqttSettings()`; `validBaseTopic()` (1–64, niente `+`, `#`, caratteri < 0x20); `sanitize()` per valori corrotti in NVS; `mqttConfigured(s)` = host valido.
+      - `MqttTopics.h`: `mqttDefaultBaseTopic(device_id)` → `"esp32-nut/" + device_id`; `mqttLogTopic(base)`, `mqttAvailabilityTopic(base)`.
+      - `MqttSettingsChange.h`: `mqttBrokerChangeLine(old, new, who)` → `"[MQTT] Broker settings changed by 'who': host a -> b, port 1883 -> 1884, base topic x -> y, username changed, password changed"`, stringa vuota se nulla cambia; mai il valore della password.
+
+      **Passi:**
+      1. Scrivi `test/test_mqtt_core/test_main.cpp` con i casi del piano (host vuoto, 64 caratteri, caratteri non ammessi; porta 0; topic vuoto, 65 caratteri, `+`, `#`, `\n`; utente e password di 65; predefiniti; topic; riepilogo senza password). Esegui: fallisce per l'assenza della libreria.
+      2. Implementa gli header minimi, poi rifattorizza a test verdi.
+
+      **Verifica:** `pio test -e native -f test_mqtt_core` verde.
+
+      **Bloccanti:** TASK-01 (`validServerHost`).
+
+      ## File Coinvolti
+      - `lib/MqttCore/library.json` — nuovo
+      - `lib/MqttCore/src/MqttSettings.h` — nuovo
+      - `lib/MqttCore/src/MqttTopics.h` — nuovo
+      - `lib/MqttCore/src/MqttSettingsChange.h` — nuovo
+      - `test/test_mqtt_core/test_main.cpp` — nuovo
+
+      ## Criteri di Completamento
+      - [ ] Test scritti prima, falliti per il motivo atteso, poi verdi
+      - [ ] Nessuna chiamata di piattaforma in `lib/MqttCore`
+      - [ ] La password non compare mai nel riepilogo dei cambi
+    ref: TASK-03
+  - id: TASK-04
+    title: 'MqttCore: regola di avvio, stato e righe di errore della connessione (TDD)'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** le decisioni della connessione come logica pura, così l'adattatore `esp-mqtt` resta sottile.
+
+      **Leggi:** il piano (sezione Connessione), `lib/LogCore/src/SyslogStatus.h` (stile dello stato), `mqtt_client.h` del core (`esp_mqtt_connect_return_code_t`, tipi d'errore) in `~/.platformio/packages/framework-arduinoespressif32-libs/esp32s3/include/mqtt/esp-mqtt/include/`.
+
+      **Modifica:**
+      - `MqttRunRule.h`: `enum MqttUse : uint8_t { MQTT_USE_LOG = 1 }`; `enum class MqttRunAction { None, Start, Stop, Restart }`; `decideMqttRun(bool configured, uint8_t uses, bool network_up, bool running, bool settings_changed)` con la regola del piano (senza usi o senza broker → Stop se attivo; avvio solo con rete su; caduta della rete con client attivo → None; cambio con client attivo e voluto → Restart).
+      - `MqttStatus.h`: `enum class MqttState { Idle, Connecting, Connected, Error }`, `enum class MqttIdleReason { NothingToPublish, NotConfigured, NotConnected }`, nomi per il JSON (`idle`, `connecting`, `connected`, `error`; `nothing_to_publish`, `not_configured`, `not_connected`); `struct MqttStatus { state; idle_reason; broker; client_id; published; failed; error; uses; }`; `mqttIdleReason(configured, uses, network_up)`.
+      - `MqttConnLog.h`: `mqttConnectErrorText(int connack_code, int sock_errno, bool tcp_error)` (codici 1–5 del CONNACK di MQTT 3.1.1: "Connection refused: unacceptable protocol version", "identifier rejected", "server unavailable", "bad username or password", "not authorized"; errore TCP: "broker unreachable (errno N)"); classe `MqttConnLog` con `onConnected()`, `onLost()`, `onError(text)` che restituiscono la riga da scrivere o vuoto: una riga per periodo di errore, "Connected to host:port" dopo un periodo di errore, "Connection to host:port lost, reconnecting" una volta per perdita.
+
+      **Passi:**
+      1. Estendi `test/test_mqtt_core` con la tabella completa di `decideMqttRun`, i motivi di idle, i testi degli errori e la sequenza errore → errore → errore → connesso (una sola riga di errore). Falliscono.
+      2. Implementa, poi rifattorizza a test verdi.
+
+      **Verifica:** `pio test -e native -f test_mqtt_core` verde.
+
+      **Bloccanti:** TASK-03.
+
+      ## File Coinvolti
+      - `lib/MqttCore/src/MqttRunRule.h` — nuovo
+      - `lib/MqttCore/src/MqttStatus.h` — nuovo
+      - `lib/MqttCore/src/MqttConnLog.h` — nuovo
+      - `test/test_mqtt_core/test_main.cpp` — casi nuovi
+
+      ## Criteri di Completamento
+      - [ ] Ogni combinazione degli ingressi di `decideMqttRun` ha un'asserzione
+      - [ ] Una sola riga di errore per periodo di errore (test)
+      - [ ] Nessun tipo di `esp-mqtt` negli header (solo interi)
+    ref: TASK-04
+  - id: TASK-05
+    title: 'LogCore: impostazioni dei log MQTT, avvisi e payload JSON (TDD)'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** filtro, avvisi e formato dei messaggi in `lib/LogCore`, come per il syslog (ADR 0012).
+
+      **Leggi:** `lib/LogCore/src/SyslogSettings.h`, `SyslogChange.h`, `SyslogFormat.*`, `LogOutputFilter.h`, `lib/TimeCore/src/BoardTime.h` (formato di `board_time`), `test/test_log_core/test_main.cpp`, `test/test_log_fanout/test_main.cpp`.
+
+      **Modifica:**
+      - `MqttLogSettings.h`: `struct MqttLogSettings { bool enabled; LogLevel min_level; uint16_t rate; }`, `mqttLogDefaults()` (spento, INFO, `LogOutputFilter::DEFAULT_RATE`), `sanitize()`.
+      - `MqttLogChange.h`: `planMqttLogChange(old, new, who)` → `SyslogChangeLog`-like `{to_old, to_new, local}` con prefisso `[MQTT]`: boot acceso → local "Log sending on: INFO and above, max 10 lines/s"; acceso → to_new "Log sending enabled by 'x': ..."; spento → to_old e local "Log sending disabled by 'x'"; livello o limite cambiati → to_new "Log settings changed by 'x': minimum level INFO -> WARN".
+      - `LogRecordJson.h/.cpp`: `static const size_t MQTT_LOG_PAYLOAD_MAX = 512;` `size_t formatLogRecordJson(char* out, size_t len, const LogRecord& r, const char* board_time)` → `{"id":N,"time":N,"level":"INFO","msg":"..."}` più `,"board_time":"..."` se non nullo; `id` omesso se 0; escape di `"`, `\`, `\n`, `\r`, `\t` e `\u00XX` per gli altri < 0x20; troncamento del messaggio che lascia sempre spazio per la chiusura (JSON valido); 0 se `len` non basta per lo scheletro.
+
+      **Passi:**
+      1. Test in `test_log_core` (impostazioni, avvisi, JSON: campi, `board_time`, `id` 0, escape, messaggio di 239 caratteri tutti `"`) e in `test_log_fanout` (un'uscita finta con tag `[MQTT]` non riceve le righe `[MQTT]` ma riceve le `[SYSLOG]`; le notice passano). Falliscono.
+      2. Implementa; aggiungi `LogRecordJson.cpp` dove serve al build nativo (le librerie in `lib/` sono trovate dal LDF).
+
+      **Verifica:** `pio test -e native -f test_log_core -f test_log_fanout` verde.
+
+      **Bloccanti:** TASK-02 (`LogRecord.id`).
+
+      ## File Coinvolti
+      - `lib/LogCore/src/MqttLogSettings.h` — nuovo
+      - `lib/LogCore/src/MqttLogChange.h` — nuovo
+      - `lib/LogCore/src/LogRecordJson.h`, `lib/LogCore/src/LogRecordJson.cpp` — nuovi
+      - `test/test_log_core/test_main.cpp`, `test/test_log_fanout/test_main.cpp` — casi nuovi
+
+      ## Criteri di Completamento
+      - [ ] Il JSON resta valido in ogni caso di troncamento (test)
+      - [ ] Le righe `[MQTT]` non tornano all'uscita MQTT, le `[SYSLOG]` sì (test)
+      - [ ] Nessuna chiamata di piattaforma in `lib/LogCore`
+    ref: TASK-05
+  - id: TASK-06
+    title: 'Store NVS: namespace mqtt e chiavi MQTT in logout'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+      - TASK-05
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** persistenza delle impostazioni, separata da `config_json`, che resta dopo l'OTA e si applica senza riavvio.
+
+      **Leggi:** `src/core/log_settings_store.*`, `src/core/nvs_namespace.*`, uno store recente (`src/core/time_settings_store.*`).
+
+      **Modifica:**
+      - `src/core/mqtt_settings_store.h/.cpp`: `class MqttSettingsStore { MqttSettings load(const String& default_base); bool save(const MqttSettings&); }`, namespace `mqtt`, chiavi `host`, `port`, `user`, `pass`, `base`; `load()` legge con `NvsNamespace::beginRead`, chiave `base` assente = `default_base`, poi `sanitize()`; `save()` controlla le stringhe rileggendole (come `saveSyslog`, `putString` di una stringa vuota restituisce 0).
+      - `LogSettingsStore`: `MqttLogSettings loadMqttLog()`, `bool saveMqttLog(const MqttLogSettings&)` con chiavi `mq_on`, `mq_lvl`, `mq_rate` nel namespace `logout`.
+
+      **Passi:**
+      1. Implementa seguendo `log_settings_store.cpp`.
+      2. `pio run -e esp32-s3-standard`.
+
+      **Verifica:** build ok. Test nativo non pratico (Preferences di Arduino, nessun mock nel progetto): la persistenza si verifica nella prova sul campo (salva, riavvia, rileggi `GET /api/mqtt`).
+
+      **Bloccanti:** TASK-03, TASK-05.
+
+      ## File Coinvolti
+      - `src/core/mqtt_settings_store.h`, `src/core/mqtt_settings_store.cpp` — nuovi
+      - `src/core/log_settings_store.h`, `src/core/log_settings_store.cpp` — load/save MQTT
+
+      ## Criteri di Completamento
+      - [ ] Namespace `mqtt` separato; chiavi MQTT dei log in `logout`
+      - [ ] La password è salvata e mai scritta nel log
+      - [ ] Build S3 ok
+    ref: TASK-06
+  - id: TASK-07
+    title: 'WebApiJson: JSON e validazione di /api/mqtt e della parte mqtt di /api/logging (TDD)'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+      - TASK-04
+      - TASK-05
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** il contratto delle API come codice puro testato, prima degli handler.
+
+      **Leggi:** `lib/WebApi/src/WebApiJson.h/.cpp` (`remoteLogJson`, `checkRemoteLogBody`, `nutConfigFromBody`, `sendError`), `test/test_web_api/test_main.cpp`, `test/test_web_auth/` (test di `AuthPolicy`), il piano (sezione API).
+
+      **Modifica:**
+      - `static String mqttJson(const MqttSettings&, const String& default_base, const MqttStatus&)` → forma del piano, `has_password` al posto della password, `uses` come array (`["log"]`).
+      - `static int checkMqttBody(JsonVariantConst body, const MqttSettings& current, MqttSettings& next, String& response)`: merge dei campi presenti, password vuota o assente mantiene, `remove_password` (bool; con una password non vuota nello stesso body → 400 "Invalid request"), validazione con `validateMqttSettings()`, 400 `{"error","field"}`.
+      - `remoteLogJson()` riceve anche `MqttLogSettings`, `bool broker_configured`, topic dei log e `LogOutputStats`/stato della connessione: aggiunge `mqtt` e `status.mqtt` senza cambiare i campi syslog.
+      - `static int checkMqttLogBody(JsonVariantConst mqtt, const MqttLogSettings& current, bool broker_configured, MqttLogSettings& next, String& response)`: livello, limite, "MQTT broker not configured" all'accensione senza broker. `checkRemoteLogBody` accetta un body con solo `mqtt` senza errori sulla parte syslog (il syslog resta invariato se la chiave manca).
+
+      **Passi:**
+      1. Test in `test_web_api`: GET senza password e con `has_password`, ogni errore di `checkMqttBody` con il suo campo, password mantenuta, `remove_password`, parte `mqtt` del GET di `/api/logging`, accensione senza broker, body con solo `mqtt`, body con solo `syslog` invariato. Test in `test_web_auth`: `/api/mqtt` GET e POST non pubbliche. Falliscono.
+      2. Implementa, poi rifattorizza a test verdi.
+
+      **Verifica:** `pio test -e native -f test_web_api -f test_web_auth` verde.
+
+      **Bloccanti:** TASK-03, TASK-04, TASK-05.
+
+      ## File Coinvolti
+      - `lib/WebApi/src/WebApiJson.h`, `lib/WebApi/src/WebApiJson.cpp` — funzioni nuove ed estese
+      - `test/test_web_api/test_main.cpp` — casi nuovi
+      - `test/test_web_auth/test_main.cpp` — `/api/mqtt` non pubblica
+
+      ## Criteri di Completamento
+      - [ ] La password non compare in nessuna risposta (test)
+      - [ ] Ogni messaggio di validazione del piano ha un test
+      - [ ] I test esistenti di `/api/logging` restano verdi senza modifiche
+    ref: TASK-07
+  - id: TASK-08
+    title: 'Modulo mqtt: adattatore MqttConnection su esp-mqtt'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** l'unico codice che chiama `esp-mqtt`, sottile, con le decisioni delegate a `MqttCore`.
+
+      **Leggi:** il piano (sezione Connessione, parametri esatti di `esp_mqtt_client_config_t`), `src/network/syslog_output.*` (mutex, `configure`/`poll`, `networkUp()`), `mqtt_client.h` del core, `include/core/task_stacks.h` (task osservati, US-152), `test/test_task_stacks`.
+
+      **Modifica:** `src/mqtt/mqtt_connection.h/.cpp`, classe `MqttConnection`:
+      - `begin(const AppNetworkManager* network, const String& client_id)`; `configure(const MqttSettings&)` da qualsiasi task (in attesa sotto mutex); `setUse(uint8_t use, bool on)` e `poll(uint32_t now)` dal task proprietario (qui `log_out`); `bool connected() const` (atomico); `bool publish(const char* topic, const char* payload, size_t len)`; `bool publishNow(...)` sincrono per la riga `to_old` e `offline`; `bool needsPoll() const` (client attivo o impostazioni in attesa); `MqttStatus status() const` (copia sotto mutex); `String logTopic() const`.
+      - `poll()`: applica le impostazioni in attesa, chiama `decideMqttRun()`, esegue Start (`esp_mqtt_client_init`, `esp_mqtt_client_register_event(..., MQTT_EVENT_ANY, ...)`, `esp_mqtt_client_start`), Stop (offline retained se connesso, `stop`, `destroy`), Restart; traduce i flag del gestore degli eventi in `MqttStatus` e righe `[MQTT]` con `MqttConnLog` (`AppLogger::log`, WARN per gli errori, INFO per la connessione).
+      - Gestore degli eventi: solo atomici e l'`enqueue` di `online`, come da piano; nessun log.
+      - Aggiungi `mqtt_task` ai task osservati in `include/core/task_stacks.h` (e al test `test_task_stacks` se elenca i nomi).
+
+      **Passi:**
+      1. Implementa; nessun `#if` per scheda (ADR 0010), stessa logica in Wi-Fi ed Ethernet tramite `AppNetworkManager`.
+      2. `pio run -e esp32-s3-standard` e `pio run -e esp32-p4-eth`.
+
+      **Verifica:** build ok sulle due famiglie. Test nativo non pratico (API ESP-IDF, ADR 0010): la logica è già coperta da TASK-04; il comportamento reale si verifica nella prova sul campo (TASK-15).
+
+      **Bloccanti:** TASK-04.
+
+      ## File Coinvolti
+      - `src/mqtt/mqtt_connection.h`, `src/mqtt/mqtt_connection.cpp` — nuovi
+      - `include/core/task_stacks.h` — `mqtt_task` osservato
+      - `test/test_task_stacks/test_main.cpp` — se elenca i task
+
+      ## Criteri di Completamento
+      - [ ] `task.priority = 1`, `outbox.limit = MQTT_OUTBOX_LIMIT`, LWT `offline` retained, `mqtt://` su TCP, MQTT 3.1.1
+      - [ ] Nessuna chiamata `esp-mqtt` fuori da questa classe; nessuna chiamata bloccante dal loopTask
+      - [ ] Build S3 e P4 ok
+    ref: TASK-08
+  - id: TASK-09
+    title: 'Modulo mqtt: uscita dei log MqttLogOutput'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-05
+      - TASK-08
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** la seconda uscita del fanout (ADR 0012), consegna dal task `log_out` senza aspettare il broker.
+
+      **Leggi:** `lib/LogCore/src/LogOutput.h`, `src/network/syslog_output.*` (`configure`, `wanted`, `poll`, `apply`, `timeOf`), `src/network/web_config_server.cpp` (`boardTimeOf`), il piano (sezione Uscita dei log).
+
+      **Modifica:** `src/mqtt/mqtt_log_output.h/.cpp`, classe `MqttLogOutput : public ILogOutput`:
+      - `begin(MqttConnection*, const NtpClock*)`; `configure(const MqttLogSettings&, const String& who)`; `MqttLogSettings settings() const`; `LogOutputStats statsCopy() const` (copia sotto mutex aggiornata in `poll()`, come `SyslogOutput`).
+      - `name()` "mqtt", `tag()` "[MQTT]", `enabled()`, `wanted()` = acceso o in attesa o `connection->needsPoll()`, `ready()` = acceso e `connection->connected()`.
+      - `poll()`: applica le impostazioni (filtro, `_enabled_at`, `planMqttLogChange`; `to_old` con `publishNow` prima di spegnere; `to_new` con `AppLogger::logNotice`, `local` con `AppLogger::log`), `connection->setUse(MQTT_USE_LOG, enabled)`, `connection->poll(now)`.
+      - `deliver()`: `board_time` con `NtpClock` (`epochMsAt` + `formatBoardTime`, come `timeOf` del syslog), `formatLogRecordJson()` in un buffer di `MQTT_LOG_PAYLOAD_MAX`, `connection->publish(logTopic)`.
+
+      **Passi:**
+      1. Implementa.
+      2. `pio run -e esp32-s3-standard`.
+
+      **Verifica:** build ok; filtro, tag e payload già coperti dai test di TASK-05; consegna reale nella prova sul campo.
+
+      **Bloccanti:** TASK-05, TASK-08.
+
+      ## File Coinvolti
+      - `src/mqtt/mqtt_log_output.h`, `src/mqtt/mqtt_log_output.cpp` — nuovi
+
+      ## Criteri di Completamento
+      - [ ] Il task `log_out` resta vivo finché il client non è fermo (US-151)
+      - [ ] Nessuna attesa del broker in `deliver()` (solo `enqueue`)
+      - [ ] Build S3 ok
+    ref: TASK-09
+  - id: TASK-10
+    title: Handler di /api/mqtt e /api/logging, composizione in main.cpp
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-06
+      - TASK-07
+      - TASK-08
+      - TASK-09
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** collegare store, connessione e uscita alla Web UI e al boot.
+
+      **Leggi:** `src/network/web_config_server.cpp` (registrazione delle rotte ~riga 120-160, `setRemoteLog`, `handleGetLogging`, `handleSetLogging`, `webUiUser`), `src/network/web_config_server.h`, `src/core/main.cpp` (righe ~59-64, ~256-259, ~397-409).
+
+      **Modifica:**
+      - `WebConfigServer::setMqtt(MqttSettingsStore*, MqttConnection*, MqttLogOutput*, const String& default_base)`; rotte `server.on("/api/mqtt", HTTP_GET|HTTP_POST, guarded(...))` vicino a `/api/logging`.
+      - `handleGetMqtt()`: `WebApiJson::mqttJson(store->load(default_base), default_base, connection->status())`, `Cache-Control: no-store`.
+      - `handleSetMqtt()`: `requireJson`, `checkMqttBody`, `save`, `logNotice` di `mqttBrokerChangeLine()` se non vuota, `connection->configure(next)`, `log_dispatcher->start()` se l'invio dei log è acceso (503 se fallisce, come il syslog), risposta `{"success":true}`.
+      - `handleGetLogging()`/`handleSetLogging()`: parte `mqtt` con `checkMqttLogBody`, `saveMqttLog`, `mqtt_log->configure(next, who)` e `start()` all'accensione; il syslog invariato.
+      - `main.cpp`: store, `MqttConnection`, `MqttLogOutput` statici del composition root accanto a quelli del syslog; `log_dispatcher.open()` al boot se syslog **o** MQTT log acceso; dopo la rete: `device_id = formatDeviceId(ESP.getChipModel(), mac)`, `default_base = mqttDefaultBaseTopic(device_id)`, `mqtt_connection.begin(&network_mgr, device_id)`, `configure(store.load(default_base))`, `mqtt_log.begin(&mqtt_connection, &ntp_clock)`, `configure(boot_mqtt_log)`, `addOutput(&mqtt_log)` prima di `start()`, `start()` se un'uscita è accesa, `web_server.setMqtt(...)`.
+
+      **Passi:**
+      1. Implementa; la regola "nessun nuovo globale" vale fuori dal composition root: le istanze statiche restano in `main.cpp` e si passano per puntatore come quelle del syslog.
+      2. `pio run -e esp32-s3-standard`; prova manuale opzionale con `curl` su una scheda solo dopo conferma.
+
+      **Verifica:** build ok; il contratto delle API è coperto da TASK-07.
+
+      **Bloccanti:** TASK-06, TASK-07, TASK-08, TASK-09.
+
+      ## File Coinvolti
+      - `src/network/web_config_server.h`, `src/network/web_config_server.cpp` — rotte e handler
+      - `src/core/main.cpp` — composizione e boot
+
+      ## Criteri di Completamento
+      - [ ] `/api/mqtt` registrata con `guarded()`; `AuthPolicy` invariata
+      - [ ] Con tutto spento al boot non si crea né la coda dei log né il client MQTT
+      - [ ] Le impostazioni si applicano senza riavvio
+    ref: TASK-10
+  - id: TASK-11
+    title: 'Web UI: scheda MQTT, con i test e2e scritti prima'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-07
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** la scheda MQTT subito dopo NUT Server, secondo i mockup.
+
+      **Leggi:** mockup in `docs/mockups/US-168/`, `data/www/index.html` (tab `nut` ~riga 85, `#content-nut`, sezione syslog ~righe 1696-1810), `data/www/bundle.js` (sezione Remote logging ~righe 1234-1530: stati `link-status`, validazione, polling; password NUT con `has_password` e `#nut-password-state`), `data/www/bundle.css`, `e2e/remote-logging.spec.ts` (mock), `e2e/support/webui.ts`.
+
+      **Modifica:**
+      - `e2e/mqtt.spec.ts` nuovo, prima del codice: scenari "Configura il broker", "Validazione broker", "Stati della connessione" del piano, con `GET`/`POST /api/mqtt` mockati.
+      - `index.html`: `<button class="tab" data-target="mqtt">` subito dopo `nut`, `#content-mqtt` con stato (`#mqtt-badge`, `#mqtt-broker`, `#mqtt-client-id`, `#mqtt-published`, `#mqtt-failed`, `#mqtt-problem`, "Used by"), avviso "non cifrato", form (`#mqtt-host` con contatore 63, `#mqtt-port`, `#mqtt-username`, `#mqtt-password` con occhio e `#mqtt-password-state`, `#mqtt-base-topic` precompilato con `default_base_topic`), `#btn-save-mqtt`, `#mqtt-error`, `#mqtt-result`.
+      - `bundle.js`: sezione `// US-168: MQTT tab`: GET all'apertura del tab e dopo il salvataggio, aggiornamento dello stato ogni 10 s a tab aperto senza sovrascrivere il form in modifica, validazione con le stesse regole del firmware, errore del firmware sul campo indicato da `field`.
+      - `bundle.css`: porta le regole di `docs/mockups/US-168/mqtt.css` (`.rlog-fields .half`/`.full`, password con l'occhio in `.set-field`, `.mqtt-uses`, `.rlog-note`, `.syslog-chip[hidden]`, `.link-status[hidden]`); markup e icona del tab da `docs/mockups/US-168/index.html`, dati d'esempio in `app.js`.
+      - `python scripts/embed_web.py`.
+
+      **Passi:**
+      1. Scrivi `e2e/mqtt.spec.ts` ed eseguilo: fallisce per l'assenza della scheda.
+      2. Markup, JS, CSS, embed.
+      3. `npx playwright test e2e/mqtt.spec.ts e2e/responsive.spec.ts e2e/sidebar-layout.spec.ts e2e/tab-history.spec.ts`.
+
+      **Verifica:** test verdi; a 375×667 il Log out del menu US-167 resta visibile.
+
+      **Bloccanti:** TASK-07 (contratto delle API).
+
+      ## File Coinvolti
+      - `e2e/mqtt.spec.ts` — nuovo
+      - `data/www/index.html` — tab e pannello MQTT
+      - `data/www/bundle.js` — logica della scheda
+      - `data/www/bundle.css` — eventuali regole
+      - pagine incorporate generate da `scripts/embed_web.py`
+
+      ## Criteri di Completamento
+      - [ ] Riferimento ai mockup di `docs/mockups/US-168/` rispettato
+      - [ ] Nessun interruttore generale; la password non è mai mostrata dopo il salvataggio
+      - [ ] e2e nuovi e di layout verdi; embed rigenerato
+    ref: TASK-11
+  - id: TASK-12
+    title: 'Web UI: sezione MQTT in Remote logging e chip MQTT, con i test e2e scritti prima'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-07
+      - TASK-11
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** l'invio dei log a MQTT accanto al syslog e il chip nella barra del System Log.
+
+      **Leggi:** mockup in `docs/mockups/US-168/`, `data/www/index.html` (`#remote-log`, `#syslog-section`, `#syslog-chip`), `data/www/bundle.js` (sezione Remote logging), `data/www/bundle.css` (`.syslog-chip`, `.logs-status`, regole mobile), `e2e/remote-logging.spec.ts`, `e2e/responsive.spec.ts`.
+
+      **Modifica:**
+      - Estendi `e2e/remote-logging.spec.ts` prima del codice (mock con `mqtt` e `status.mqtt`): scenari "Accende i log", "Senza broker", "Chip", "Smartphone" del piano; i test syslog esistenti restano.
+      - `index.html`: `#mqtt-log-section` dopo `#syslog-section` (testo di aiuto sull'archiviazione, stato con badge della connessione, topic, Sent, Rate limited, Dropped (not ready); form con `#mqtt-log-on`, `#mqtt-log-level`, `#mqtt-log-rate`, `#btn-save-mqtt-log`; nota `#mqtt-log-nobroker` con link `data-goto="mqtt"`); `#mqtt-chip` in `.logs-status` dopo `#syslog-chip`, `hidden` di default.
+      - `bundle.js`: la sezione Remote logging legge `mqtt` e `status.mqtt` (assenti = predefiniti), salva solo la parte `mqtt`, aggiorna chip e statistiche con lo stesso polling; campi disattivati senza broker; clic sul chip → `scrollIntoView` di `#mqtt-log-section`. Il chip mostra solo "MQTT: <stato>" (niente indirizzo), con l'ultimo errore nel `title`, come nel mockup.
+      - `bundle.css`: la regola `.syslog-chip[hidden] { display: none; }` di `docs/mockups/US-168/mqtt.css` (senza, `display:flex` lascia visibile il chip nascosto).
+      - `python scripts/embed_web.py`.
+
+      **Passi:**
+      1. Estendi gli e2e ed eseguili: falliscono per l'assenza della sezione e del chip.
+      2. Markup, JS, CSS, embed.
+      3. `npm run e2e` (suite completa).
+
+      **Verifica:** suite e2e verde; a 390×844 nessuno scroll orizzontale con entrambi i chip.
+
+      **Bloccanti:** TASK-07, TASK-11 (link alla scheda MQTT).
+
+      ## File Coinvolti
+      - `e2e/remote-logging.spec.ts` — scenari MQTT
+      - `data/www/index.html` — sezione e chip
+      - `data/www/bundle.js` — logica della sezione e del chip
+      - `data/www/bundle.css` — eventuali regole del chip su mobile
+      - pagine incorporate generate da `scripts/embed_web.py`
+
+      ## Criteri di Completamento
+      - [ ] Il chip compare solo con "Send to MQTT" acceso
+      - [ ] Senza broker: campi disattivati, nota e link alla scheda MQTT
+      - [ ] Suite e2e completa verde; embed rigenerato
+    ref: TASK-12
+  - id: TASK-13
+    title: 'Documentazione: ADR 0012, ADR 0010, piano MQTT, architettura e README'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-10
+      - TASK-12
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** allineare i documenti al modulo `mqtt` reale.
+
+      **Leggi:** `docs/adr/0012-remote-log-outputs.md`, `docs/adr/0010-modular-architecture-and-board-profiles.md` (mappa dei moduli, proprietà dei task), `docs/plans/mqtt-support.md`, `docs/concepts/architecture.md`, `README.md` e `README.it.md` (riga "Remote Logging" tra le funzioni e paragrafo "Remote logging").
+
+      **Modifica:**
+      - ADR 0012: MQTT come seconda uscita (`src/mqtt/mqtt_log_output.*`, `tag()` "[MQTT]", `ready()` = connesso, `enqueue` con `store true`, outbox limitato, impostazioni in `logout`), client condiviso con gli usi futuri (`MqttConnection`), memoria aggiuntiva; data di aggiornamento e US-168 tra i correlati. Nessuna decisione cambiata.
+      - ADR 0010: riga `mqtt` della mappa da "future" a effettiva (`src/mqtt/`, `lib/MqttCore`), task MQTT di esp-mqtt (priorità 1) avviato da `log_out` in questa fase.
+      - `docs/plans/mqtt-support.md`: stato "Fase 1 pianificata come US-168", rimando alla spec.
+      - `docs/concepts/architecture.md`: modulo `mqtt` se elenca i moduli.
+      - README in inglese e italiano, sezione per sezione: MQTT nella riga delle funzioni e nel paragrafo dei log remoti (broker in chiaro, avviso di sicurezza). Niente manuale utente.
+      - Frontmatter OKF invariato o aggiornato; nessun nuovo documento, quindi nessun indice da aggiornare.
+
+      **Passi:**
+      1. Aggiorna i documenti in tono formale.
+      2. Controlla che i link relativi funzionino.
+
+      **Verifica:** `README.md` e `README.it.md` restano paralleli; frontmatter presente.
+
+      **Bloccanti:** TASK-10, TASK-12.
+
+      ## File Coinvolti
+      - `docs/adr/0012-remote-log-outputs.md`
+      - `docs/adr/0010-modular-architecture-and-board-profiles.md`
+      - `docs/plans/mqtt-support.md`
+      - `docs/concepts/architecture.md`
+      - `README.md`, `README.it.md`
+
+      ## Criteri di Completamento
+      - [ ] Le due ADR descrivono il modulo `mqtt` reale senza cambiare decisioni
+      - [ ] `mqtt-support.md` rimanda a US-168
+      - [ ] README paralleli
+    ref: TASK-13
+  - id: TASK-14
+    title: Suite nativa ed e2e complete, build di tutte le schede e spazio flash
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-13
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** verifica completa prima della PR.
+
+      **Leggi:** `AGENTS.md` (comandi), `docs/tracking/issues/issue-93.md` (slot di 4 MB = 0x1F0000).
+
+      **Passi:**
+      1. `pio test -e native` (con `C:\msys64\ucrt64\bin` nel PATH) e `pio test -e native-arduino-nano-esp32`.
+      2. `python -m unittest discover -s scripts/tests`; `npm run e2e`.
+      3. `pio run -e esp32-s3-standard -e arduino-nano-esp32 -e esp32-p4-eth -e esp32-p4-eth-v1`.
+      4. Annota la dimensione di `firmware.bin` S3 su `main` e sul branch, la differenza e il margine (o l'eccedenza) rispetto a 0x1F0000 (#93), per la PR.
+      5. `git diff --numstat`: nessun sorgente con `-	-`.
+
+      **Verifica:** tutto verde; numeri della flash pronti per la PR.
+
+      **Bloccanti:** TASK-13.
+
+      ## File Coinvolti
+      - nessun file nuovo: solo verifica (eventuali correzioni nei file dei task precedenti)
+
+      ## Criteri di Completamento
+      - [ ] Suite native, Python ed e2e verdi
+      - [ ] Build delle quattro schede ok
+      - [ ] Dimensione e margine sul 4 MB riportati
+    ref: TASK-14
+  - id: TASK-15
+    title: Prova sul campo sull'Eaton con Mosquitto in LAN (dopo un sì esplicito)
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-14
+    body: |
+      ## Descrizione
+
+      **Obiettivo:** verificare connessione, righe, perdita del broker, arresto del client e heap sulla scheda reale.
+
+      **Leggi:** criteri "Prova sul campo" della spec, `docs/test-results/` (prove precedenti, es. US-152 e US-156), credenziali della scheda nel file JSON locale (mai stamparle).
+
+      **Prerequisiti:** sì esplicito del maintainer per questa prova (anche per l'OTA); un Mosquitto in LAN su 1883 con utente e password (da chiedere se non c'è). Il maintainer fa le azioni fisiche su richiesta.
+
+      **Passi:**
+      1. Firmware via OTA; `mosquitto_sub -t 'esp32-nut/#' -v` su un PC della LAN.
+      2. Scheda MQTT: broker e salva → "Idle: nothing to publish", `task_stack_free` senza `mqtt_task`.
+      3. Remote logging: "Send to MQTT" acceso → Connected, `availability online` retained, righe JSON su `…/log`, chip "MQTT:".
+      4. Broker spento: stato Error, una sola riga `[MQTT]` nel System Log (e al syslog se acceso), UPS e client NUT invariati; broker riacceso: riconnessione automatica.
+      5. "Send to MQTT" spento: `offline` ricevuto, client fermo (`mqtt_task` sparisce da `task_stack_free`).
+      6. Riavvio e rilettura delle impostazioni (persistenza NVS).
+      7. Heap: `heap_min_free` e righe `[DIAG] Heap` durante connessione e pubblicazione, confronto con un upload OTA; stack liberi di `log_out` e `mqtt_task`. Nessun riavvio.
+
+      **Verifica:** risultati in `docs/test-results/US-168/` e nella spec.
+
+      **Bloccanti:** TASK-14; consenso del maintainer; broker disponibile.
+
+      ## File Coinvolti
+      - `docs/test-results/US-168/` — esito della prova
+      - `docs/tracking/` — aggiornamento della issue #69
+
+      ## Criteri di Completamento
+      - [ ] Connessione, righe, broker spento e riacceso, client fermo verificati
+      - [ ] Minimo di heap misurato e confrontato con l'OTA
+      - [ ] Nessun riavvio della scheda
+    ref: TASK-15
+  - id: TASK-16
+    title: 'Rework: Device ID da un solo MAC fisso (eFuse), indipendente dal collegamento attivo'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+
+      **Feedback (review 2026-12-08, `src/network/network_manager.cpp:208`):** `deviceId()` prende il MAC del collegamento attivo: senza collegamento vale zero (`ESP32-S3-000000`), e in AP `WiFi.macAddress()` può dare zeri se il netif della stazione non è partito (visto dopo `WiFi.mode()`, `wifi_links.cpp:35`; in AP è un'ipotesi). Il Device ID deve nascere dalla stessa fonte di `defaultHostname()` (US-127): MAC della stazione da eFuse con Wi-Fi, MAC Ethernet senza; mai zero.
+
+      **Obiettivo:** un Device ID stabile per `/api/system-status`, client id e topic base predefinito di MQTT.
+
+      **Leggi:** `lib/NetCore/src/DeviceId.h`, `test/test_net_device_id/test_main.cpp`, `src/network/network_manager.cpp` (`deviceId()`, `defaultHostname()`, `macAddress()`), `include/network/network_manager.h` (commento di `deviceId()`), `src/mqtt/mqtt_connection.h/.cpp` (commenti di `configure()` e `start()` sul MAC del collegamento attivo), `include/network/web_config_server.h:129`.
+
+      **Passi (TDD):**
+      1. Test in `test_net_device_id`: `deviceIdMac()` sceglie la STA con Wi-Fi e STA leggibile; l'ETH senza Wi-Fi; l'ETH se la STA non si legge; la STA senza Wi-Fi se l'ETH non si legge; zeri solo senza letture. Eseguili: falliscono (funzione assente).
+      2. In `DeviceId.h` la funzione pura `inline void deviceIdMac(bool has_wifi, bool sta_ok, const uint8_t sta[6], bool eth_ok, const uint8_t eth[6], uint8_t out[6])`, con il commento sul perché (identità fissa, non il collegamento attivo).
+      3. `AppNetworkManager::deviceId()`: `esp_read_mac(sta, ESP_MAC_WIFI_STA)`, `esp_read_mac(eth, ESP_MAC_ETH)`, `deviceIdMac(m_hasWifi, ...)`, `formatDeviceId(ESP.getChipModel(), mac)`. `defaultHostname()` e `macAddress()` non cambiano.
+      4. Aggiorna i commenti che parlano del MAC del collegamento attivo (`network_manager.h`, `web_config_server.h`, `mqtt_connection.h/.cpp`).
+
+      **Verifica:** `pio test -e native -f test_net_device_id` verde; build `esp32-s3-standard` e `esp32-p4-eth` ok.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - `lib/NetCore/src/DeviceId.h` — `deviceIdMac()`
+      - `test/test_net_device_id/test_main.cpp` — test della scelta del MAC
+      - `src/network/network_manager.cpp` — `deviceId()` dal MAC fisso
+      - `include/network/network_manager.h`, `include/network/web_config_server.h`, `src/mqtt/mqtt_connection.h`, `src/mqtt/mqtt_connection.cpp` — commenti
+
+      ## Criteri di Completamento
+      - [ ] Test nativi scritti prima e verdi
+      - [ ] `deviceId()` non dipende dal collegamento attivo e non usa più `macAddress()`
+      - [ ] Nessun commento che parli ancora del MAC del collegamento attivo per il Device ID
+      - [ ] Build S3 e P4 ok
+    ref: TASK-16
+  - id: TASK-17
+    title: 'Rework: offline e DISCONNECT prima dei riavvii del web server (restart, OTA, salvataggio, ripristino)'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+
+      **Feedback (review 2026-12-08, `src/network/web_config_server.cpp:290`):** un riavvio deciso dal firmware è una disconnessione voluta: con MQTT connesso la scheda pubblica `offline` retained e chiude la sessione prima del riavvio, con un'attesa breve e limitata che non blocca il riavvio se il broker non risponde. Nella prova sul campo il restart chiudeva il TCP senza DISCONNECT e il Last Will arrivava solo alla riconnessione o dopo 90 s.
+
+      **Obiettivo:** tutti i `should_restart` del web server passano dall'annuncio del riavvio prima di `ESP.restart()`.
+
+      **Leggi:** `lib/MqttCore/src/MqttRunRule.h`, `test/test_mqtt_core/test_main.cpp` (test della regola), `src/mqtt/mqtt_connection.h/.cpp` (`poll()`, `stop()`, `needsPoll()`), `src/core/log_dispatcher.cpp` (`run()`: `poll()` almeno ogni 1000 ms), `src/mqtt/mqtt_log_output.cpp` (`wanted()`), `src/network/web_config_server.cpp` (`loop()`, righe 282-291), `docs/adr/0012-*.md` (riga MQTT).
+
+      **Passi (TDD):**
+      1. Test in `test_mqtt_core`: `decideMqttRun(..., restarting=true)` dà `Stop` con il client attivo (anche con uso acceso, rete su, impostazioni cambiate) e `None` con il client fermo (mai `Start`). Eseguili: falliscono (parametro assente).
+      2. `MqttRunRule.h`: parametro `bool restarting = false` in coda, controllato per primo; aggiorna il commento della regola. `MQTT_RESTART_WAIT_MS` (3000) in `MqttCore`, con il commento: `log_out` passa da `poll()` almeno ogni secondo, poi `stop()`.
+      3. `MqttConnection`: `std::atomic<bool> _restarting{false}`; `poll()` passa `_restarting.load()` alla regola; `bool announceRestart(uint32_t wait_ms)` (qualsiasi task, non chiama esp-mqtt): se `!_running` torna `true` subito, altrimenti alza `_restarting` e attende con `vTaskDelay(pdMS_TO_TICKS(20))` che `_running` sia falso, al massimo `wait_ms`; torna se il client si è fermato. Documenta nel commento della classe che è l'unica funzione pensata per il loopTask oltre a `configure()`/`status()`. `needsPoll()` resta vero finché il client esiste, quindi `log_out` non si ferma prima.
+      4. `WebConfigServer::loop()`: prima di `ESP.restart()` (dopo `TaskStackProbe::log`), `if (mqtt_connection) mqtt_connection->announceRestart(MQTT_RESTART_WAIT_MS);`.
+      5. ADR 0012, riga MQTT: "`offline` before a wanted disconnection, restarts included (`announceRestart()`, bounded wait)".
+
+      **Verifica:** `pio test -e native -f test_mqtt_core` verde; build `esp32-s3-standard` ok. L'attesa e lo `stop()` dipendono da FreeRTOS ed esp-mqtt (ADR 0010): si verificano sul campo (TASK-20).
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - `lib/MqttCore/src/MqttRunRule.h` — ingresso `restarting`, `MQTT_RESTART_WAIT_MS`
+      - `test/test_mqtt_core/test_main.cpp` — test della regola
+      - `src/mqtt/mqtt_connection.h`, `src/mqtt/mqtt_connection.cpp` — `announceRestart()`, flag `_restarting`
+      - `src/network/web_config_server.cpp` — annuncio prima di `ESP.restart()`
+      - `docs/adr/0012-*.md` — riga MQTT
+
+      ## Criteri di Completamento
+      - [ ] Test della regola scritti prima e verdi, test esistenti invariati
+      - [ ] `announceRestart()` non chiama esp-mqtt e torna subito senza client
+      - [ ] Un solo punto di annuncio per tutti i riavvii del web server
+      - [ ] Dopo l'annuncio il client non riparte
+      - [ ] ADR 0012 aggiornata
+    ref: TASK-17
+  - id: TASK-18
+    title: 'Rework: offline e DISCONNECT prima del riavvio controllato del recupero USB'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-17
+    body: |-
+      ## Descrizione
+
+      **Feedback (review 2026-12-08, `src/core/main.cpp:569`):** come per il web server, prima di `esp_restart()` del riavvio controllato (`RestartPolicy::Decision::RESTART`) la scheda pubblica `offline` retained e chiude la sessione MQTT, con un'attesa limitata che non ritarda il recupero quando il broker è irraggiungibile. Escluso dal maintainer il timeout dell'AP manuale (`main.cpp:532`): in AP il client non è mai connesso.
+
+      **Obiettivo:** il riavvio del recupero USB usa lo stesso `announceRestart()` di TASK-17.
+
+      **Leggi:** `src/core/main.cpp` (blocco `decision == RestartPolicy::Decision::RESTART`, statica `mqtt_connection`), `src/mqtt/mqtt_connection.h`.
+
+      **Passi:**
+      1. In `main.cpp`, dopo `CrashDiag::recordControlledRestart()` e prima di `delay(200)`/`esp_restart()`: `mqtt_connection.announceRestart(MQTT_RESTART_WAIT_MS);`, con un commento breve (disconnessione voluta, attesa limitata).
+      2. Nessuna modifica al timeout dell'AP manuale.
+
+      **Verifica:** build `esp32-s3-standard` e `esp32-p4-eth` ok. Test nativo non pratico (loopTask, `esp_restart()`); il riavvio del recupero USB non si provoca a comando sulla scheda di test: si verifica con la build e con il percorso comune provato in TASK-20.
+
+      **Bloccanti:** TASK-17.
+
+      ## File Coinvolti
+      - `src/core/main.cpp` — annuncio prima del riavvio controllato
+
+      ## Criteri di Completamento
+      - [ ] `announceRestart()` chiamato prima di `esp_restart()` del riavvio controllato
+      - [ ] Timeout dell'AP manuale invariato
+      - [ ] Build S3 e P4 ok
+    ref: TASK-18
+  - id: TASK-19
+    title: Suite completa, build delle 4 schede e flash dopo la rework
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-16
+      - TASK-17
+      - TASK-18
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** confermare che la rework non rompe nulla.
+
+      **Leggi:** `AGENTS.md` (Build and test), risultati della suite precedente (2210 nativi, nano 2, Python 22, e2e verdi; S3 `firmware.bin` 2.609.936 B).
+
+      **Passi:**
+      1. `pio test -e native` (con `C:\msys64\ucrt64\bin` nel PATH), più l'ambiente nano se previsto; `python -m unittest discover -s scripts/tests`; `npm run e2e` (nessuna modifica alla Web UI: deve restare verde).
+      2. Build `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`, mai in parallelo ai test nativi nella stessa `.pio`.
+      3. Dimensione di `firmware.bin` S3 rispetto a prima della rework e a `main`, margine sullo slot 0x1F0000 (#93).
+      4. `git diff --numstat`: nessun sorgente binario.
+
+      **Verifica:** tutto verde, dimensioni annotate per la PR.
+
+      **Bloccanti:** TASK-16, TASK-17, TASK-18.
+
+      ## File Coinvolti
+      - nessun file nuovo: esecuzione della suite e delle build
+
+      ## Criteri di Completamento
+      - [ ] Nativi, Python ed e2e verdi
+      - [ ] Build delle 4 schede ok
+      - [ ] Dimensione del firmware S3 annotata
+    ref: TASK-19
+  - id: TASK-20
+    title: Prova sul campo dei riavvii con MQTT connesso (dopo un sì esplicito)
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-19
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** verificare sulla scheda reale che un riavvio voluto pubblichi `offline` e chiuda la sessione, senza rallentare il riavvio con MQTT spento, e che il Device ID resti `ESP32-S3-D2F3B4`.
+
+      **Leggi:** `docs/test-results/US-168/field.md` (prima prova), broker di prova in `C:\Users\pasquale\.esp32-nut-mqtt-test\` (credenziali mai stampate), credenziali della scheda nel file JSON locale (mai stampate).
+
+      **Prerequisiti:** sì esplicito del maintainer per questa prova, OTA compreso.
+
+      **Passi:**
+      1. OTA del firmware della rework; broker di prova in primo piano con `-v`, sottoscrittore su `esp32-nut/#`.
+      2. `device_id` di `/api/system-status` e client id della scheda MQTT: `ESP32-S3-D2F3B4`.
+      3. "Send to MQTT" acceso, Connected. Restart dalla Web UI: nel log di Mosquitto `availability offline` retained e DISCONNECT dalla scheda prima della caduta, nessun "session taken over"; il sottoscrittore riceve `offline` subito, poi `online` dopo il boot.
+      4. Upload OTA (anche l'immagine rifiutata non riavvia: usare un OTA valido dello stesso firmware): stesso controllo di `offline` prima del riavvio.
+      5. Broker spento e restart: il riavvio avviene comunque entro circa 3 s in più rispetto a prima.
+      6. MQTT spento e restart: nessun ritardo aggiunto.
+      7. Nessun riavvio non voluto, `alloc_failed` 0.
+
+      **Verifica:** esito in `docs/test-results/US-168/field.md` (sezione rework) e nel criterio "Prova sul campo" della spec.
+
+      **Bloccanti:** TASK-19; consenso del maintainer.
+
+      ## File Coinvolti
+      - `docs/test-results/US-168/field.md` — sezione della rework
+      - `.archetipo/specs/US-168.yaml` — esito nel criterio della prova sul campo
+      - `docs/tracking/issues/issue-69.md` — cronologia
+
+      ## Criteri di Completamento
+      - [ ] `offline` e DISCONNECT prima del restart dalla Web UI e dell'OTA
+      - [ ] Riavvio non bloccato a broker spento, nessun ritardo con MQTT spento
+      - [ ] Device ID invariato
+      - [ ] Nessun riavvio non voluto
+    ref: TASK-20
