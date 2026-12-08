@@ -604,6 +604,59 @@ void test_detection_stats_per_cycle(void) {
     TEST_ASSERT_EQUAL_UINT(0, p.attemptStats(st, QxProber::STATS_MAX));
 }
 
+// Each command takes cmdMs on the clock the prober reads; that clock has its own origin,
+// unrelated to the step times
+struct TimedTransport : IQxTransport {
+    QxTestingTransport inner;
+    uint32_t clock = 123456;
+    uint32_t cmdMs;
+    TimedTransport(const QxTesting* table, uint32_t ms, const char* rejected = nullptr)
+        : inner(table, rejected), cmdMs(ms) {}
+    int command(const char* cmd, size_t cmdlen, char* buf, size_t buflen) override {
+        clock += cmdMs;
+        return inner.command(cmd, cmdlen, buf, buflen);
+    }
+};
+
+static uint32_t readClock(void* ctx) {
+    return static_cast<TimedTransport*>(ctx)->clock;
+}
+
+// The APC SRV2KI-E of #161: claimed in the first step (QGS and QPI, ~375 ms each) and logged
+// as "found in 0.0 s", because the length of the step was not counted
+void test_detection_time_counts_the_claiming_step(void) {
+    std::vector<LogLine> logs;
+    TimedTransport t(VOLTRONIC_TESTING, 375);
+    QxProber p(t, QX_SUBDRIVER_LIST, collect, &logs, readClock, &t);
+    UPSData d;
+    TEST_ASSERT_TRUE(p.step(d, 5000) == QxProber::Step::Claimed);
+    TEST_ASSERT_EQUAL_UINT(2, t.inner.sent.size());
+    TEST_ASSERT_EQUAL_UINT(750, p.detectionMs());
+    TEST_ASSERT_EQUAL_UINT(2, logs.size());
+    TEST_ASSERT_EQUAL_STRING("[Q*] Protocol found in 0.7 s, tries: Voltronic 0.15 1", logs[1].text.c_str());
+}
+
+// A cycle without a claim ends with the length of its last attempt
+void test_detection_time_counts_the_last_step_of_a_failed_cycle(void) {
+    TimedTransport t(nullptr, 50, "(NAK\r");
+    QxProber p(t, QX_SUBDRIVER_LIST, nullptr, nullptr, readClock, &t);
+    UPSData d;
+    uint32_t now = 1000;
+    uint32_t lastNow = now;
+    size_t lastCmds = 0;
+    QxProber::Step s;
+    do {
+        const size_t before = t.inner.sent.size();
+        lastNow = now;
+        s = p.step(d, now);
+        lastCmds = t.inner.sent.size() - before;
+        now += 1000;
+    } while (s == QxProber::Step::Probing);
+    TEST_ASSERT_TRUE(s == QxProber::Step::NotSupported);
+    TEST_ASSERT_TRUE(lastCmds > 0);
+    TEST_ASSERT_EQUAL_UINT(lastNow - 1000 + lastCmds * 50, p.detectionMs());
+}
+
 #ifdef PIO_UNIT_TESTING
 #ifndef ARDUINO
 int main(int argc, char **argv) {
@@ -639,6 +692,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_qgs_silence_leaves_every_protocol_as_before);
     RUN_TEST(test_detection_time_and_tries_with_pauses);
     RUN_TEST(test_detection_stats_per_cycle);
+    RUN_TEST(test_detection_time_counts_the_claiming_step);
+    RUN_TEST(test_detection_time_counts_the_last_step_of_a_failed_cycle);
     return UNITY_END();
 }
 #endif

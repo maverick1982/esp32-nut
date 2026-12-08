@@ -146,4 +146,10 @@ struct QxBatteryOverrides {
  */
 using QxLogFn = void (*)(void* ctx, const char* level, const char* text);
 
+/**
+ * Millisecond clock of the probing (millis() on the board): only differences are used, so its
+ * origin does not matter.
+ */
+using QxClockFn = uint32_t (*)(void* ctx);
+
 #endif // QX_TYPES_H

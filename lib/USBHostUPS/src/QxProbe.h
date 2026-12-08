@@ -60,9 +60,10 @@
  * Memory: one QxEngine (~4 KB) is allocated at the first attempt after construction or
  * after takeEngine(), then reset for every other protocol and cycle (QxEngine::reset()).
  *
- * Pure logic: no USB, no clock, no lock. The caller (QxDriver in the poll task, US-136)
- * passes the time and the log sink; it runs step() on its shadow data, so no lock is held
- * across the transfer, and publishes the data under the host lock afterwards.
+ * Pure logic: no USB, no lock. The caller (QxDriver in the poll task, US-136) passes the time
+ * of each step, the log sink and a clock for the length of the claim attempts (detection
+ * statistics only); it runs step() on its shadow data, so no lock is held across the
+ * transfer, and publishes the data under the host lock afterwards.
  */
 class QxProber {
 public:
@@ -78,8 +79,10 @@ public:
         Idle          // already claimed earlier, nothing sent
     };
 
+    // Without a clock the length of a claim attempt counts as 0 in detectionMs()
     QxProber(IQxTransport& transport, const QxSubdriver* const* list = QX_SUBDRIVER_LIST,
-             QxLogFn log = nullptr, void* logCtx = nullptr);
+             QxLogFn log = nullptr, void* logCtx = nullptr, QxClockFn clock = nullptr,
+             void* clockCtx = nullptr);
 
     /**
      * @brief Sets the forced protocol and the options, then restart().
@@ -116,8 +119,9 @@ public:
     bool paused() const { return _pauseMs != 0; }
 
     // The detection cycle in progress, or the last one (claimed or not supported): from its
-    // first attempt to the step that claimed or ended it, or to the last step while it runs.
-    // 0 before the first attempt. Step times, so a claim in the first step lasts 0 ms
+    // first attempt to the end of the attempt that claimed or ended it, or to the last step
+    // while it runs. 0 before the first attempt. The end of an attempt is the time of its step
+    // plus the length of its claim on the clock (0 without one)
     uint32_t detectionMs() const { return _cycleStarted ? _cycleLastMs - _cycleStartMs : 0; }
     struct AttemptStat {
         const char* protocol; // name of the QxSubdriver
@@ -139,6 +143,7 @@ private:
     int nextAccepted(int from) const;
     Step endCycle(uint32_t nowMs);
     void log(const char* level, const char* text) const;
+    uint32_t clockMs() const { return _clock ? _clock(_clockCtx) : 0; }
     // "[Q*] Protocol found in 16.2 s, tries: Voltronic 0.15 3 (3 pauses), Mustek 0.08 1"
     void logDetection() const;
 
@@ -146,6 +151,8 @@ private:
     const QxSubdriver* const* _list;
     QxLogFn _log;
     void* _logCtx;
+    QxClockFn _clock;
+    void* _clockCtx;
     QxOptions _options;
     char _protocol[PROTOCOL_MAX];
 
