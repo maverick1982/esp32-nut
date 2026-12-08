@@ -95,7 +95,7 @@ void test_q1_only_ups_is_innovatae_as_nut(void) {
 // MAXTRIES inside a protocol: the first two D queries fail, the third one is claimed
 void test_claim_on_third_try(void) {
     Probe pr(MEGATEC_OLD_TESTING);
-    pr.t.failNext(14); // 3 x QGS of voltronic + 3 x (M + QS) of voltronic-qs-hex + 3 x QS of mustek + 2 x D
+    pr.t.failNext(11); // 3 x QGS of voltronic + 3 x M of voltronic-qs-hex + 3 x QS of mustek + 2 x D
     int steps = 0;
     TEST_ASSERT_TRUE(pr.run(0, &steps) == QxProber::Step::Claimed);
     TEST_ASSERT_EQUAL_INT(12, steps);
@@ -109,7 +109,7 @@ void test_tries_and_trying_progress(void) {
     TEST_ASSERT_EQUAL_INT(1, pr.p.tryCount());
     pr.p.step(pr.d, 0);
     pr.p.step(pr.d, 0);
-    TEST_ASSERT_EQUAL_STRING("Voltronic-QS-Hex 0.10", pr.p.trying()->name);
+    TEST_ASSERT_EQUAL_STRING("Voltronic-QS-Hex 0.12", pr.p.trying()->name);
     TEST_ASSERT_EQUAL_INT(0, pr.p.tryCount());
 }
 
@@ -123,7 +123,7 @@ void test_info_line_on_claim_then_idle(void) {
     TEST_ASSERT_EQUAL_STRING("[Q*] Using protocol: Megatec 0.10", pr.logs[0].text.c_str());
     // The tries of the cycle (ADR 0014): every step at time 0 here
     TEST_ASSERT_EQUAL_STRING("INFO", pr.logs[1].level.c_str());
-    TEST_ASSERT_EQUAL_STRING("[Q*] Protocol found in 0.0 s, tries: Voltronic 0.15 3, Voltronic-QS-Hex 0.10 3, "
+    TEST_ASSERT_EQUAL_STRING("[Q*] Protocol found in 0.0 s, tries: Voltronic 0.15 3, Voltronic-QS-Hex 0.12 3, "
                              "Mustek 0.08 3, Megatec/old 0.08 3, Megatec 0.10 1", pr.logs[1].text.c_str());
     TEST_ASSERT_NULL(pr.p.trying());
     size_t sent = pr.t.sent.size();
@@ -167,7 +167,7 @@ void test_no_answer_backoff(void) {
     uint32_t now = 5000;
     TEST_ASSERT_TRUE(pr.run(now, &steps) == QxProber::Step::NotSupported);
     TEST_ASSERT_EQUAL_INT(27, steps); // 9 protocols x QX_MAXTRIES
-    TEST_ASSERT_EQUAL_UINT(30, pr.t.sent.size()); // voltronic-qs-hex sends M + QS per try
+    TEST_ASSERT_EQUAL_UINT(27, pr.t.sent.size()); // voltronic-qs-hex stops at M
     assertSingleNotSupportedLine(pr, "No protocol claimed the UPS, next probe in 30 s");
     TEST_ASSERT_EQUAL_UINT32(30000, pr.p.retryDelayMs());
     TEST_ASSERT_EQUAL_UINT(1, pr.p.failedCycles());
@@ -176,7 +176,7 @@ void test_no_answer_backoff(void) {
     // Waiting: nothing sent until the delay is over
     TEST_ASSERT_TRUE(pr.p.step(pr.d, now + 1) == QxProber::Step::Waiting);
     TEST_ASSERT_TRUE(pr.p.step(pr.d, now + 29999) == QxProber::Step::Waiting);
-    TEST_ASSERT_EQUAL_UINT(30, pr.t.sent.size());
+    TEST_ASSERT_EQUAL_UINT(27, pr.t.sent.size());
 
     // Each later cycle doubles the delay up to 10 minutes, without new log lines
     const uint32_t delays[] = { 60000, 120000, 240000, 480000, 600000, 600000 };
@@ -560,7 +560,7 @@ void test_detection_time_and_tries_with_pauses(void) {
     TEST_ASSERT_EQUAL_UINT(3, p.attemptStats(st, QxProber::STATS_MAX));
     TEST_ASSERT_EQUAL_UINT(3, st[0].tries);
     TEST_ASSERT_EQUAL_UINT(3, st[0].pauses);
-    TEST_ASSERT_EQUAL_STRING("Voltronic-QS-Hex 0.10", st[1].protocol);
+    TEST_ASSERT_EQUAL_STRING("Voltronic-QS-Hex 0.12", st[1].protocol);
     TEST_ASSERT_EQUAL_UINT(3, st[1].tries);
     TEST_ASSERT_EQUAL_UINT(0, st[1].pauses);
     TEST_ASSERT_EQUAL_STRING("Mustek 0.08", st[2].protocol);
@@ -568,7 +568,7 @@ void test_detection_time_and_tries_with_pauses(void) {
     TEST_ASSERT_EQUAL_UINT(0, st[2].pauses);
     TEST_ASSERT_EQUAL_UINT(2, logs.size());
     TEST_ASSERT_EQUAL_STRING("[Q*] Protocol found in 24.0 s, tries: Voltronic 0.15 3 (3 pauses), "
-                             "Voltronic-QS-Hex 0.10 3, Mustek 0.08 1", logs[1].text.c_str());
+                             "Voltronic-QS-Hex 0.12 3, Mustek 0.08 1", logs[1].text.c_str());
     // The claimed cycle stays readable, an array too small gets the first ones
     TEST_ASSERT_TRUE(p.step(d, 50000) == QxProber::Step::Idle);
     TEST_ASSERT_EQUAL_UINT(24000, p.detectionMs());

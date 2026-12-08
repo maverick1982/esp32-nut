@@ -156,6 +156,9 @@ void test_table_row_counts(void) {
     // US-138: the zinto rows plus BL
     QxEngine h(QX_HUNNOX, t);
     TEST_ASSERT_EQUAL_UINT(35, h.rowCount());
+    // #169: voltronic_qs_hex_qx2nut[] without its two commented-out reserved rows
+    QxEngine qh(QX_VOLTRONIC_QS_HEX, t);
+    TEST_ASSERT_EQUAL_UINT(26, qh.rowCount());
 }
 
 // --- US-134: mustek, megatec/old, zinto, innovatae ---------------------------------------
@@ -351,7 +354,7 @@ void test_innovatae_nak_rejected(void) {
 
 // subdriver_list[] of nutdrv_qx.c:95-117 restricted to the ported protocols
 void test_subdriver_list_order(void) {
-    const char* expected[] = { "Voltronic 0.15", "Voltronic-QS-Hex 0.10", "Mustek 0.08", "Megatec/old 0.08",
+    const char* expected[] = { "Voltronic 0.15", "Voltronic-QS-Hex 0.12", "Mustek 0.08", "Megatec/old 0.08",
                                "Megatec 0.10", "Zinto 0.07", "Hunnox 0.03", "INNOVATAE 0.01", "Q1 0.08" };
     size_t n = sizeof(expected) / sizeof(expected[0]);
     for (size_t i = 0; i < n; i++) {
@@ -666,12 +669,19 @@ void test_delay_ranges(void) {
 
 // --- dfl guard: the formats are passed to snprintf ---------------------------------------
 
-// "%d", "%03d": one int conversion
+// "%d", "%03d", "%ld": one int or long conversion
 static bool intFormat(const char* f) {
     if (f[0] != '%') return false;
     const char* p = f + 1;
     while (*p >= '0' && *p <= '9') p++;
+    if (*p == 'l') p++;
     return p[0] == 'd' && p[1] == '\0';
+}
+
+// "PM-%s": text around one string conversion
+static bool stringFormat(const char* f) {
+    const char* s = strstr(f, "%s");
+    return s && strchr(f, '%') == s && !strchr(s + 2, '%');
 }
 
 static bool dflAllowed(const QxItem& it) {
@@ -680,8 +690,9 @@ static bool dflAllowed(const QxItem& it) {
     if (it.qxflags & QX_FLAG_ABSENT) return strchr(f, '%') == nullptr;
     // voltronic: a preprocess that formats an int with dfl (voltronic_batt_numb(),
     // voltronic_phase(): snprintf_dynamic(value, valuelen, item->dfl, "%d", ...)); the engine
-    // itself uses dfl only for rows without preprocess
-    if (it.preprocess && intFormat(f)) return true;
+    // itself uses dfl only for rows without preprocess. Voltronic-QS-Hex: "%ld" of
+    // voltronic_qs_hex_load(), "PM-%s" of voltronic_qs_hex_protocol()
+    if (it.preprocess && (intFormat(f) || stringFormat(f))) return true;
     // %.Nf
     if (f[0] != '%' || f[1] != '.') return false;
     const char* p = f + 2;

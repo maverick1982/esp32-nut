@@ -86,19 +86,18 @@ static const QxTesting MUSTEK_TESTING[] = {
     { nullptr, nullptr, 0 }
 };
 
-// voltronic_qs_hex_testing[] (TESTING build of the voltronic-qs-hex subdriver):
-// M\r returns protocol "P", then blazer-claim-light with QS, then the blazer-common command set.
-// Unlike the other protocols the QS answer is the raw binary form
-// (# <AB:2B> ' ' <C:1B> ' ' ... ' ' <O:1B> \r), with 0x0D escaped as 0x28 0x00,
-// decoding to "#8c03 0d 8c03 0d 0e 0131 01027b 16 0b 00000001" (10 tokens, 46 chars).
+// voltronic_qs_hex_testing[], nut_repo/drivers/nutdrv_qx_voltronic-qs-hex.c:125-135. The QS
+// answer is raw binary (0x28 0x02 escapes XOFF, 0x13); it decodes to
+// "#6c01 35 6c01 35 03 519a 1312d0 e6 1e 00001001"
 static const QxTesting VOLTRONIC_QS_HEX_TESTING[] = {
+    { "QS\r", "#\x6C\x01 \x35 \x6C\x01 \x35 \x03 \x51\x9A \x28\x02\x12\xD0 \xE6 \x1E \x09\r", 27 },
     { "M\r", "P\r", -1 },
-    { "QS\r", "\x23\x8C\x03\x20\x28\x00\x20\x8C\x03\x20\x28\x00\x20\x0E\x20\x01\x31\x20\x01\x02\x7B\x20\x16\x20\x0B\x20\x01\x0D", 28 },
     { "Q\r", "", -1 },
-    { "S03\r", "", -1 },
+    { "S00R0000\r", "", -1 },
     { "C\r", "", -1 },
     { "S02R0005\r", "", -1 },
-    { "S.5R0000\r", "", -1 },
+    { "S.5R0000\r", "N\r", -1 },
+    { "T\r", "", -1 },
     { nullptr, nullptr, 0 }
 };
 
