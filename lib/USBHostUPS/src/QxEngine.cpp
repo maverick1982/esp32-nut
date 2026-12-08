@@ -300,15 +300,8 @@ int QxEngine::process(int row, const char* command) {
     int len = _transport.command(_cmd, (size_t)cmdLen, _rx, sizeof(_rx));
 
     memset(_answer, 0, sizeof(_answer));
-    if (len < 0) {
-        if ((_flags[row] & QX_FLAG_CMD) && _sub->noReplyOnCmd) {
-            len = 0;
-        } else {
-            return -1;
-        }
-    } else {
-        memcpy(_answer, _rx, sizeof(_rx)); // _answer[QX_SMALLBUF - 1] stays '\0'
-    }
+    if (len < 0) return -1;
+    memcpy(_answer, _rx, sizeof(_rx)); // _answer[QX_SMALLBUF - 1] stays '\0'
 
     // Preprocess the answer
     if (it.preprocess_answer) {
