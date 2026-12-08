@@ -1,5 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
-import { serveIndex } from './support/webui';
+import { clickTab, serveIndex } from './support/webui';
 
 // US-094 — "Board" page: status LED (on/off + 5 brightness levels, applied
 // immediately) and the UPS USB port (boards with 2+ host ports, saved with a
@@ -48,7 +48,7 @@ let mock: Mock;
 
 async function openBoardTab(page: Page) {
   await page.goto('http://esp32.local/');
-  await page.locator('button.tab[data-target="board"]').click();
+  await clickTab(page, 'board');
   await expect(page.locator('#content-board')).toHaveClass(/active/);
   await expect(page.locator('#board-name')).toHaveText(mock.board.label);
 }

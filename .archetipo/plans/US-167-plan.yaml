@@ -5,7 +5,7 @@ tasks:
   - id: TASK-01
     title: Test e2e del menu mobile in responsive.spec.ts (devono fallire)
     type: Test
-    status: TODO
+    status: DONE
     body: |-
       ## Descrizione
 
@@ -31,10 +31,11 @@ tasks:
       - [ ] Ogni scenario della tabella del piano ha almeno un test
       - [ ] I nuovi test falliscono per l'assenza del menu (non per errori di sintassi o mock mancanti)
       - [ ] Il test esistente "should display mobile layout and prevent horizontal scroll" resta verde
+    ref: TASK-01
   - id: TASK-02
     title: Markup della barra e del pannello in index.html, desktop invariato
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-01
     body: |-
@@ -61,10 +62,11 @@ tasks:
       - [ ] `e2e/sidebar-layout.spec.ts` verde senza modifiche
       - [ ] A 1280 px `#menu-toggle` e `.bar-status` non sono visibili
       - [ ] Nessun id o classe esistente rinominato
+    ref: TASK-02
   - id: TASK-03
     title: Barra compatta e pannello del menu nel CSS mobile
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-02
     body: |-
@@ -96,10 +98,11 @@ tasks:
       - [ ] Con `menu-open` il pannello copre il contenuto e scorre fino a `#btn-logout-all` a 360×480
       - [ ] A 390×844 l'aspetto corrisponde alle schermate di `docs/mockups/US-167/index.html` (barra, pillola, pannello, velo)
       - [ ] `e2e/sidebar-layout.spec.ts` verde
+    ref: TASK-03
   - id: TASK-04
     title: Apertura, chiusura e pallini del menu in bundle.js
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
     body: |-
@@ -126,10 +129,11 @@ tasks:
       - [ ] Tutti i test di `e2e/responsive.spec.ts` verdi
       - [ ] `tab-history`, `time-settings`, `remote-logging`, `sidebar-layout` verdi senza modifiche
       - [ ] Nessuna modifica alle funzioni che aggiornano gli indicatori
+    ref: TASK-04
   - id: TASK-05
     title: Pagine incluse nel firmware, suite e2e completa e build
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-04
     body: |-
@@ -158,3 +162,4 @@ tasks:
       - [ ] `npm run e2e` verde
       - [ ] `pio run -e esp32-s3-standard` verde
       - [ ] Nessun file diventato binario in `git diff --numstat`
+    ref: TASK-05

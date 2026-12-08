@@ -1,5 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
-import { serveIndex } from './support/webui';
+import { clickTab, serveIndex } from './support/webui';
 
 // US-144 (#143) — custom variables of the NUT Server tab on the UPS Telemetry page.
 // Serves the real data/www sources and mocks GET /api/ups-vars, whose _overrides says per
@@ -41,7 +41,7 @@ async function mockNutOverrides(page: Page, entries: { key: string; value: strin
 
 async function openTelemetry(page: Page) {
   await page.goto('http://esp32.local/');
-  await page.click('.tab[data-target="ups"]');
+  await clickTab(page, 'ups');
   await expect(page.locator('#row-ups-status .ups-val')).toHaveText('OL');
 }
 

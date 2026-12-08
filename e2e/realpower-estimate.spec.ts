@@ -1,5 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
-import { serveIndex } from './support/webui';
+import { clickTab, serveIndex } from './support/webui';
 
 // US-146 (#128) — ups.realpower estimated from a nominal power set as a custom variable of the
 // NUT Server tab. Serves the real data/www sources and mocks GET/POST /api/nut/overrides and
@@ -76,7 +76,7 @@ async function mockFirmware(page: Page, state: State): Promise<void> {
 }
 
 async function openTab(page: Page, target: 'ups' | 'nut') {
-  await page.click(`.tab[data-target="${target}"]`);
+  await clickTab(page, target);
   await expect(page.locator(`#content-${target}`)).toHaveClass(/active/);
 }
 

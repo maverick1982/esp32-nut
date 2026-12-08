@@ -1,5 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
-import { serveIndex } from './support/webui';
+import { clickTab, serveIndex } from './support/webui';
 
 // US-138 — "Q* UPS driver" section of the Board page: protocol and novendor of the NUT
 // nutdrv_qx driver (ups.conf), and battery_voltage_reports_one_pack (US-153), shown only while a Q* UPS is bound ("qx" in GET /api/board),
@@ -56,7 +56,7 @@ const novendorSwitch = (page: Page) => page.locator('label.switch:has(#qx-novend
 const onePackSwitch = (page: Page) => page.locator('label.switch:has(#qx-onepack)');
 
 async function openBoardTab(page: Page) {
-  await page.locator('button.tab[data-target="board"]').click();
+  await clickTab(page, 'board');
   await expect(page.locator('#content-board')).toHaveClass(/active/);
   await expect(page.locator('#board-name')).toHaveText(mock.board.label);
 }

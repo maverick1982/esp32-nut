@@ -90,6 +90,7 @@
     
     /* Layout */
     --sidebar-width: 260px;
+    --mobile-bar-height: 56px; /* US-167: the sidebar below 768 px */
     --border-radius: 4px; /* Sharp corners for tech look */
     --transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
@@ -320,6 +321,13 @@ body {
     .sidebar { flex-shrink: 0; }
 }
 
+/* US-167: the menu wrapper adds no box on desktop (its children stay flex items of
+   .sidebar, US-083 geometry unchanged); the toggle and the bar dots exist only in the
+   mobile bar (@media (max-width: 768px) below) */
+.sidebar-menu { display: contents; }
+.menu-toggle,
+.bar-status { display: none; }
+
 .topbar {
     display: flex;
     justify-content: space-between;
@@ -335,6 +343,15 @@ body {
     font-weight: 400;
     text-transform: uppercase;
     letter-spacing: 2px;
+}
+
+/* US-167: the title takes the focus after a tab chosen from the mobile menu; the ring
+   only after a keyboard choice, in the style of .status-link */
+.page-title:focus { outline: none; }
+.page-title:focus-visible {
+    outline: 2px solid rgba(0, 240, 255, 0.55);
+    outline-offset: 4px;
+    border-radius: 4px;
 }
 
 .device-id {
@@ -1334,24 +1351,149 @@ input[readonly] {
     color: var(--text-secondary);
 }
 
+/* US-167: the menu panel drops in (mobile only, see below) */
+@keyframes menu-drop {
+    from { opacity: 0; transform: translateY(-6px); }
+    to { opacity: 1; transform: none; }
+}
+
 /* Mobile Responsive Styles for US-042 */
 @media (max-width: 768px) {
     .app-container {
         flex-direction: column;
     }
     
+    /* US-167: the sidebar becomes a 56 px bar (logo, name and version, Wi-Fi and UPS
+       dots, menu button). Only .content-area scrolls (body is 100vh, overflow hidden),
+       so the bar stays at the top without position: fixed */
     .sidebar {
         width: 100%;
+        height: var(--mobile-bar-height);
+        flex-shrink: 0;
+        flex-direction: row;
+        align-items: center;
+        gap: 0.75rem;
+        position: relative;
         border-right: none;
         border-bottom: 1px solid var(--bg-panel-border);
-        padding: 1rem 0;
+        padding: 0 0.6rem 0 1rem;
     }
-    
+
     .brand {
-        justify-content: center;
-        padding: 0 1.5rem 1rem;
+        flex: 1;
+        min-width: 0;
+        justify-content: flex-start;
+        gap: 0.6rem;
+        padding: 0;
     }
-    
+
+    .brand-icon {
+        width: 34px;
+        height: 34px;
+        flex-shrink: 0;
+    }
+
+    /* The version goes under the name, as on desktop: on one line it was cut at 390 px */
+    .brand-name {
+        font-size: 1rem;
+        line-height: 1.15;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .brand-name span {
+        display: block;
+        font-size: 0.62rem;
+        vertical-align: baseline;
+    }
+
+    /* Wi-Fi (or Ethernet) and UPS dots: copies of #ind-wifi / #ind-ups (bundle.js) */
+    .bar-status {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        padding: 0.3rem 0.6rem;
+        border: 1px solid var(--bg-panel-border);
+        border-radius: 999px;
+        font-family: var(--font-mono);
+        font-size: 0.62rem;
+        letter-spacing: 0.5px;
+        color: var(--text-secondary);
+        flex-shrink: 0;
+    }
+
+    .bar-status .bar-dot {
+        display: flex;
+        align-items: center;
+        gap: 0.3rem;
+    }
+
+    .bar-status .status-indicator { width: 7px; height: 7px; }
+
+    .menu-toggle {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 44px;
+        flex-shrink: 0;
+        background: transparent;
+        border: 1px solid var(--bg-panel-border);
+        border-radius: var(--border-radius);
+        color: var(--text-secondary);
+        cursor: pointer;
+        transition: var(--transition);
+    }
+
+    .menu-toggle svg { width: 22px; height: 22px; }
+    .menu-toggle .icon-close { display: none; }
+
+    .menu-toggle:focus-visible {
+        outline: 2px solid rgba(0, 240, 255, 0.55);
+        outline-offset: 2px;
+    }
+
+    .sidebar.menu-open .menu-toggle {
+        color: var(--accent);
+        border-color: rgba(0, 240, 255, 0.45);
+        box-shadow: 0 0 12px var(--accent-glow);
+    }
+
+    .sidebar.menu-open .menu-toggle .icon-open { display: none; }
+    .sidebar.menu-open .menu-toggle .icon-close { display: block; }
+
+    /* The panel drops under the bar and covers the content; it scrolls when taller
+       than the screen. Opaque: at 0.97 the big page title showed through. The shadow,
+       moved down by its own spread, dims the content below the panel and leaves the
+       bar untouched */
+    .sidebar-menu {
+        display: none;
+        position: absolute;
+        top: 100%;
+        left: 0;
+        right: 0;
+        max-height: calc(100vh - var(--mobile-bar-height));
+        /* The visible height: with 100vh the last row could end under the Safari toolbar on iOS */
+        max-height: calc(100dvh - var(--mobile-bar-height));
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        flex-direction: column;
+        padding: 1rem 0 1.25rem;
+        background: #080c12;
+        border-top: 1px solid var(--bg-panel-border);
+        border-bottom: 1px solid rgba(0, 240, 255, 0.25);
+        box-shadow: 0 100vmax 0 100vmax rgba(2, 4, 8, 0.55);
+        z-index: 20;
+    }
+
+    .sidebar.menu-open .sidebar-menu {
+        display: flex;
+        animation: menu-drop 0.18s ease-out;
+    }
+
+    .sidebar-menu .tabs { flex-grow: 0; }
+
     .tabs {
         flex-direction: row;
         flex-wrap: wrap;
@@ -1402,6 +1544,11 @@ input[readonly] {
         flex: 1 1 45%;
         justify-content: center;
     }
+}
+
+/* US-167: after the mobile block, so it wins over its animation */
+@media (max-width: 768px) and (prefers-reduced-motion: reduce) {
+    .sidebar.menu-open .sidebar-menu { animation: none; }
 }
 
 /* US-083: Responsive Data Table (UPS Telemetry), was mobile only. Next to the 260 px
@@ -3856,143 +4003,163 @@ body.auth-page {
                 <div class="brand-name">ESP32-NUT <span id="fw-version"></span></div>
             </div>
 
-            <nav class="tabs">
-                <button class="tab active" data-target="ups">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
-                    </svg>
-                    UPS Telemetry
-                </button>
-                <button class="tab" data-target="commands">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <polyline points="4 17 10 11 4 5" />
-                        <line x1="12" y1="19" x2="20" y2="19" />
-                    </svg>
-                    UPS Commands
-                </button>
-                <!-- US-068: writable UPS variables -->
-                <button class="tab" data-target="settings">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <line x1="4" y1="21" x2="4" y2="14" />
-                        <line x1="4" y1="10" x2="4" y2="3" />
-                        <line x1="12" y1="21" x2="12" y2="12" />
-                        <line x1="12" y1="8" x2="12" y2="3" />
-                        <line x1="20" y1="21" x2="20" y2="16" />
-                        <line x1="20" y1="12" x2="20" y2="3" />
-                        <line x1="1" y1="14" x2="7" y2="14" />
-                        <line x1="9" y1="8" x2="15" y2="8" />
-                        <line x1="17" y1="16" x2="23" y2="16" />
-                    </svg>
-                    UPS Settings
-                </button>
-                <!-- US-112: one page for every link of the board (was "Wi-Fi Config") -->
-                <button class="tab" data-target="network">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <rect x="16" y="16" width="6" height="6" rx="1" />
-                        <rect x="2" y="16" width="6" height="6" rx="1" />
-                        <rect x="9" y="2" width="6" height="6" rx="1" />
-                        <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8" />
-                    </svg>
-                    Network
-                </button>
-                <button class="tab" data-target="nut">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-                        <path d="M8 21h8M12 17v4" />
-                    </svg>
-                    NUT Server
-                </button>
-                <!-- US-094: board hardware options (status LED, UPS USB port) -->
-                <button class="tab" data-target="board">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <rect x="4" y="4" width="16" height="16" rx="2" />
-                        <rect x="9" y="9" width="6" height="6" />
-                        <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
-                    </svg>
-                    Board Settings
-                </button>
-                <!-- US-063: Web UI credentials (change in STA, reset in AP) -->
-                <button class="tab" data-target="weblogin">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
-                        <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
-                    </svg>
-                    Web Login
-                </button>
-                <button class="tab" data-target="logs">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M4 6h16M4 12h16M4 18h16" />
-                    </svg>
-                    System Logs
-                </button>
-                <button class="tab" data-target="ota">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" />
-                    </svg>
-                    Firmware OTA
-                </button>
-            </nav>
-
-            <div class="system-status dual">
-                <div class="status-item">
-                    <div class="status-indicator warning" id="ind-wifi"></div>
-                    <span id="lbl-wifi">Wi-Fi: --</span>
-                </div>
-                <div class="status-item">
-                    <div class="status-indicator warning" id="ind-ups"></div>
-                    <span id="lbl-ups">UPS: --</span>
-                </div>
-                <!-- Board clock: green with the network time and a zone other than UTC, amber otherwise
-                     (a zone left on UTC after a reset is the usual cause of a wrong time in the logs);
-                     click opens the Time settings -->
-                <div class="status-item status-link" id="status-time" role="button" tabindex="0">
-                    <div class="status-indicator off" id="ind-time"></div>
-                    <span id="lbl-time">Time: --</span>
-                </div>
-                <!-- US-142: time since boot; the title carries the last reset and restart -->
-                <div class="status-item" id="status-uptime">
-                    <div class="status-indicator off"></div>
-                    <span id="lbl-uptime">Uptime: --</span>
-                </div>
-                <div class="status-item" id="chip-temp-item" hidden>
-                    <div class="status-indicator off" id="ind-chip-temp"></div>
-                    <span id="lbl-chip-temp" title="Internal chip temperature, not ambient temperature">Chip: --</span>
-                </div>
+            <!-- US-167: copies of the Wi-Fi and UPS indicators, mobile only; the readable status is in the menu -->
+            <div class="bar-status" aria-hidden="true">
+                <span class="bar-dot"><span class="status-indicator warning" id="bar-ind-wifi"></span>NET</span>
+                <span class="bar-dot"><span class="status-indicator warning" id="bar-ind-ups"></span>UPS</span>
             </div>
 
-            <!-- US-061: session row, shown by bundle.js only with a valid session (never in AP mode) -->
-            <div class="sidebar-session" id="sidebar-session" hidden>
-                <div class="session-user" id="session-user" title="Signed in user">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2" />
-                        <circle cx="12" cy="7" r="4" />
-                    </svg>
-                    <span id="session-username"></span>
+            <!-- US-167: opens the menu panel below 768 px -->
+            <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Menu" aria-expanded="false"
+                aria-controls="sidebar-menu">
+                <svg class="icon-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+                <svg class="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+            </button>
+
+            <!-- US-167: tabs, status and session; a panel on mobile, no box on desktop -->
+            <div class="sidebar-menu" id="sidebar-menu">
+                <nav class="tabs">
+                    <button class="tab active" data-target="ups">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+                        </svg>
+                        UPS Telemetry
+                    </button>
+                    <button class="tab" data-target="commands">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polyline points="4 17 10 11 4 5" />
+                            <line x1="12" y1="19" x2="20" y2="19" />
+                        </svg>
+                        UPS Commands
+                    </button>
+                    <!-- US-068: writable UPS variables -->
+                    <button class="tab" data-target="settings">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <line x1="4" y1="21" x2="4" y2="14" />
+                            <line x1="4" y1="10" x2="4" y2="3" />
+                            <line x1="12" y1="21" x2="12" y2="12" />
+                            <line x1="12" y1="8" x2="12" y2="3" />
+                            <line x1="20" y1="21" x2="20" y2="16" />
+                            <line x1="20" y1="12" x2="20" y2="3" />
+                            <line x1="1" y1="14" x2="7" y2="14" />
+                            <line x1="9" y1="8" x2="15" y2="8" />
+                            <line x1="17" y1="16" x2="23" y2="16" />
+                        </svg>
+                        UPS Settings
+                    </button>
+                    <!-- US-112: one page for every link of the board (was "Wi-Fi Config") -->
+                    <button class="tab" data-target="network">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="16" y="16" width="6" height="6" rx="1" />
+                            <rect x="2" y="16" width="6" height="6" rx="1" />
+                            <rect x="9" y="2" width="6" height="6" rx="1" />
+                            <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8" />
+                        </svg>
+                        Network
+                    </button>
+                    <button class="tab" data-target="nut">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+                            <path d="M8 21h8M12 17v4" />
+                        </svg>
+                        NUT Server
+                    </button>
+                    <!-- US-094: board hardware options (status LED, UPS USB port) -->
+                    <button class="tab" data-target="board">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="4" y="4" width="16" height="16" rx="2" />
+                            <rect x="9" y="9" width="6" height="6" />
+                            <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
+                        </svg>
+                        Board Settings
+                    </button>
+                    <!-- US-063: Web UI credentials (change in STA, reset in AP) -->
+                    <button class="tab" data-target="weblogin">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
+                            <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
+                        </svg>
+                        Web Login
+                    </button>
+                    <button class="tab" data-target="logs">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M4 6h16M4 12h16M4 18h16" />
+                        </svg>
+                        System Logs
+                    </button>
+                    <button class="tab" data-target="ota">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" />
+                        </svg>
+                        Firmware OTA
+                    </button>
+                </nav>
+
+                <div class="system-status dual">
+                    <div class="status-item">
+                        <div class="status-indicator warning" id="ind-wifi"></div>
+                        <span id="lbl-wifi">Wi-Fi: --</span>
+                    </div>
+                    <div class="status-item">
+                        <div class="status-indicator warning" id="ind-ups"></div>
+                        <span id="lbl-ups">UPS: --</span>
+                    </div>
+                    <!-- Board clock: green with the network time and a zone other than UTC, amber otherwise
+                         (a zone left on UTC after a reset is the usual cause of a wrong time in the logs);
+                         click opens the Time settings -->
+                    <div class="status-item status-link" id="status-time" role="button" tabindex="0">
+                        <div class="status-indicator off" id="ind-time"></div>
+                        <span id="lbl-time">Time: --</span>
+                    </div>
+                    <!-- US-142: time since boot; the title carries the last reset and restart -->
+                    <div class="status-item" id="status-uptime">
+                        <div class="status-indicator off"></div>
+                        <span id="lbl-uptime">Uptime: --</span>
+                    </div>
+                    <div class="status-item" id="chip-temp-item" hidden>
+                        <div class="status-indicator off" id="ind-chip-temp"></div>
+                        <span id="lbl-chip-temp" title="Internal chip temperature, not ambient temperature">Chip: --</span>
+                    </div>
                 </div>
-                <button type="button" class="btn btn-outline btn-logout" id="btn-logout">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" />
-                        <polyline points="16 17 21 12 16 7" />
-                        <line x1="21" y1="12" x2="9" y2="12" />
-                    </svg>
-                    Log out
-                </button>
-                <!-- US-062: ends every session, on every device -->
-                <button type="button" class="btn btn-outline btn-logout btn-logout-all" id="btn-logout-all">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <rect x="2" y="3" width="20" height="14" rx="2" />
-                        <line x1="8" y1="21" x2="16" y2="21" />
-                        <line x1="12" y1="17" x2="12" y2="21" />
-                    </svg>
-                    Log out of all devices
-                </button>
-                <!-- US-062: shown when logout-all fails (the session stays open) -->
-                <div class="auth-alert" id="logout-all-error" role="alert" hidden>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <circle cx="12" cy="12" r="10" />
-                        <path d="M12 8v4M12 16h.01" />
-                    </svg>
-                    <span>Could not log out the other devices. Please try again.</span>
+
+                <!-- US-061: session row, shown by bundle.js only with a valid session (never in AP mode) -->
+                <div class="sidebar-session" id="sidebar-session" hidden>
+                    <div class="session-user" id="session-user" title="Signed in user">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2" />
+                            <circle cx="12" cy="7" r="4" />
+                        </svg>
+                        <span id="session-username"></span>
+                    </div>
+                    <button type="button" class="btn btn-outline btn-logout" id="btn-logout">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" />
+                            <polyline points="16 17 21 12 16 7" />
+                            <line x1="21" y1="12" x2="9" y2="12" />
+                        </svg>
+                        Log out
+                    </button>
+                    <!-- US-062: ends every session, on every device -->
+                    <button type="button" class="btn btn-outline btn-logout btn-logout-all" id="btn-logout-all">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="2" y="3" width="20" height="14" rx="2" />
+                            <line x1="8" y1="21" x2="16" y2="21" />
+                            <line x1="12" y1="17" x2="12" y2="21" />
+                        </svg>
+                        Log out of all devices
+                    </button>
+                    <!-- US-062: shown when logout-all fails (the session stays open) -->
+                    <div class="auth-alert" id="logout-all-error" role="alert" hidden>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="10" />
+                            <path d="M12 8v4M12 16h.01" />
+                        </svg>
+                        <span>Could not log out the other devices. Please try again.</span>
+                    </div>
                 </div>
             </div>
         </aside>
@@ -4000,7 +4167,8 @@ body.auth-page {
         <!-- Main Content Area -->
         <main class="content-area">
             <header class="topbar">
-                <h1 class="page-title">Network Configuration</h1>
+                <!-- US-167: tabindex -1, it takes the focus after a tab chosen from the mobile menu -->
+                <h1 class="page-title" tabindex="-1">Network Configuration</h1>
                 <div class="device-id">ID: <span>-</span></div>
             </header>
 
@@ -6159,6 +6327,53 @@ document.addEventListener('DOMContentLoaded', () => {
             restoringFromHistory = false;
         }
     });
+
+    // US-167: below 768 px the tabs, status and session rows are in a panel opened by the
+    // bar button. It closes on a tab (also the Time row and the data-goto links, which
+    // click a tab), on Esc and on a tap outside. Above 768 px the button is hidden and
+    // the panel has no box (bundle.css), so the class has no effect there.
+    const sidebar = document.querySelector('.sidebar');
+    const menuToggle = document.getElementById('menu-toggle');
+    const sidebarMenu = document.getElementById('sidebar-menu');
+    if (sidebar && menuToggle && sidebarMenu) {
+        const isMenuOpen = () => sidebar.classList.contains('menu-open');
+        const setMenuOpen = (open, restoreFocus) => {
+            sidebar.classList.toggle('menu-open', open);
+            menuToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (!open && restoreFocus) menuToggle.focus();
+        };
+        menuToggle.addEventListener('click', () => {
+            const open = !isMenuOpen();
+            setMenuOpen(open, !open);
+        });
+        // The focus was in the panel (a tab, the Time row): the panel hides it, so it moves
+        // to the title of the page just opened instead of falling back to the body
+        tabs.forEach(tab => tab.addEventListener('click', () => {
+            if (!isMenuOpen()) return;
+            const focusWasInMenu = sidebarMenu.contains(document.activeElement);
+            setMenuOpen(false, false);
+            if (focusWasInMenu && pageTitle) pageTitle.focus({ preventScroll: true });
+        }));
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && isMenuOpen()) setMenuOpen(false, true);
+        });
+        document.addEventListener('pointerdown', (e) => {
+            if (!isMenuOpen() || sidebarMenu.contains(e.target) || menuToggle.contains(e.target)) return;
+            setMenuOpen(false, false);
+        });
+    }
+
+    // US-167: the bar dots copy the class of the Wi-Fi and UPS indicators, whoever sets it
+    function mirrorIndicator(sourceId, targetId) {
+        const source = document.getElementById(sourceId);
+        const target = document.getElementById(targetId);
+        if (!source || !target) return;
+        const copy = () => { target.className = source.className; };
+        copy();
+        new MutationObserver(copy).observe(source, { attributes: true, attributeFilter: ['class'] });
+    }
+    mirrorIndicator('ind-wifi', 'bar-ind-wifi');
+    mirrorIndicator('ind-ups', 'bar-ind-ups');
 
     const ssidInput = document.getElementById('ssid');
     const pwdInput = document.getElementById('password');
