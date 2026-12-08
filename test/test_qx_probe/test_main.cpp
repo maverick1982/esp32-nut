@@ -528,6 +528,61 @@ void test_qgs_silence_leaves_every_protocol_as_before(void) {
     assertVoltronicTransparent(QgsAnswer::Silence, 3, 6);
 }
 
+// --- Voltronic-QS-Hex second: the other UPS kinds as before (#169) -----------------------
+
+// A fake UPS of another protocol that does not answer M (silence); the testing transport
+// echoes it otherwise (innovatae answers NAK)
+struct SilentMTransport : public IQxTransport {
+    QxTestingTransport inner;
+    int mSent = 0;
+    SilentMTransport(const QxTesting* table, const char* rejected) : inner(table, rejected) {}
+    int command(const char* cmd, size_t cmdlen, char* buf, size_t buflen) override {
+        if (strcmp(cmd, "M\r") != 0) return inner.command(cmd, cmdlen, buf, buflen);
+        mSent++;
+        return 0;
+    }
+};
+
+// For each kind of UPS: the M of voltronic_qs_hex_claim() fails, QS is never sent, and the
+// protocol, the commands and the status are those of a probing without voltronic-qs-hex
+static void assertQsHexTransparent(bool silentM) {
+    for (const Kind& k : KINDS) {
+        QxTestingTransport ref(k.table, k.rejected);
+        QxProber refP(ref, QX_SUBDRIVER_LIST + 2);
+        UPSData refD;
+        QxProber::Step s;
+        int n = 0;
+        while ((s = refP.step(refD, 0)) == QxProber::Step::Probing && ++n < 100) {}
+        TEST_ASSERT_TRUE_MESSAGE(s == QxProber::Step::Claimed, k.label);
+
+        SilentMTransport t(k.table, k.rejected);
+        IQxTransport& tr = silentM ? static_cast<IQxTransport&>(t) : t.inner;
+        QxProber p(tr, QX_SUBDRIVER_LIST + 1);
+        UPSData d;
+        n = 0;
+        while ((s = p.step(d, 0)) == QxProber::Step::Probing && ++n < 100) {}
+        TEST_ASSERT_TRUE_MESSAGE(s == QxProber::Step::Claimed, k.label);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(refP.claimed()->name, p.claimed()->name, k.label);
+
+        std::vector<std::string> others;
+        int m = t.mSent;
+        for (const auto& c : t.inner.sent) {
+            if (c == "M\r") m++;
+            else others.push_back(c);
+        }
+        TEST_ASSERT_EQUAL_INT_MESSAGE(QX_MAXTRIES, m, k.label);
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(ref.sent.size(), others.size(), k.label);
+        for (size_t i = 0; i < ref.sent.size() && i < others.size(); i++) {
+            TEST_ASSERT_EQUAL_STRING_MESSAGE(ref.sent[i].c_str(), others[i].c_str(), k.label);
+        }
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(UPSData::computeUPSStatusString(refD).c_str(),
+                                         UPSData::computeUPSStatusString(d).c_str(), k.label);
+    }
+}
+
+void test_m_echo_or_nak_leaves_every_protocol_as_before(void) { assertQsHexTransparent(false); }
+void test_m_silence_leaves_every_protocol_as_before(void) { assertQsHexTransparent(true); }
+
 // --- Detection statistics (export "qx" and System Log, ADR 0014) --------------------------
 
 // Silent QGS, one step a second: voltronic tries at 1, 7 (after the pause), 8, 14, 15, 21 s,
@@ -694,6 +749,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_qgs_echo_leaves_every_protocol_as_before);
     RUN_TEST(test_qgs_nak_leaves_every_protocol_as_before);
     RUN_TEST(test_qgs_silence_leaves_every_protocol_as_before);
+    RUN_TEST(test_m_echo_or_nak_leaves_every_protocol_as_before);
+    RUN_TEST(test_m_silence_leaves_every_protocol_as_before);
     RUN_TEST(test_detection_time_and_tries_with_pauses);
     RUN_TEST(test_detection_stats_per_cycle);
     RUN_TEST(test_detection_time_counts_the_claiming_step);
