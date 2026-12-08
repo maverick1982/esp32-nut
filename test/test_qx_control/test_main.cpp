@@ -541,9 +541,10 @@ void test_commands_of_every_ported_protocol(void) {
     // unskipped by the alarm control capability of its testing table (QFLAG 'a'). Its outlet
     // and bypass commands are not in the catalog
     const std::string voltronic = std::string("beeper.enable,beeper.disable,") + expected;
-    // Voltronic-QS-Hex has no test.battery.* rows or ups.delay.* rows, so QxControl offers its
-    // six instant commands.
-    const char* hex = "beeper.toggle,load.off,load.on,shutdown.return,shutdown.stayoff,shutdown.stop";
+    // Voltronic-QS-Hex: its only battery test row (T) is for 'T' protocol units, the testing
+    // table answers 'P'
+    const char* hex = "beeper.toggle,load.off,load.on,shutdown.return,shutdown.stayoff,shutdown.stop,"
+                      "shutdown.default";
     int n = 0;
     for (const QxSubdriver* const* s = QX_SUBDRIVER_LIST; *s; s++, n++) {
         const QxTesting* table = testingOf(*s);
