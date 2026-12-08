@@ -67,7 +67,7 @@ Each module has one responsibility and one reason to change.
 | `web-auth` | Credentials, sessions, throttling (ADR 0009) | — | `lib/WebAuth` (already modular) |
 | `config` | Persistence of settings (Wi-Fi, NUT, network mode, driver-side variables, credentials store) | NVS namespaces | `src/core/config_manager.*`, `driver_var_store.*`, `CredentialStore` |
 | `system` | Logging, crash diagnostics, Task WDT, restart policy, status LED, AP idle timeout | — | `src/core/app_logger.*`, `crash_diag.*`, `RestartPolicy`, `DiagnosticLED`, `ApIdleTimeout` |
-| future: `mqtt` | MQTT publisher of UPS data and logs | MQTT task (esp-mqtt) | `docs/plans/mqtt-support.md` |
+| `mqtt` | MQTT broker connection shared by the MQTT uses, and the publishers: logs since US-168, UPS data later | MQTT task (esp-mqtt) | `src/mqtt/` (adapters: `MqttConnection`, `MqttLogOutput`), `lib/MqttCore` (settings, topics, run rule, status, connection log), `docs/plans/mqtt-support.md` |
 
 Not every row must become a separate library on day one: a module may start as a folder with a clear public header and be split into a library when it gains a second implementation or a second consumer.
 
@@ -79,7 +79,7 @@ Not every row must become a separate library on day one: a module may start as a
 * **Dependencies are injected.** Modules receive interfaces in their constructor or `begin()`; no module reads another module's global. Libraries keep reporting through a log callback, as they already do.
 * **Pure logic stays separate from hardware.** Decisions (AP entry, recovery, network mode selection, restart policy, status computation) are plain C++ with native tests; thin adapters call the ESP-IDF / Arduino APIs.
 * **Physical enforcement where cheap.** A module that becomes a library declares its dependencies (`library.json`), so a forbidden include fails to build. `src/` keeps only `app` and the Arduino-bound adapters.
-* **Task ownership is explicit.** Each task belongs to one module (loopTask: `app`, `web`, `nut-server`; USB/poll task: `usb-transport` and the drivers it calls; MQTT task: `mqtt`). Cross-task access goes only through the existing data lock and queues (ADR 0002, 0008).
+* **Task ownership is explicit.** Each task belongs to one module (loopTask: `app`, `web`, `nut-server`; USB/poll task: `usb-transport` and the drivers it calls; MQTT task: `mqtt`). Cross-task access goes only through the existing data lock and queues (ADR 0002, 0008). Since US-168 the esp-mqtt client (priority 1) is started, reconfigured and stopped from the `log_out` task of `system` (ADR 0012), its only use so far; its event handler runs in the MQTT task and only sets atomic flags.
 
 ### 3. Board profiles and capabilities
 

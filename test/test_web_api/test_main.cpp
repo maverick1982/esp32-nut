@@ -2728,6 +2728,223 @@ void test_remote_log_defaults(void) {
     TEST_ASSERT_EQUAL_UINT16(10, d.rate);
 }
 
+// --- MQTT broker (US-168) ---
+
+static const String MQTT_BASE("esp32-nut/ESP32-S3-A1B2C3");
+
+static MqttSettings mqttSaved() {
+    MqttSettings s = mqttDefaults(MQTT_BASE);
+    s.host = "192.168.1.10";
+    s.username = "nut";
+    s.password = "secret";
+    return s;
+}
+
+static MqttStatus mqttStatus(MqttState state) {
+    MqttStatus st;
+    st.state = state;
+    st.idle_reason = MqttIdleReason::None;
+    st.broker = "192.168.1.10:1883";
+    st.client_id = "ESP32-S3-A1B2C3";
+    st.published = 12;
+    st.failed = 1;
+    st.error = "";
+    st.uses = MQTT_USE_LOG;
+    return st;
+}
+
+static int checkMqtt(const char* json, const MqttSettings& cur, MqttSettings& next, String& out) {
+    JsonDocument doc;
+    deserializeJson(doc, json);
+    return WebApiJson::checkMqttBody(doc, cur, next, out);
+}
+
+void test_mqtt_json_never_returns_the_password(void) {
+    String json = WebApiJson::mqttJson(mqttSaved(), MQTT_BASE, mqttStatus(MqttState::Connected));
+    TEST_ASSERT_TRUE(json.indexOf("secret") < 0);
+    JsonDocument doc;
+    deserializeJson(doc, json.c_str());
+    JsonObject m = doc["mqtt"];
+    TEST_ASSERT_EQUAL_STRING("192.168.1.10", m["host"].as<const char*>());
+    TEST_ASSERT_EQUAL(1883, m["port"].as<int>());
+    TEST_ASSERT_EQUAL_STRING("nut", m["username"].as<const char*>());
+    TEST_ASSERT_TRUE(m["has_password"].as<bool>());
+    TEST_ASSERT_TRUE(m["password"].isNull());
+    TEST_ASSERT_EQUAL_STRING("esp32-nut/ESP32-S3-A1B2C3", m["base_topic"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("esp32-nut/ESP32-S3-A1B2C3", m["default_base_topic"].as<const char*>());
+    JsonObject st = doc["status"];
+    TEST_ASSERT_EQUAL_STRING("connected", st["state"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("", st["idle_reason"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("192.168.1.10:1883", st["broker"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("ESP32-S3-A1B2C3", st["client_id"].as<const char*>());
+    TEST_ASSERT_EQUAL(12, st["published"].as<int>());
+    TEST_ASSERT_EQUAL(1, st["failed"].as<int>());
+    TEST_ASSERT_EQUAL(1, st["uses"].size());
+    TEST_ASSERT_EQUAL_STRING("log", st["uses"][0].as<const char*>());
+    TEST_ASSERT_EQUAL(63, doc["limits"]["host_max"].as<int>());
+    TEST_ASSERT_EQUAL(64, doc["limits"]["topic_max"].as<int>());
+    TEST_ASSERT_EQUAL(64, doc["limits"]["user_max"].as<int>());
+    TEST_ASSERT_EQUAL(64, doc["limits"]["password_max"].as<int>());
+}
+
+void test_mqtt_json_idle_without_uses(void) {
+    MqttStatus st = mqttStatus(MqttState::Idle);
+    st.idle_reason = MqttIdleReason::NothingToPublish;
+    st.uses = 0;
+    MqttSettings s = mqttSaved();
+    s.password = "";
+    JsonDocument doc;
+    deserializeJson(doc, WebApiJson::mqttJson(s, MQTT_BASE, st).c_str());
+    TEST_ASSERT_FALSE(doc["mqtt"]["has_password"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("idle", doc["status"]["state"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("nothing_to_publish", doc["status"]["idle_reason"].as<const char*>());
+    TEST_ASSERT_EQUAL(0, doc["status"]["uses"].size());
+}
+
+void test_mqtt_body_full_update(void) {
+    MqttSettings cur = mqttDefaults(MQTT_BASE), next;
+    String out;
+    TEST_ASSERT_EQUAL(0, checkMqtt("{\"mqtt\":{\"host\":\" mqtt.lan \",\"port\":1884,\"username\":\"u\","
+                                   "\"password\":\"p\",\"base_topic\":\"home/ups\"}}",
+                                   cur, next, out));
+    TEST_ASSERT_EQUAL_STRING("mqtt.lan", next.host.c_str());  // trimmed
+    TEST_ASSERT_EQUAL_UINT16(1884, next.port);
+    TEST_ASSERT_EQUAL_STRING("u", next.username.c_str());
+    TEST_ASSERT_EQUAL_STRING("p", next.password.c_str());
+    TEST_ASSERT_EQUAL_STRING("home/ups", next.base_topic.c_str());
+}
+
+void test_mqtt_body_keeps_the_saved_password(void) {
+    MqttSettings next;
+    String out;
+    TEST_ASSERT_EQUAL(0, checkMqtt("{\"mqtt\":{\"port\":1885}}", mqttSaved(), next, out));
+    TEST_ASSERT_EQUAL_STRING("secret", next.password.c_str());
+    TEST_ASSERT_EQUAL_STRING("192.168.1.10", next.host.c_str());
+    TEST_ASSERT_EQUAL_UINT16(1885, next.port);
+    TEST_ASSERT_EQUAL(0, checkMqtt("{\"mqtt\":{\"password\":\"\"}}", mqttSaved(), next, out));
+    TEST_ASSERT_EQUAL_STRING("secret", next.password.c_str());
+}
+
+void test_mqtt_body_removes_the_password(void) {
+    MqttSettings next;
+    String out;
+    TEST_ASSERT_EQUAL(0, checkMqtt("{\"mqtt\":{\"remove_password\":true}}", mqttSaved(), next, out));
+    TEST_ASSERT_EQUAL_STRING("", next.password.c_str());
+    TEST_ASSERT_EQUAL(400, checkMqtt("{\"mqtt\":{\"remove_password\":true,\"password\":\"x\"}}", mqttSaved(), next, out));
+    TEST_ASSERT_EQUAL(400, checkMqtt("{\"mqtt\":{\"remove_password\":\"yes\"}}", mqttSaved(), next, out));
+}
+
+static void assertMqttError(const char* body, const MqttSettings& cur, const char* error, const char* field) {
+    MqttSettings next;
+    String out;
+    TEST_ASSERT_EQUAL_MESSAGE(400, checkMqtt(body, cur, next, out), body);
+    JsonDocument doc;
+    deserializeJson(doc, out.c_str());
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(error, doc["error"].as<const char*>(), body);
+    if (field) {
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(field, doc["field"].as<const char*>(), body);
+    } else {
+        TEST_ASSERT_TRUE_MESSAGE(doc["field"].isNull(), body);
+    }
+}
+
+void test_mqtt_body_error_messages(void) {
+    MqttSettings cur = mqttSaved();
+    assertMqttError("[]", cur, "Invalid request", nullptr);
+    assertMqttError("{\"other\":{}}", cur, "Invalid request", nullptr);
+    // Host required: an empty host, or none saved and none sent
+    assertMqttError("{\"mqtt\":{\"host\":\"\"}}", cur, "Invalid host", "host");
+    assertMqttError("{\"mqtt\":{\"port\":1883}}", mqttDefaults(MQTT_BASE), "Invalid host", "host");
+    assertMqttError("{\"mqtt\":{\"host\":\"bad host\"}}", cur, "Invalid host", "host");
+    assertMqttError("{\"mqtt\":{\"host\":5}}", cur, "Invalid host", "host");
+    assertMqttError("{\"mqtt\":{\"port\":0}}", cur, "Invalid port", "port");
+    assertMqttError("{\"mqtt\":{\"port\":65536}}", cur, "Invalid port", "port");
+    assertMqttError("{\"mqtt\":{\"port\":\"1883\"}}", cur, "Invalid port", "port");
+    assertMqttError("{\"mqtt\":{\"base_topic\":\"\"}}", cur, "Invalid base topic", "base_topic");
+    assertMqttError("{\"mqtt\":{\"base_topic\":\"a/+/b\"}}", cur, "Invalid base topic", "base_topic");
+    assertMqttError("{\"mqtt\":{\"base_topic\":\"a/#\"}}", cur, "Invalid base topic", "base_topic");
+    std::string long_user = "{\"mqtt\":{\"username\":\"" + std::string(65, 'u') + "\"}}";
+    assertMqttError(long_user.c_str(), cur, "Username too long", "username");
+    std::string long_pass = "{\"mqtt\":{\"password\":\"" + std::string(65, 'p') + "\"}}";
+    assertMqttError(long_pass.c_str(), cur, "Password too long", "password");
+}
+
+// --- MQTT section of Remote logging (US-168) ---
+
+static int checkMqttLog(const char* json, const MqttLogSettings& cur, bool broker, MqttLogSettings& next, String& out) {
+    JsonDocument doc;
+    deserializeJson(doc, json);
+    return WebApiJson::checkMqttLogBody(doc["mqtt"], cur, broker, next, out);
+}
+
+void test_remote_log_json_with_mqtt(void) {
+    SyslogSettings s = syslogDefaults();
+    SyslogStatus st;
+    st.state = SyslogState::Disabled;
+    st.stats = { 0, 0, 0, 0 };
+    MqttLogView m;
+    m.settings = { true, LogLevel::WARN, 5 };
+    m.broker_configured = true;
+    m.topic = "esp32-nut/ESP32-S3-A1B2C3/log";
+    m.state = MqttState::Error;
+    m.error = "Broker unreachable";
+    m.stats = { 40, 1, 2, 3 };
+    JsonDocument doc;
+    deserializeJson(doc, WebApiJson::remoteLogJson(s, st, &m).c_str());
+    TEST_ASSERT_TRUE(doc["mqtt"]["enabled"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("WARN", doc["mqtt"]["min_level"].as<const char*>());
+    TEST_ASSERT_EQUAL(5, doc["mqtt"]["rate"].as<int>());
+    JsonObject ms = doc["status"]["mqtt"];
+    TEST_ASSERT_EQUAL_STRING("error", ms["state"].as<const char*>());
+    // The last connection error, for the title of the MQTT chip
+    TEST_ASSERT_EQUAL_STRING("Broker unreachable", ms["error"].as<const char*>());
+    TEST_ASSERT_TRUE(ms["broker_configured"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("esp32-nut/ESP32-S3-A1B2C3/log", ms["topic"].as<const char*>());
+    TEST_ASSERT_EQUAL(40, ms["sent"].as<int>());
+    TEST_ASSERT_EQUAL(1, ms["failed"].as<int>());
+    TEST_ASSERT_EQUAL(2, ms["rate_limited"].as<int>());
+    TEST_ASSERT_EQUAL(3, ms["not_ready"].as<int>());
+    // The syslog part is unchanged
+    TEST_ASSERT_EQUAL_STRING("disabled", doc["status"]["syslog"]["state"].as<const char*>());
+
+    // Without the view (older callers) there is no mqtt key
+    deserializeJson(doc, WebApiJson::remoteLogJson(s, st).c_str());
+    TEST_ASSERT_TRUE(doc["mqtt"].isNull());
+}
+
+void test_mqtt_log_body(void) {
+    MqttLogSettings cur = mqttLogDefaults(), next;
+    String out;
+    TEST_ASSERT_EQUAL(0, checkMqttLog("{\"mqtt\":{\"enabled\":true,\"min_level\":\"warn\",\"rate\":25}}", cur, true, next, out));
+    TEST_ASSERT_TRUE(next.enabled);
+    TEST_ASSERT_TRUE(next.min_level == LogLevel::WARN);
+    TEST_ASSERT_EQUAL_UINT16(25, next.rate);
+    // Partial: the rest is kept
+    MqttLogSettings on = { true, LogLevel::ERROR, 7 };
+    TEST_ASSERT_EQUAL(0, checkMqttLog("{\"mqtt\":{\"enabled\":false}}", on, true, next, out));
+    TEST_ASSERT_FALSE(next.enabled);
+    TEST_ASSERT_TRUE(next.min_level == LogLevel::ERROR);
+    TEST_ASSERT_EQUAL_UINT16(7, next.rate);
+    // Turning it off needs no broker
+    TEST_ASSERT_EQUAL(0, checkMqttLog("{\"mqtt\":{\"enabled\":false}}", on, false, next, out));
+}
+
+void test_mqtt_log_body_errors(void) {
+    MqttLogSettings cur = mqttLogDefaults(), next;
+    String out;
+    TEST_ASSERT_EQUAL(400, checkMqttLog("{\"mqtt\":{\"enabled\":true}}", cur, false, next, out));
+    TEST_ASSERT_EQUAL_STRING("{\"error\":\"MQTT broker not configured\"}", out.c_str());
+    TEST_ASSERT_EQUAL(400, checkMqttLog("{\"mqtt\":{\"enabled\":1}}", cur, true, next, out));
+    TEST_ASSERT_EQUAL_STRING("{\"error\":\"Invalid request\"}", out.c_str());
+    TEST_ASSERT_EQUAL(400, checkMqttLog("{\"mqtt\":{\"min_level\":\"DEBUG\"}}", cur, true, next, out));
+    TEST_ASSERT_EQUAL_STRING("{\"error\":\"Invalid level\"}", out.c_str());
+    TEST_ASSERT_EQUAL(400, checkMqttLog("{\"mqtt\":{\"rate\":0}}", cur, true, next, out));
+    TEST_ASSERT_EQUAL_STRING("{\"error\":\"Invalid rate\"}", out.c_str());
+    TEST_ASSERT_EQUAL(400, checkMqttLog("{\"mqtt\":{\"rate\":101}}", cur, true, next, out));
+    TEST_ASSERT_EQUAL(400, checkMqttLog("{\"mqtt\":true}", cur, true, next, out));
+    TEST_ASSERT_EQUAL_STRING("{\"error\":\"Invalid request\"}", out.c_str());
+}
+
 // --- Network time (US-117) ---
 
 static int checkTime(const char* json, const TimeSettings& cur, TimeSettings& next, String& out) {
@@ -3014,14 +3231,16 @@ void test_update_info_json_auto_check_off(void) {
 }
 
 // US-152: diagnostics.task_stack_free of /api/system-status
-static void taskStacks(TaskStackReading r[TASK_STACKS_COUNT], bool log_out) {
-    const uint32_t free_bytes[TASK_STACKS_COUNT] = {9876, 2100, 5200, 2500, 1500};
+// remote: log_out and mqtt_task exist (a remote log output is on)
+static void taskStacks(TaskStackReading r[TASK_STACKS_COUNT], bool remote) {
+    const uint32_t free_bytes[TASK_STACKS_COUNT] = {9876, 2100, 5200, 2500, 1500, 3100};
     for (size_t i = 0; i < TASK_STACKS_COUNT; i++) {
         r[i].name = TASK_STACKS_WATCHED[i];
         r[i].present = true;
         r[i].free_bytes = free_bytes[i];
     }
-    r[4].present = log_out;
+    r[4].present = remote;
+    r[5].present = remote;
 }
 
 void test_task_stacks_json_all_present(void) {
@@ -3029,12 +3248,13 @@ void test_task_stacks_json_all_present(void) {
     taskStacks(r, true);
     JsonDocument doc;
     WebApiJson::taskStacksJson(doc.to<JsonObject>(), r, TASK_STACKS_COUNT);
-    TEST_ASSERT_EQUAL(5, doc.as<JsonObject>().size());
+    TEST_ASSERT_EQUAL(6, doc.as<JsonObject>().size());
     TEST_ASSERT_EQUAL_UINT32(9876, doc["loopTask"].as<uint32_t>());
     TEST_ASSERT_EQUAL_UINT32(2100, doc["ups_poll"].as<uint32_t>());
     TEST_ASSERT_EQUAL_UINT32(5200, doc["USB HID Host"].as<uint32_t>());
     TEST_ASSERT_EQUAL_UINT32(2500, doc["usb_host_events"].as<uint32_t>());
     TEST_ASSERT_EQUAL_UINT32(1500, doc["log_out"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_UINT32(3100, doc["mqtt_task"].as<uint32_t>());
 }
 
 void test_task_stacks_json_leaves_out_absent_tasks(void) {
@@ -3044,6 +3264,7 @@ void test_task_stacks_json_leaves_out_absent_tasks(void) {
     WebApiJson::taskStacksJson(doc.to<JsonObject>(), r, TASK_STACKS_COUNT);
     TEST_ASSERT_EQUAL(4, doc.as<JsonObject>().size());
     TEST_ASSERT_TRUE(doc["log_out"].isNull());
+    TEST_ASSERT_TRUE(doc["mqtt_task"].isNull());
     TEST_ASSERT_EQUAL_UINT32(9876, doc["loopTask"].as<uint32_t>());
 }
 
@@ -3297,6 +3518,15 @@ int main(int argc, char **argv) {
     RUN_TEST(test_remote_log_body_limits);
     RUN_TEST(test_remote_log_body_error_messages);
     RUN_TEST(test_remote_log_defaults);
+    RUN_TEST(test_mqtt_json_never_returns_the_password);
+    RUN_TEST(test_mqtt_json_idle_without_uses);
+    RUN_TEST(test_mqtt_body_full_update);
+    RUN_TEST(test_mqtt_body_keeps_the_saved_password);
+    RUN_TEST(test_mqtt_body_removes_the_password);
+    RUN_TEST(test_mqtt_body_error_messages);
+    RUN_TEST(test_remote_log_json_with_mqtt);
+    RUN_TEST(test_mqtt_log_body);
+    RUN_TEST(test_mqtt_log_body_errors);
     RUN_TEST(test_time_json_with_time);
     RUN_TEST(test_time_json_without_time);
     RUN_TEST(test_clock_status_json_with_time);

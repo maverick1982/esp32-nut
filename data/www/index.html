@@ -89,6 +89,17 @@
                         </svg>
                         NUT Server
                     </button>
+                    <!-- US-168: MQTT broker shared by every use (the System Log now, the UPS state later) -->
+                    <button class="tab" data-target="mqtt">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
+                            <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
+                            <circle cx="12" cy="12" r="2" />
+                            <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
+                            <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
+                        </svg>
+                        MQTT
+                    </button>
                     <!-- US-094: board hardware options (status LED, UPS USB port) -->
                     <button class="tab" data-target="board">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -897,6 +908,163 @@
                 </div>
             </div>
 
+            <!-- US-168: MQTT tab. Settings and state from GET /api/mqtt; the password never comes back -->
+            <div class="tab-content" id="content-mqtt">
+                <div class="panel config-panel board-panel" id="mqtt-panel">
+                    <div class="panel-header">
+                        <h2>MQTT broker</h2>
+                        <button type="button" class="btn btn-outline" id="btn-mqtt-refresh">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M23 4v6h-6M1 20v-6h6" />
+                                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+                            </svg>
+                            Refresh
+                        </button>
+                    </div>
+
+                    <p class="auth-lead board-lead">The board can send data to an MQTT broker you already run, such
+                        as Mosquitto or the Home Assistant add-on. What is published is chosen where it is used: the
+                        log lines in <button type="button" class="inline-link" data-goto="mqtt-log-section">System
+                        Logs → Remote logging</button>. Settings are saved on the device and applied without a
+                        restart.</p>
+
+                    <div class="auth-alert" id="mqtt-load-error" role="alert" hidden>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="10" />
+                            <path d="M12 8v4M12 16h.01" />
+                        </svg>
+                        <span id="mqtt-load-error-text"></span>
+                    </div>
+
+                    <div class="board-body">
+                        <section class="board-section" aria-labelledby="mqtt-conn-title">
+                            <div class="cred-section" id="mqtt-conn-title">Connection</div>
+
+                            <div class="link-status" id="mqtt-status">
+                                <dl class="link-grid">
+                                    <div class="link-kv wide lead"><dt>State</dt>
+                                        <dd>
+                                            <span class="link-badge idle" id="mqtt-badge" role="status">
+                                                <span class="status-indicator off"></span><span class="badge-text">Idle</span>
+                                            </span>
+                                            <span class="sub" id="mqtt-badge-sub"></span>
+                                        </dd>
+                                    </div>
+                                    <div class="link-kv wide lead"><dt>Broker</dt><dd id="mqtt-broker" class="na">—</dd></div>
+                                    <div class="link-kv wide"><dt>Client ID</dt><dd id="mqtt-client-id" class="na">—</dd></div>
+                                    <div class="link-kv"><dt>Published</dt><dd id="mqtt-published" class="na">—</dd></div>
+                                    <div class="link-kv"><dt>Failed</dt><dd id="mqtt-failed" class="na">—</dd></div>
+                                </dl>
+
+                                <!-- Last error (red), waiting for the broker (.warn); hidden when there is none -->
+                                <div class="auth-alert" id="mqtt-problem" role="note" hidden>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <path d="M12 8v4M12 16h.01" />
+                                    </svg>
+                                    <span id="mqtt-problem-text"></span>
+                                </div>
+
+                                <!-- Uses of the shared client, each with a link to where it is switched on -->
+                                <p class="mqtt-uses" id="mqtt-uses">
+                                    <span class="mqtt-uses-label">Used by</span>
+                                    <span id="mqtt-uses-list"><span class="none">none</span></span>
+                                </p>
+                            </div>
+
+                            <div class="auth-alert info" role="note">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <rect x="3" y="11" width="18" height="11" rx="2" />
+                                    <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+                                </svg>
+                                <span>MQTT runs without TLS: anyone on the LAN can read the broker password and the
+                                    published messages, including the usernames of failed logins. Use a dedicated broker
+                                    user limited to this topic, and do not expose the broker to the Internet.</span>
+                            </div>
+                        </section>
+
+                        <section class="board-section" aria-labelledby="mqtt-broker-title">
+                            <div class="cred-section" id="mqtt-broker-title">Broker</div>
+
+                            <form class="rlog-form" id="mqtt-form" novalidate>
+                                <div class="rlog-fields">
+                                    <div class="form-group wide">
+                                        <label for="mqtt-host">Host</label>
+                                        <div class="set-field" id="f-mqtt-host">
+                                            <input type="text" id="mqtt-host" maxlength="63" autocomplete="off"
+                                                spellcheck="false" placeholder="192.168.1.10 or mqtt.lan">
+                                            <span class="set-counter" id="mqtt-host-count">0/63</span>
+                                        </div>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="mqtt-port">Port</label>
+                                        <div class="set-field" id="f-mqtt-port">
+                                            <input type="text" id="mqtt-port" inputmode="numeric" maxlength="5"
+                                                placeholder="1883" value="1883" title="1 to 65535">
+                                        </div>
+                                    </div>
+                                    <div class="form-group half">
+                                        <label for="mqtt-username">Username</label>
+                                        <div class="set-field" id="f-mqtt-username">
+                                            <input type="text" id="mqtt-username" maxlength="64" autocomplete="off"
+                                                spellcheck="false" placeholder="Optional">
+                                        </div>
+                                    </div>
+                                    <div class="form-group half">
+                                        <label for="mqtt-password">Password</label>
+                                        <div class="set-field has-eye" id="f-mqtt-password">
+                                            <input type="password" id="mqtt-password" maxlength="64"
+                                                autocomplete="new-password" placeholder="Password">
+                                            <button type="button" class="btn-icon" id="toggle-mqtt-password"
+                                                aria-label="Show password">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                                    <circle cx="12" cy="12" r="3" />
+                                                </svg>
+                                            </button>
+                                        </div>
+                                        <p class="nut-hint" id="mqtt-password-state">No password set.</p>
+                                    </div>
+                                    <div class="form-group full">
+                                        <label for="mqtt-base-topic">Base topic</label>
+                                        <div class="set-field" id="f-mqtt-base-topic">
+                                            <input type="text" id="mqtt-base-topic" maxlength="64" autocomplete="off"
+                                                spellcheck="false">
+                                            <span class="set-counter" id="mqtt-base-topic-count">0/64</span>
+                                        </div>
+                                        <p class="nut-hint">Topics are <code id="mqtt-topic-av"></code> and
+                                            <code id="mqtt-topic-log"></code>. No <code>+</code> or <code>#</code>.</p>
+                                    </div>
+                                </div>
+
+                                <!-- Client-side check, or the 400 {"error","field"} of the API -->
+                                <div class="auth-alert" id="mqtt-error" role="alert" hidden>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <path d="M12 8v4M12 16h.01" />
+                                    </svg>
+                                    <span id="mqtt-error-text"></span>
+                                </div>
+
+                                <div class="form-actions">
+                                    <button type="submit" class="btn btn-primary" id="btn-save-mqtt">
+                                        <span class="glow"></span>
+                                        Save Broker
+                                    </button>
+                                    <span class="cmd-result" id="mqtt-result" aria-live="polite"></span>
+                                </div>
+                            </form>
+
+                            <p class="auth-fineprint">The client connects only while at least one use is on, and
+                                disconnects when all are off. Leave Password empty to keep the current one; clear
+                                Username to remove both. MQTT 3.1.1 over plain TCP; the board publishes
+                                <code>online</code> on the availability topic when it connects, and the broker publishes
+                                <code>offline</code> when the board goes away.</p>
+                        </section>
+                    </div>
+                </div>
+            </div>
+
             <!-- US-094: Board tab. Sections rendered from GET /api/board (profile capabilities + saved values) -->
             <div class="tab-content" id="content-board">
                 <div class="panel config-panel board-panel">
@@ -1632,6 +1800,14 @@
                                 <span class="toggle-label">Syslog:</span>
                                 <span id="syslog-chip-text"><b>Off</b></span>
                             </button>
+                            <!-- US-168: MQTT output, shown only with "Send to MQTT" on; click = go to the MQTT
+                                 section; title = last error when there is one -->
+                            <button type="button" class="auto-refresh syslog-chip" id="mqtt-chip"
+                                aria-controls="mqtt-log-section" title="MQTT log settings" hidden>
+                                <span class="status-indicator off" id="mqtt-chip-dot"></span>
+                                <span class="toggle-label">MQTT:</span>
+                                <span id="mqtt-chip-text"><b>Idle</b></span>
+                            </button>
                         </div>
                         <div class="logs-controls">
                             <button class="btn btn-outline" id="btn-refresh">
@@ -1679,7 +1855,7 @@
                 <div class="panel config-panel board-panel" id="remote-log" tabindex="-1">
                     <div class="panel-header">
                         <h2>Remote logging</h2>
-                        <!-- Reads again the state of every output (Syslog now, MQTT later) -->
+                        <!-- Reads again the state of every output (Syslog, MQTT) -->
                         <button type="button" class="btn btn-outline" id="btn-rlog-refresh">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <path d="M23 4v6h-6M1 20v-6h6" />
@@ -1819,9 +1995,114 @@
                             </form>
                         </section>
 
-                        <!-- Later spec: the MQTT output, a second .board-section here with its own
-                             .cred-section heading, the same status grid and only enabled, minimum level and
-                             max lines per second (the broker connection lives on its own page) -->
+                        <!-- US-168: MQTT output. Settings in /api/logging; the broker is in the MQTT tab -->
+                        <section class="board-section" id="mqtt-log-section" aria-labelledby="mqtt-log-title"
+                            tabindex="-1">
+                            <div class="cred-section" id="mqtt-log-title">MQTT</div>
+
+                            <p class="board-hint">Each line is published as JSON <code>{id, time, level, msg}</code>,
+                                like the Export of this page, by the same background task as syslog: the UPS and the
+                                NUT server never wait for the broker. The broker keeps no history: to archive the lines
+                                you need a subscriber that is always connected, such as Node-RED or Telegraf. For
+                                archiving only, syslog is more direct.</p>
+
+                            <!-- No broker: this note replaces the status grid, the form is disabled -->
+                            <div class="auth-alert info rlog-note" id="mqtt-log-nobroker" role="note" hidden>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="10" />
+                                    <path d="M12 16v-4M12 8h.01" />
+                                </svg>
+                                <span>Broker not configured — set it in the MQTT tab.</span>
+                                <button type="button" class="btn btn-outline" data-goto="mqtt">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
+                                        <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
+                                        <circle cx="12" cy="12" r="2" />
+                                        <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
+                                        <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
+                                    </svg>
+                                    Open MQTT tab
+                                </button>
+                            </div>
+
+                            <div class="link-status" id="mqtt-log-status">
+                                <dl class="link-grid">
+                                    <div class="link-kv wide lead"><dt>Broker</dt>
+                                        <dd>
+                                            <span class="link-badge idle" id="mqtt-log-badge" role="status">
+                                                <span class="status-indicator off"></span><span class="badge-text">Idle</span>
+                                            </span>
+                                        </dd>
+                                    </div>
+                                    <div class="link-kv wide lead"><dt>Topic</dt>
+                                        <dd class="topic">
+                                            <span class="main" id="mqtt-log-topic"></span>
+                                            <span class="sub">read-only, from the base topic in the <button type="button"
+                                                class="inline-link" data-goto="mqtt">MQTT tab</button></span>
+                                        </dd>
+                                    </div>
+                                    <div class="link-kv"><dt>Sent</dt><dd id="mqtt-log-sent" class="na">—</dd></div>
+                                    <div class="link-kv"><dt>Rate limited</dt><dd id="mqtt-log-limited" class="na">—</dd></div>
+                                    <div class="link-kv wide"><dt>Dropped (not ready)</dt><dd id="mqtt-log-dropped" class="na">—</dd></div>
+                                </dl>
+                                <!-- Waiting for the broker = .warn, Error = red; hidden when there is no problem -->
+                                <div class="auth-alert" id="mqtt-log-problem" role="note" hidden>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <path d="M12 8v4M12 16h.01" />
+                                    </svg>
+                                    <span id="mqtt-log-problem-text"></span>
+                                </div>
+                            </div>
+
+                            <form class="rlog-form" id="mqtt-log-form" novalidate>
+                                <div class="board-row">
+                                    <div class="board-label">
+                                        <span class="board-name">Send to MQTT</span>
+                                        <span class="board-hint">Off by default. Turning it on starts the MQTT client;
+                                            turning it off publishes <code>offline</code> and stops it, unless another
+                                            use needs it.</span>
+                                    </div>
+                                    <div class="board-control led-toggle">
+                                        <label class="switch">
+                                            <input type="checkbox" id="mqtt-log-on" aria-label="Send to MQTT">
+                                            <span class="slider"></span>
+                                        </label>
+                                        <span class="led-state" id="mqtt-log-on-state">Off</span>
+                                    </div>
+                                </div>
+
+                                <div class="rlog-fields">
+                                    <div class="form-group">
+                                        <label for="mqtt-log-level">Minimum level</label>
+                                        <div class="set-field"><select id="mqtt-log-level"></select></div>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="mqtt-log-rate">Max lines per second</label>
+                                        <div class="set-field" id="f-mqtt-log-rate">
+                                            <input type="text" id="mqtt-log-rate" inputmode="numeric" maxlength="3"
+                                                placeholder="10" value="10" title="1 to 100">
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="auth-alert" id="mqtt-log-error" role="alert" hidden>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <path d="M12 8v4M12 16h.01" />
+                                    </svg>
+                                    <span id="mqtt-log-error-text"></span>
+                                </div>
+
+                                <div class="form-actions">
+                                    <button type="submit" class="btn btn-primary" id="btn-save-mqtt-log">
+                                        <span class="glow"></span>
+                                        Save
+                                    </button>
+                                    <span class="cmd-result" id="mqtt-log-result" aria-live="polite"></span>
+                                </div>
+                            </form>
+                        </section>
                     </div>
                 </div>
             </div>

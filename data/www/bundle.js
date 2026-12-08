@@ -1231,6 +1231,357 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // US-168: a [data-goto] link opens a tab (data-goto = its data-target) or a section of a
+    // tab (data-goto = the section id): the tab is opened, then the section scrolled into view
+    function gotoTarget(name) {
+        const tab = document.querySelector(`.tab[data-target="${name}"]`);
+        if (tab) {
+            tab.click();
+            return;
+        }
+        const section = document.getElementById(name);
+        const content = section ? section.closest('.tab-content') : null;
+        if (!content) return;
+        const owner = document.querySelector(`.tab[data-target="${content.id.replace(/^content-/, '')}"]`);
+        if (owner && !owner.classList.contains('active')) owner.click();
+        section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        section.focus({ preventScroll: true });
+    }
+
+    // US-168: connection state of GET /api/mqtt -> badge class, dot class, label (as the
+    // Network page). Shared by the MQTT tab and the MQTT section of Remote logging
+    const MQTT_LOOK = {
+        idle: { badge: 'idle', dot: 'off', text: 'Idle' },
+        connecting: { badge: 'connecting', dot: 'warning', text: 'Connecting' },
+        connected: { badge: 'connected', dot: 'success', text: 'Connected' },
+        error: { badge: 'down', dot: 'danger', text: 'Error' }
+    };
+    const MQTT_IDLE_REASON = {
+        nothing_to_publish: 'nothing to publish',
+        not_configured: 'broker not configured',
+        not_connected: 'not connected'
+    };
+
+    function setLinkBadge(badge, look) {
+        badge.className = 'link-badge ' + look.badge;
+        badge.querySelector('.status-indicator').className = 'status-indicator ' + look.dot;
+        badge.querySelector('.badge-text').textContent = look.text;
+    }
+
+    // --- US-168: MQTT tab. GET /api/mqtt when the tab opens, after Save and with Refresh; while
+    // the tab is open, the state again every 10 s. The form is never overwritten while the
+    // user is editing it. The password never comes back: has_password says whether one is
+    // saved, an empty field keeps it, an empty username removes it ---
+    const mqttPanel = document.getElementById('mqtt-panel');
+    if (mqttPanel) {
+        const M = (id) => document.getElementById(id);
+        const MQTT_POLL_MS = 10000;
+        const MQTT_RESULT_MS = 4000;
+        // The firmware applies the new broker within a second: state read again after it
+        const MQTT_APPLY_MS = 1500;
+        const MQTT_FIELDS = ['f-mqtt-host', 'f-mqtt-port', 'f-mqtt-username', 'f-mqtt-password', 'f-mqtt-base-topic'];
+        // "field" of a 400 {"error","field"} of the API
+        const MQTT_ERROR_FIELD = {
+            host: 'f-mqtt-host', port: 'f-mqtt-port', username: 'f-mqtt-username',
+            password: 'f-mqtt-password', base_topic: 'f-mqtt-base-topic'
+        };
+        const btnSave = M('btn-save-mqtt');
+        const result = M('mqtt-result');
+
+        let mqtt = null;            // last GET /api/mqtt
+        let mqttDirty = false;
+        let mqttSaving = false;
+        let mqttLoadSeq = 0;
+        let mqttTimers = [];
+
+        // Same rules as validServerHost() and validBaseTopic() of the firmware
+        function validHost(h) {
+            return /^[A-Za-z0-9.-]{1,63}$/.test(h) && !/^[.-]/.test(h) && !h.endsWith('.');
+        }
+        function hasControlChar(s) {
+            return Array.from(s).some(c => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
+        }
+
+        function updateCounters() {
+            const host = M('mqtt-host').value.length;
+            M('mqtt-host-count').textContent = `${host}/63`;
+            M('mqtt-host-count').classList.toggle('full', host >= 63);
+            const topic = M('mqtt-base-topic').value;
+            M('mqtt-base-topic-count').textContent = `${topic.length}/64`;
+            M('mqtt-base-topic-count').classList.toggle('full', topic.length >= 64);
+            const base = topic.trim() || (mqtt && mqtt.mqtt ? mqtt.mqtt.default_base_topic : '') || '';
+            M('mqtt-topic-av').textContent = `${base}/availability`;
+            M('mqtt-topic-log').textContent = `${base}/log`;
+        }
+
+        function hideError() {
+            M('mqtt-error').hidden = true;
+            MQTT_FIELDS.forEach(id => {
+                M(id).classList.remove('invalid');
+                M(id).querySelector('input').removeAttribute('aria-invalid');
+            });
+        }
+
+        function showError(fieldId, text) {
+            hideError();
+            M('mqtt-error-text').textContent = text;
+            M('mqtt-error').hidden = false;
+            if (fieldId) {
+                M(fieldId).classList.add('invalid');
+                M(fieldId).querySelector('input').setAttribute('aria-invalid', 'true');
+            }
+        }
+
+        function hasPassword() {
+            return !!(mqtt && mqtt.mqtt && mqtt.mqtt.has_password === true);
+        }
+
+        function renderForm() {
+            const b = mqtt.mqtt || {};
+            M('mqtt-host').value = typeof b.host === 'string' ? b.host : '';
+            M('mqtt-port').value = Number.isInteger(b.port) ? String(b.port) : '1883';
+            M('mqtt-username').value = typeof b.username === 'string' ? b.username : '';
+            M('mqtt-password').value = '';
+            M('mqtt-base-topic').value = typeof b.base_topic === 'string' && b.base_topic !== ''
+                ? b.base_topic : (b.default_base_topic || '');
+            M('mqtt-base-topic').placeholder = b.default_base_topic || '';
+            M('mqtt-password-state').textContent = hasPassword()
+                ? 'Password saved. Leave empty to keep it.' : 'No password set.';
+            M('mqtt-password').placeholder = hasPassword() ? 'Leave empty to keep the current password' : 'Password';
+            updateCounters();
+            hideError();
+        }
+
+        function setKV(id, value) {
+            const dd = M(id);
+            dd.className = value === null ? 'na' : '';
+            dd.textContent = value === null ? '—' : value;
+        }
+
+        function renderStatus() {
+            const st = mqtt.status || {};
+            const state = MQTT_LOOK[st.state] ? st.state : 'idle';
+            const look = MQTT_LOOK[state];
+            const b = mqtt.mqtt || {};
+            const broker = typeof st.broker === 'string' && st.broker !== '' ? st.broker
+                : (b.host ? `${b.host}:${b.port}` : '');
+
+            setLinkBadge(M('mqtt-badge'), look);
+            let sub = '';
+            if (state === 'idle') sub = MQTT_IDLE_REASON[st.idle_reason] || '';
+            if (state === 'error') sub = 'retrying';
+            M('mqtt-badge-sub').textContent = sub;
+
+            setKV('mqtt-broker', broker || null);
+            setKV('mqtt-client-id', typeof st.client_id === 'string' && st.client_id !== '' ? st.client_id : null);
+            [['mqtt-published', 'published'], ['mqtt-failed', 'failed']].forEach(([id, k]) => {
+                const n = Number(st[k]);
+                setKV(id, broker && Number.isFinite(n) ? n.toLocaleString('en-US') : null);
+            });
+
+            const problem = M('mqtt-problem');
+            let text = '';
+            if (state === 'error' && typeof st.error === 'string' && st.error !== '') text = `Last error: ${st.error}`;
+            if (state === 'connecting') {
+                text = `Waiting for the broker at ${broker}. Log lines that do not fit in the queue meanwhile ` +
+                    'are counted as Dropped (not ready).';
+            }
+            problem.hidden = !text;
+            problem.className = 'auth-alert' + (state === 'connecting' ? ' warn' : '');
+            M('mqtt-problem-text').textContent = text;
+
+            const list = M('mqtt-uses-list');
+            list.textContent = '';
+            const uses = Array.isArray(st.uses) ? st.uses : [];
+            if (uses.includes('log')) {
+                const use = document.createElement('span');
+                use.className = 'mqtt-use';
+                const dot = document.createElement('span');
+                dot.className = `status-indicator ${look.dot} steady`;
+                const label = document.createElement('span');
+                label.appendChild(document.createTextNode('Logs ('));
+                const link = document.createElement('button');
+                link.type = 'button';
+                link.className = 'inline-link';
+                link.dataset.goto = 'mqtt-log-section';
+                link.textContent = 'System Logs → Remote logging';
+                label.appendChild(link);
+                label.appendChild(document.createTextNode(')'));
+                use.append(dot, label);
+                list.appendChild(use);
+            } else {
+                const none = document.createElement('span');
+                none.className = 'none';
+                none.textContent = 'none';
+                list.appendChild(none);
+            }
+        }
+
+        // statusOnly: the 10 s refresh, which shows no load error
+        async function loadMqtt(statusOnly) {
+            if (sessionExpired) return;
+            const seq = ++mqttLoadSeq;
+            let data = null;
+            try {
+                const res = await apiFetch('/api/mqtt', { cache: 'no-store' });
+                if (res.status === 401) return;
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                data = await res.json();
+            } catch (err) {
+                console.error('Failed to fetch MQTT settings:', err);
+            }
+            if (seq !== mqttLoadSeq) return;
+            if (!data || typeof data !== 'object' || !data.mqtt) {
+                if (!statusOnly) {
+                    M('mqtt-load-error-text').textContent = 'Could not read the MQTT settings. Press Refresh to retry.';
+                    M('mqtt-load-error').hidden = false;
+                }
+                return;
+            }
+            M('mqtt-load-error').hidden = true;
+            mqtt = data;
+            if (!mqttDirty && !mqttSaving) renderForm();
+            renderStatus();
+        }
+
+        function clearResult() {
+            mqttTimers.forEach(clearTimeout);
+            mqttTimers = [];
+            result.textContent = '';
+            result.className = 'cmd-result';
+        }
+
+        function setSaveButton(spinner) {
+            btnSave.innerHTML = '<span class="glow"></span>' + (spinner ? '<span class="cmd-spinner"></span>' : '');
+            btnSave.appendChild(document.createTextNode(spinner ? ' Saving...' : ' Save Broker'));
+        }
+
+        function formValues() {
+            const host = M('mqtt-host').value.trim();
+            const username = M('mqtt-username').value.trim();
+            const topic = M('mqtt-base-topic').value.trim();
+            M('mqtt-host').value = host;
+            M('mqtt-username').value = username;
+            M('mqtt-base-topic').value = topic;
+            updateCounters();
+            return {
+                host, username, topic,
+                portRaw: M('mqtt-port').value.trim(),
+                password: M('mqtt-password').value
+            };
+        }
+
+        // Same checks as validateMqttSettings() of the firmware, plus the username a password needs
+        function validate(v) {
+            const port = Number(v.portRaw);
+            if (!v.host) return ['f-mqtt-host', 'Host required'];
+            if (!validHost(v.host)) {
+                return ['f-mqtt-host', 'Host must be an IP address or a host name (letters, digits, dots, hyphens)'];
+            }
+            if (!/^\d+$/.test(v.portRaw) || port < 1 || port > 65535) return ['f-mqtt-port', 'Port must be 1 to 65535'];
+            if (v.password !== '' && !v.username) return ['f-mqtt-username', 'Username required with a password'];
+            if (!v.topic) return ['f-mqtt-base-topic', 'Base topic required'];
+            if (/[+#]/.test(v.topic)) return ['f-mqtt-base-topic', 'Base topic cannot contain + or #'];
+            if (hasControlChar(v.topic)) return ['f-mqtt-base-topic', 'Base topic cannot contain control characters'];
+            return null;
+        }
+
+        async function saveMqtt(e) {
+            e.preventDefault();
+            if (mqttSaving || !mqtt) return;
+            clearResult();
+            const v = formValues();
+            const err = validate(v);
+            if (err) {
+                showError(err[0], err[1]);
+                M(err[0]).querySelector('input').focus();
+                return;
+            }
+            hideError();
+            const body = { host: v.host, port: Number(v.portRaw), username: v.username, base_topic: v.topic };
+            if (v.password !== '') body.password = v.password;
+            // A password without a username is not sent by MQTT 3.1.1: clearing the username removes it
+            if (!v.username && hasPassword()) body.remove_password = true;
+            mqttSaving = true;
+            btnSave.disabled = true;
+            setSaveButton(true);
+            let ok = false;
+            let message = null;
+            let field = null;
+            try {
+                const res = await apiFetch('/api/mqtt', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mqtt: body })
+                });
+                let json = null;
+                try { json = await res.json(); } catch (x) { json = null; }
+                ok = res.status === 200 && !!json && json.success === true;
+                if (!ok) {
+                    message = json && typeof json.error === 'string' && json.error !== ''
+                        ? json.error : `Failed (HTTP ${res.status})`;
+                    field = json && MQTT_ERROR_FIELD[json.field] ? MQTT_ERROR_FIELD[json.field] : null;
+                }
+            } catch (x) {
+                console.error('MQTT save error:', x);
+                message = 'Network error';
+            }
+            mqttSaving = false;
+            btnSave.disabled = false;
+            setSaveButton(false);
+            if (sessionExpired) return;
+            if (!ok) {
+                showError(field, message);
+                return;
+            }
+            mqttDirty = false;
+            M('mqtt-password').value = '';
+            result.className = 'cmd-result success';
+            result.textContent = '✓ Saved, applied without a restart';
+            mqttTimers.push(setTimeout(() => result.classList.add('fade'), MQTT_RESULT_MS));
+            loadMqtt(false);
+            mqttTimers.push(setTimeout(() => loadMqtt(true), MQTT_APPLY_MS));
+        }
+
+        function edited() {
+            mqttDirty = true;
+            hideError();
+            clearResult();
+        }
+
+        ['mqtt-host', 'mqtt-base-topic'].forEach(id => M(id).addEventListener('input', () => { updateCounters(); edited(); }));
+        ['mqtt-port', 'mqtt-username', 'mqtt-password'].forEach(id => M(id).addEventListener('input', edited));
+        M('mqtt-form').addEventListener('submit', saveMqtt);
+
+        M('toggle-mqtt-password').addEventListener('click', () => {
+            const input = M('mqtt-password');
+            const show = input.type === 'password';
+            input.type = show ? 'text' : 'password';
+            M('toggle-mqtt-password').setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+        });
+
+        M('btn-mqtt-refresh').addEventListener('click', () => {
+            const icon = M('btn-mqtt-refresh').querySelector('svg');
+            icon.style.animation = 'spin 1s linear infinite';
+            loadMqtt(false).finally(() => setTimeout(() => { icon.style.animation = 'none'; }, 500));
+        });
+
+        mqttPanel.addEventListener('click', (e) => {
+            const link = e.target.closest('[data-goto]');
+            if (link) gotoTarget(link.dataset.goto);
+        });
+
+        tabs.forEach(tab => tab.addEventListener('click', () => {
+            if (tab.getAttribute('data-target') === 'mqtt') loadMqtt(false);
+        }));
+        if (activeTab && activeTab.getAttribute('data-target') === 'mqtt') loadMqtt(false);
+        setInterval(() => {
+            if (sessionExpired || !mqtt) return;
+            if (!document.getElementById('content-mqtt').classList.contains('active')) return;
+            loadMqtt(true);
+        }, MQTT_POLL_MS);
+    }
+
     // --- US-116: Remote logging panel and syslog indicator of the System Logs page (ADR 0012).
     // GET /api/logging when the tab opens, after Save and with Refresh; while the tab is open
     // and Auto-refresh is on, again every 10 s for the state only. The form is never
@@ -1301,10 +1652,12 @@ document.addEventListener('DOMContentLoaded', () => {
             fillSelect(R('syslog-format'), Array.isArray(o.protocols) ? o.protocols : [],
                 (v) => RLOG_PROTOCOLS[v] || v);
             fillSelect(R('syslog-facility'), Array.isArray(o.facilities) ? o.facilities : [], (v) => v);
-            fillSelect(R('syslog-level'), Array.isArray(o.levels) ? o.levels : [],
-                (v, i, n) => (i === n - 1 ? `${v} only` : `${v} and above`));
+            const levelLabel = (v, i, n) => (i === n - 1 ? `${v} only` : `${v} and above`);
+            fillSelect(R('syslog-level'), Array.isArray(o.levels) ? o.levels : [], levelLabel);
+            fillSelect(R('mqtt-log-level'), Array.isArray(o.levels) ? o.levels : [], levelLabel);
             const rates = rlogRates();
             R('syslog-rate').title = `${rates.min} to ${rates.max}`;
+            R('mqtt-log-rate').title = `${rates.min} to ${rates.max}`;
         }
 
         function setSwitch(on) {
@@ -1400,6 +1753,168 @@ document.addEventListener('DOMContentLoaded', () => {
             R('syslog-problem-text').textContent = problem;
         }
 
+        // --- US-168: MQTT output. "mqtt" and "status.mqtt" of the GET; absent = the defaults,
+        // with no broker ---
+        const MQTT_LOG_DEFAULTS = {
+            s: { enabled: false, min_level: 'INFO', rate: 10 },
+            st: { state: 'idle', error: '', broker_configured: false, topic: '' }
+        };
+        let mqttLogDirty = false;
+        let mqttLogSaving = false;
+        const btnSaveMqtt = R('btn-save-mqtt-log');
+        const mqttResult = R('mqtt-log-result');
+        let mqttLogTimers = [];
+
+        function mqttLogPart() {
+            return rlog && rlog.mqtt && rlog.status && rlog.status.mqtt
+                ? { s: rlog.mqtt, st: rlog.status.mqtt } : MQTT_LOG_DEFAULTS;
+        }
+
+        function setMqttSwitch(on) {
+            R('mqtt-log-on').checked = on;
+            R('mqtt-log-on-state').textContent = on ? 'On' : 'Off';
+            R('mqtt-log-on-state').classList.toggle('on', on);
+        }
+
+        function hideMqttError() {
+            R('mqtt-log-error').hidden = true;
+            R('f-mqtt-log-rate').classList.remove('invalid');
+            R('mqtt-log-rate').removeAttribute('aria-invalid');
+        }
+
+        function showMqttError(onRate, text) {
+            hideMqttError();
+            R('mqtt-log-error-text').textContent = text;
+            R('mqtt-log-error').hidden = false;
+            if (onRate) {
+                R('f-mqtt-log-rate').classList.add('invalid');
+                R('mqtt-log-rate').setAttribute('aria-invalid', 'true');
+            }
+        }
+
+        function renderMqttForm() {
+            const part = mqttLogPart();
+            setMqttSwitch(part.s.enabled === true);
+            R('mqtt-log-level').value = part.s.min_level;
+            R('mqtt-log-rate').value = Number.isInteger(part.s.rate) ? String(part.s.rate) : '10';
+            hideMqttError();
+        }
+
+        function renderMqttStatus() {
+            const part = mqttLogPart();
+            R('mqtt-chip').hidden = part.s.enabled !== true;
+            const st = part.st;
+            const on = part.s.enabled === true;
+            const broker = st.broker_configured === true;
+            const look = MQTT_LOOK[st.state] || MQTT_LOOK.idle;
+            const error = st.state === 'error' && typeof st.error === 'string' ? st.error : '';
+
+            // Chip of the actions bar: only the state, the broker is in the MQTT tab
+            R('mqtt-chip-dot').className = 'status-indicator ' + look.dot;
+            const text = R('mqtt-chip-text');
+            text.textContent = '';
+            const b = document.createElement('b');
+            b.textContent = look.text;
+            text.appendChild(b);
+            R('mqtt-chip').title = error ? `Last error: ${error}` : 'MQTT log settings';
+
+            // No broker: the note replaces the status grid and the form is disabled
+            R('mqtt-log-nobroker').hidden = broker;
+            R('mqtt-log-status').hidden = !broker;
+            R('mqtt-log-form').classList.toggle('is-disabled', !broker);
+            R('mqtt-log-form').querySelectorAll('input, select, button').forEach(el => { el.disabled = !broker; });
+
+            setLinkBadge(R('mqtt-log-badge'), look);
+            R('mqtt-log-topic').textContent = typeof st.topic === 'string' ? st.topic : '';
+            [['mqtt-log-sent', 'sent'], ['mqtt-log-limited', 'rate_limited'], ['mqtt-log-dropped', 'not_ready']]
+                .forEach(([id, k]) => {
+                    const dd = R(id);
+                    const n = Number(st[k]);
+                    dd.className = on ? '' : 'na';
+                    dd.textContent = !on || !Number.isFinite(n) ? '—' : n.toLocaleString('en-US');
+                });
+
+            let problem = '';
+            if (on && error) problem = `${error}. Lines are counted in Dropped (not ready) until the broker accepts the board.`;
+            if (on && st.state === 'connecting') {
+                problem = 'Waiting for the broker. Lines that do not fit in the queue meanwhile are counted in Dropped (not ready).';
+            }
+            R('mqtt-log-problem').hidden = !problem;
+            R('mqtt-log-problem').className = 'auth-alert' + (st.state === 'connecting' ? ' warn' : '');
+            R('mqtt-log-problem-text').textContent = problem;
+        }
+
+        function clearMqttResult() {
+            mqttLogTimers.forEach(clearTimeout);
+            mqttLogTimers = [];
+            mqttResult.textContent = '';
+            mqttResult.className = 'cmd-result';
+        }
+
+        function setMqttSaveButton(spinner) {
+            btnSaveMqtt.innerHTML = '<span class="glow"></span>' + (spinner ? RLOG_SPINNER : '');
+            btnSaveMqtt.appendChild(document.createTextNode(spinner ? ' Saving...' : ' Save'));
+        }
+
+        async function saveMqttLog(e) {
+            e.preventDefault();
+            if (mqttLogSaving || !rlog) return;
+            clearMqttResult();
+            const rates = rlogRates();
+            const rateRaw = R('mqtt-log-rate').value.trim();
+            const rate = Number(rateRaw);
+            if (!/^\d+$/.test(rateRaw) || rate < rates.min || rate > rates.max) {
+                showMqttError(true, `Invalid lines per second: use ${rates.min} to ${rates.max}`);
+                R('mqtt-log-rate').focus();
+                return;
+            }
+            hideMqttError();
+            const enabled = R('mqtt-log-on').checked;
+            const payload = { mqtt: { enabled, min_level: R('mqtt-log-level').value, rate } };
+            mqttLogSaving = true;
+            btnSaveMqtt.disabled = true;
+            setMqttSaveButton(true);
+            let ok = false;
+            let message = null;
+            try {
+                const res = await apiFetch('/api/logging', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                let json = null;
+                try { json = await res.json(); } catch (x) { json = null; }
+                ok = res.status === 200 && !!json && json.success === true;
+                if (!ok) {
+                    message = json && typeof json.error === 'string' && json.error !== ''
+                        ? json.error : `Failed (HTTP ${res.status})`;
+                }
+            } catch (x) {
+                console.error('MQTT log save error:', x);
+                message = 'Network error';
+            }
+            mqttLogSaving = false;
+            btnSaveMqtt.disabled = false;
+            setMqttSaveButton(false);
+            if (sessionExpired) return;
+            if (!ok) {
+                showMqttError(message === 'Invalid rate', message);
+                return;
+            }
+            mqttLogDirty = false;
+            mqttResult.className = 'cmd-result success';
+            mqttResult.textContent = enabled ? '✓ Saved, sending to MQTT' : '✓ Saved, MQTT off';
+            mqttLogTimers.push(setTimeout(() => mqttResult.classList.add('fade'), RLOG_RESULT_MS));
+            loadRemoteLog(false);
+            mqttLogTimers.push(setTimeout(() => loadRemoteLog(true), RLOG_APPLY_MS));
+        }
+
+        function mqttEdited() {
+            mqttLogDirty = true;
+            hideMqttError();
+            clearMqttResult();
+        }
+
         // statusOnly: the 10 s refresh, which shows no load error (the form follows the same
         // rule as any load: filled again only when it is not being edited)
         async function loadRemoteLog(statusOnly) {
@@ -1427,7 +1942,9 @@ document.addEventListener('DOMContentLoaded', () => {
             rlog = data;
             renderOptions();
             if (!rlogDirty && !rlogSaving) renderForm();
+            if (!mqttLogDirty && !mqttLogSaving) renderMqttForm();
             renderStatus();
+            renderMqttStatus();
         }
 
         function clearResult() {
@@ -1560,6 +2077,17 @@ document.addEventListener('DOMContentLoaded', () => {
             remoteLog.scrollIntoView({ behavior: 'smooth', block: 'start' });
             remoteLog.focus({ preventScroll: true });
         });
+
+        // US-168: MQTT output
+        R('mqtt-log-on').addEventListener('change', (e) => { setMqttSwitch(e.target.checked); mqttEdited(); });
+        R('mqtt-log-rate').addEventListener('input', mqttEdited);
+        R('mqtt-log-level').addEventListener('change', mqttEdited);
+        R('mqtt-log-form').addEventListener('submit', saveMqttLog);
+        R('mqtt-log-section').addEventListener('click', (e) => {
+            const link = e.target.closest('[data-goto]');
+            if (link) gotoTarget(link.dataset.goto);
+        });
+        R('mqtt-chip').addEventListener('click', () => gotoTarget('mqtt-log-section'));
 
         // Every opening of the tab; then the state every 10 s with Auto-refresh on
         tabs.forEach(tab => tab.addEventListener('click', () => {

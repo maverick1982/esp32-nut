@@ -30,6 +30,10 @@
 #include "network/ntp_clock.h"
 
 class LogDispatcher;
+class MqttSettingsStore;
+class MqttConnection;
+class MqttLogOutput;
+struct MqttLogView;
 struct ChipTemperatureReading;
 
 class WebConfigServer {
@@ -65,6 +69,9 @@ public:
     // Remote logging of the System Logs page (US-116): settings in NVS, applied live to
     // the syslog output. Turning it on starts the log queue and task (US-151)
     void setRemoteLog(LogSettingsStore* store, SyslogOutput* syslog, LogDispatcher* dispatcher);
+    // MQTT tab and MQTT output of Remote logging (US-168): broker in NVS "mqtt", applied live
+    // to the connection; the output settings go through setRemoteLog's store
+    void setMqtt(MqttSettingsStore* store, MqttConnection* connection, MqttLogOutput* log_output);
     // "Check for updates when the Web UI opens" of Board Settings (US-155): the board only
     // stores it, the browser does the check
     void setUpdateSettings(UpdateSettings* settings);
@@ -119,6 +126,17 @@ private:
     void handleUpdateSettings();
     void handleGetLogging();
     void handleSetLogging();
+    MqttSettingsStore* mqtt_store = nullptr;
+    MqttConnection* mqtt_connection = nullptr;
+    MqttLogOutput* mqtt_log = nullptr;
+    // device_id of /api/system-status, from the board MAC (AppNetworkManager::deviceId)
+    String deviceId() const;
+    // esp32-nut/<device id>: the base topic until the user saves another one
+    String mqttDefaultBase() const;
+    void handleGetMqtt();
+    void handleSetMqtt();
+    // MQTT part of GET /api/logging; false when the MQTT module is not wired
+    bool mqttLogView(MqttLogView& view);
     TimeSettingsStore* time_store = nullptr;
     NtpClock* ntp_clock = nullptr;
     const ChipTemperatureReading* chip_temperature = nullptr;

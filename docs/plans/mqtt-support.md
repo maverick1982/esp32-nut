@@ -7,7 +7,7 @@ tags: [piano, analisi, mqtt, home-assistant, log]
 # Supporto MQTT (stato UPS e log)
 
 **Data:** 2026-10-20 (aggiornato il 2026-12-08: solo MQTT in chiaro, §5; pagine della Web UI e usi indipendenti, §4; fasi, §7)  
-**Stato:** Analisi preliminare, non ancora pianificata  
+**Stato:** Fasi 1-3 nel backlog come US-168, US-169 e US-170 (§7); fase 1 implementata in US-168  
 **Obiettivo:** Valutare l'aggiunta di un client MQTT che pubblichi lo stato dell'UPS e i log del firmware, per chi usa Home Assistant senza l'integrazione NUT o altre piattaforme (ioBroker, Node-RED, openHAB).
 
 ---
@@ -93,9 +93,9 @@ Il broker è un servizio comune a due usi indipendenti, lo stato dell'UPS e i lo
 
 ## 7. Fasi proposte
 
-1. Log via MQTT (issue #69): scheda MQTT con i dati del broker e lo stato della connessione, Last Will, sezione MQTT in Remote logging con filtro e limite di frequenza.
-2. Pubblicazione dello stato (periodica e al cambio di `ups.status`), con "Publish UPS state" nella scheda MQTT.
-3. Autodiscovery di Home Assistant.
+1. Log via MQTT (issue #69): scheda MQTT con i dati del broker e lo stato della connessione, Last Will, sezione MQTT in Remote logging con filtro e limite di frequenza. US-168, implementata: modulo `mqtt` nella mappa di [ADR 0010](../adr/0010-modular-architecture-and-board-profiles.md), uscita dei log in [ADR 0012](../adr/0012-remote-log-outputs.md).
+2. Pubblicazione dello stato (periodica e al cambio di `ups.status`), con "Publish UPS state" nella scheda MQTT. US-169.
+3. Autodiscovery di Home Assistant. US-170.
 4. Comandi via MQTT (opzionale, da valutare per la sicurezza: richiede di rivalutare il TLS, §5).
 
 Lavoro medio-piccolo: ogni fase è una US indipendente.

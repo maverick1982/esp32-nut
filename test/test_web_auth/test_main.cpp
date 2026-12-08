@@ -681,6 +681,10 @@ void test_decide_table(void) {
         // API senza sessione
         {"/api/config", true, false, true, false, AuthDecision::UNAUTHORIZED},
         {"/api/config", true, false, false, false, AuthDecision::SETUP_REQUIRED},
+        // MQTT broker (US-168): never public, it carries the broker password
+        {"/api/mqtt", true, false, true, false, AuthDecision::UNAUTHORIZED},
+        {"/api/mqtt", false, false, true, false, AuthDecision::UNAUTHORIZED},
+        {"/api/mqtt", true, false, false, false, AuthDecision::SETUP_REQUIRED},
         // POST /update: mai redirect
         {"/update", false, false, true, false, AuthDecision::UNAUTHORIZED},
         {"/update", false, false, false, false, AuthDecision::SETUP_REQUIRED},

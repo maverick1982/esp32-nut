@@ -20,12 +20,13 @@ static const TaskStackSample ALL[] = {
     {"ipc0", 600, false},
     {"log_out", 1500, false},
     {"USB HID Host", 5200, false},
+    {"mqtt_task", 3100, false},
 };
 
 void test_all_watched_tasks_in_spec_order(void) {
-    TEST_ASSERT_EQUAL_UINT32(5, task_stacks_select(ALL, sizeof(ALL) / sizeof(ALL[0]), out));
-    const char* names[] = {"loopTask", "ups_poll", "USB HID Host", "usb_host_events", "log_out"};
-    const uint32_t free_bytes[] = {9876, 2100, 5200, 2500, 1500};
+    TEST_ASSERT_EQUAL_UINT32(6, task_stacks_select(ALL, sizeof(ALL) / sizeof(ALL[0]), out));
+    const char* names[] = {"loopTask", "ups_poll", "USB HID Host", "usb_host_events", "log_out", "mqtt_task"};
+    const uint32_t free_bytes[] = {9876, 2100, 5200, 2500, 1500, 3100};
     for (size_t i = 0; i < TASK_STACKS_COUNT; i++) {
         TEST_ASSERT_EQUAL_STRING(names[i], out[i].name);
         TEST_ASSERT_TRUE(out[i].present);
@@ -44,6 +45,9 @@ void test_missing_tasks_are_absent(void) {
     TEST_ASSERT_EQUAL_STRING("log_out", out[4].name);
     TEST_ASSERT_FALSE(out[4].present);
     TEST_ASSERT_EQUAL_UINT32(0, out[4].free_bytes);
+    // No MQTT use on: no MQTT task (US-168)
+    TEST_ASSERT_EQUAL_STRING("mqtt_task", out[5].name);
+    TEST_ASSERT_FALSE(out[5].present);
 }
 
 void test_deleted_task_is_absent(void) {
@@ -80,7 +84,7 @@ void test_format_all_present(void) {
     char buf[160];
     size_t n = task_stacks_format(out, TASK_STACKS_COUNT, buf, sizeof(buf));
     TEST_ASSERT_EQUAL_STRING("loopTask 9876, ups_poll 2100, USB HID Host 5200, usb_host_events 2500, "
-                             "log_out 1500", buf);
+                             "log_out 1500, mqtt_task 3100", buf);
     TEST_ASSERT_EQUAL_UINT32(strlen(buf), n);
 }
 

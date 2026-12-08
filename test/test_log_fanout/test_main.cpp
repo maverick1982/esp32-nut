@@ -228,6 +228,20 @@ void test_own_line_is_not_sent_back_to_the_same_output(void) {
     TEST_ASSERT_EQUAL_UINT32(1, b.stats().sent);
 }
 
+// The two real outputs (US-168): syslog gets the [MQTT] lines, MQTT gets the [SYSLOG] ones
+void test_syslog_and_mqtt_exchange_their_own_lines(void) {
+    LogFanout f;
+    FakeOutput syslog("syslog", "[SYSLOG]"), mqtt("mqtt", "[MQTT]");
+    f.add(&syslog);
+    f.add(&mqtt);
+    f.deliver(rec(LogLevel::WARN, "[MQTT] Cannot connect to 192.168.1.10:1883: Broker unreachable"), 0);
+    f.deliver(rec(LogLevel::WARN, "[SYSLOG] Send to 192.168.1.20:514 failed"), 0);
+    TEST_ASSERT_EQUAL(1, (int)syslog.lines.size());
+    TEST_ASSERT_EQUAL_STRING("[MQTT] Cannot connect to 192.168.1.10:1883: Broker unreachable", syslog.lines[0].c_str());
+    TEST_ASSERT_EQUAL(1, (int)mqtt.lines.size());
+    TEST_ASSERT_EQUAL_STRING("[SYSLOG] Send to 192.168.1.20:514 failed", mqtt.lines[0].c_str());
+}
+
 void test_own_line_is_not_counted_while_the_output_is_not_ready(void) {
     LogFanout f;
     FakeOutput a("syslog", "[FAKE1]");
@@ -313,6 +327,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_notice_still_needs_an_enabled_and_ready_output);
     RUN_TEST(test_hold_when_enabled_just_after_now);
     RUN_TEST(test_own_line_is_not_sent_back_to_the_same_output);
+    RUN_TEST(test_syslog_and_mqtt_exchange_their_own_lines);
     RUN_TEST(test_own_line_is_not_counted_while_the_output_is_not_ready);
     RUN_TEST(test_own_notice_is_still_delivered);
     RUN_TEST(test_line_with_another_prefix_is_delivered);

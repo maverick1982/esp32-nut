@@ -6,8 +6,13 @@
 #include "SyslogSettings.h"
 #include "SyslogChange.h"
 #include "LogSince.h"
+#include "MqttLogSettings.h"
+#include "MqttLogChange.h"
+#include "LogRecordJson.h"
+#include <string>
 
-// Logging core (issue #69): levels, syslog format, per-output filter, syslog settings
+// Logging core (issue #69): levels, syslog format, per-output filter, syslog settings, MQTT
+// output settings and JSON payload (US-168)
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -441,8 +446,137 @@ void test_after_an_id_of_a_previous_boot_wants_every_line(void) {
     TEST_ASSERT_TRUE(logRowWanted(3, 8, 8));
 }
 
+// --- MQTT output settings and notices (US-168) ---
+
+static MqttLogSettings mqttOn(LogLevel level = LogLevel::INFO, uint16_t rate = 10) {
+    MqttLogSettings s = { true, level, rate };
+    return s;
+}
+
+void test_mqtt_log_defaults(void) {
+    MqttLogSettings s = mqttLogDefaults();
+    TEST_ASSERT_FALSE(s.enabled);
+    TEST_ASSERT_TRUE(s.min_level == LogLevel::INFO);
+    TEST_ASSERT_EQUAL_UINT16(10, s.rate);
+}
+
+void test_mqtt_log_sanitize(void) {
+    MqttLogSettings s = { true, (LogLevel)9, 0 };
+    s = sanitize(s);
+    TEST_ASSERT_TRUE(s.enabled);
+    TEST_ASSERT_TRUE(s.min_level == LogLevel::INFO);
+    TEST_ASSERT_EQUAL_UINT16(10, s.rate);
+    s.rate = 101;
+    TEST_ASSERT_EQUAL_UINT16(10, sanitize(s).rate);
+    s.rate = 100;
+    TEST_ASSERT_EQUAL_UINT16(100, sanitize(s).rate);
+}
+
+void test_mqtt_log_change_at_boot(void) {
+    MqttLogChangeLog c = planMqttLogChange(mqttLogDefaults(), mqttOn(LogLevel::WARN, 5), String(""));
+    TEST_ASSERT_EQUAL_STRING("[MQTT] Log sending on: WARN and above, max 5 lines/s", c.local.c_str());
+    TEST_ASSERT_EQUAL_STRING("", c.to_new.c_str());
+    TEST_ASSERT_EQUAL_STRING("", c.to_old.c_str());
+    c = planMqttLogChange(mqttLogDefaults(), mqttLogDefaults(), String(""));
+    TEST_ASSERT_EQUAL_STRING("", c.local.c_str());
+}
+
+void test_mqtt_log_change_enable_disable(void) {
+    MqttLogChangeLog c = planMqttLogChange(mqttLogDefaults(), mqttOn(), String("admin"));
+    TEST_ASSERT_EQUAL_STRING("[MQTT] Log sending enabled by 'admin': INFO and above, max 10 lines/s", c.to_new.c_str());
+    TEST_ASSERT_EQUAL_STRING("", c.to_old.c_str());
+    c = planMqttLogChange(mqttOn(), mqttLogDefaults(), String("admin"));
+    TEST_ASSERT_EQUAL_STRING("[MQTT] Log sending disabled by 'admin'", c.to_old.c_str());
+    TEST_ASSERT_EQUAL_STRING("[MQTT] Log sending disabled by 'admin'", c.local.c_str());
+    TEST_ASSERT_EQUAL_STRING("", c.to_new.c_str());
+    c = planMqttLogChange(mqttLogDefaults(), mqttLogDefaults(), String("admin"));
+    TEST_ASSERT_EQUAL_STRING("[MQTT] Log settings saved by 'admin' (log sending off)", c.local.c_str());
+}
+
+void test_mqtt_log_change_level_and_rate(void) {
+    MqttLogChangeLog c = planMqttLogChange(mqttOn(), mqttOn(LogLevel::ERROR, 5), String("admin"));
+    TEST_ASSERT_EQUAL_STRING(
+        "[MQTT] Log settings changed by 'admin': minimum level INFO -> ERROR, max lines/s 10 -> 5", c.to_new.c_str());
+    c = planMqttLogChange(mqttOn(), mqttOn(), String("admin"));
+    TEST_ASSERT_EQUAL_STRING("", c.to_new.c_str());
+    TEST_ASSERT_EQUAL_STRING("", c.local.c_str());
+}
+
+// --- JSON payload of a line (US-168) ---
+
+static LogRecord jsonRec(uint32_t id, uint32_t uptime, LogLevel level, const char* msg) {
+    LogRecord r;
+    r.id = id;
+    r.uptime_ms = uptime;
+    r.level = level;
+    r.notice = false;
+    strncpy(r.msg, msg, sizeof(r.msg) - 1);
+    r.msg[sizeof(r.msg) - 1] = '\0';
+    return r;
+}
+
+void test_json_fields_like_the_logs_api(void) {
+    char out[MQTT_LOG_PAYLOAD_MAX];
+    size_t n = formatLogRecordJson(out, sizeof(out), jsonRec(42, 123456, LogLevel::WARN, "[NUT] Client connected"), nullptr);
+    TEST_ASSERT_EQUAL_STRING("{\"id\":42,\"time\":123456,\"level\":\"WARN\",\"msg\":\"[NUT] Client connected\"}", out);
+    TEST_ASSERT_EQUAL(strlen(out), n);
+}
+
+void test_json_with_board_time(void) {
+    char out[MQTT_LOG_PAYLOAD_MAX];
+    formatLogRecordJson(out, sizeof(out), jsonRec(7, 10, LogLevel::INFO, "x"), "2026-12-08T10:15:03.007+01:00");
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"id\":7,\"time\":10,\"level\":\"INFO\",\"msg\":\"x\",\"board_time\":\"2026-12-08T10:15:03.007+01:00\"}", out);
+}
+
+void test_json_without_id_for_log_task_lines(void) {
+    char out[MQTT_LOG_PAYLOAD_MAX];
+    formatLogRecordJson(out, sizeof(out), jsonRec(0, 5, LogLevel::WARN, "[LOG] 3 lines lost: log queue full"), nullptr);
+    TEST_ASSERT_EQUAL_STRING("{\"time\":5,\"level\":\"WARN\",\"msg\":\"[LOG] 3 lines lost: log queue full\"}", out);
+}
+
+void test_json_escapes(void) {
+    char out[MQTT_LOG_PAYLOAD_MAX];
+    formatLogRecordJson(out, sizeof(out), jsonRec(1, 0, LogLevel::INFO, "a\"b\\c\nd\te\x01" "f"), nullptr);
+    TEST_ASSERT_EQUAL_STRING("{\"id\":1,\"time\":0,\"level\":\"INFO\",\"msg\":\"a\\\"b\\\\c\\nd\\te\\u0001f\"}", out);
+}
+
+void test_json_truncation_stays_valid(void) {
+    // 239 control characters escape to 6 bytes each, far beyond the buffer
+    std::string worst(LOG_RECORD_MSG - 1, '\x02');
+    char out[MQTT_LOG_PAYLOAD_MAX];
+    size_t n = formatLogRecordJson(out, sizeof(out), jsonRec(4294967295u, 4294967295u, LogLevel::ERROR, worst.c_str()),
+                                   "2026-12-08T10:15:03.007+01:00");
+    TEST_ASSERT_TRUE(n > 0 && n < sizeof(out));
+    TEST_ASSERT_EQUAL(strlen(out), n);
+    std::string s(out);
+    std::string tail = ",\"board_time\":\"2026-12-08T10:15:03.007+01:00\"}";
+    TEST_ASSERT_TRUE(s.size() > tail.size() && s.compare(s.size() - tail.size(), tail.size(), tail) == 0);
+    // No escape is cut in half: what is before the closing quote is whole \u0002 sequences
+    size_t start = s.find("\"msg\":\"") + 7;
+    size_t end = s.size() - tail.size() - 1;
+    TEST_ASSERT_EQUAL('"', s[end]);
+    TEST_ASSERT_EQUAL(0, (int)((end - start) % 6));
+}
+
+void test_json_too_small_buffer(void) {
+    char out[16];
+    TEST_ASSERT_EQUAL(0, (int)formatLogRecordJson(out, sizeof(out), jsonRec(1, 0, LogLevel::INFO, "x"), nullptr));
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
+    RUN_TEST(test_mqtt_log_defaults);
+    RUN_TEST(test_mqtt_log_sanitize);
+    RUN_TEST(test_mqtt_log_change_at_boot);
+    RUN_TEST(test_mqtt_log_change_enable_disable);
+    RUN_TEST(test_mqtt_log_change_level_and_rate);
+    RUN_TEST(test_json_fields_like_the_logs_api);
+    RUN_TEST(test_json_with_board_time);
+    RUN_TEST(test_json_without_id_for_log_task_lines);
+    RUN_TEST(test_json_escapes);
+    RUN_TEST(test_json_truncation_stays_valid);
+    RUN_TEST(test_json_too_small_buffer);
     RUN_TEST(test_after_parse_accepts_decimal_ids);
     RUN_TEST(test_after_parse_rejects_anything_else_and_keeps_the_value);
     RUN_TEST(test_after_zero_wants_every_line);

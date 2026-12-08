@@ -995,7 +995,18 @@ String WebApiJson::diagReadJson(const DiagReadStatus& status) {
     return String(out.c_str());
 }
 
-String WebApiJson::remoteLogJson(const SyslogSettings& syslog, const SyslogStatus& status) {
+// "min_level" and "rate" of an output of Remote logging: false when the value is invalid
+static bool parseLevelField(JsonVariantConst v, LogLevel& out) {
+    return v.is<const char*>() && parseLogLevel(v.as<const char*>(), out);
+}
+
+static bool parseRateField(JsonVariantConst v, uint16_t& out) {
+    if (!v.is<int>() || v.as<int>() < LogOutputFilter::MIN_RATE || v.as<int>() > LogOutputFilter::MAX_RATE) return false;
+    out = (uint16_t)v.as<int>();
+    return true;
+}
+
+String WebApiJson::remoteLogJson(const SyslogSettings& syslog, const SyslogStatus& status, const MqttLogView* mqtt) {
     JsonDocument doc;
     JsonObject sl = doc["syslog"].to<JsonObject>();
     sl["enabled"] = syslog.enabled;
@@ -1015,6 +1026,22 @@ String WebApiJson::remoteLogJson(const SyslogSettings& syslog, const SyslogStatu
     st["failed"] = status.stats.failed;
     st["rate_limited"] = status.stats.rate_limited;
     st["not_ready"] = status.stats.not_ready;
+
+    if (mqtt) {
+        JsonObject mq = doc["mqtt"].to<JsonObject>();
+        mq["enabled"] = mqtt->settings.enabled;
+        mq["min_level"] = logLevelName(mqtt->settings.min_level);
+        mq["rate"] = mqtt->settings.rate;
+        JsonObject ms = doc["status"]["mqtt"].to<JsonObject>();
+        ms["state"] = mqttStateName(mqtt->state);
+        ms["error"] = mqtt->error.c_str();
+        ms["broker_configured"] = mqtt->broker_configured;
+        ms["topic"] = mqtt->topic.c_str();
+        ms["sent"] = mqtt->stats.sent;
+        ms["failed"] = mqtt->stats.failed;
+        ms["rate_limited"] = mqtt->stats.rate_limited;
+        ms["not_ready"] = mqtt->stats.not_ready;
+    }
 
     JsonObject opt = doc["options"].to<JsonObject>();
     JsonArray protocols = opt["protocols"].to<JsonArray>();
@@ -1078,21 +1105,118 @@ int WebApiJson::checkRemoteLogBody(JsonVariantConst body, const SyslogSettings& 
         next.facility = code;
     }
     v = obj["min_level"];
-    if (!v.isUnbound()) {
-        LogLevel l;
-        if (!v.is<const char*>() || !parseLogLevel(v.as<const char*>(), l)) {
-            return sendError(response, 400, "Invalid level");
-        }
-        next.min_level = l;
-    }
+    if (!v.isUnbound() && !parseLevelField(v, next.min_level)) return sendError(response, 400, "Invalid level");
     v = obj["rate"];
-    if (!v.isUnbound()) {
-        if (!v.is<int>() || v.as<int>() < LogOutputFilter::MIN_RATE || v.as<int>() > LogOutputFilter::MAX_RATE) {
-            return sendError(response, 400, "Invalid rate");
-        }
-        next.rate = (uint16_t)v.as<int>();
-    }
+    if (!v.isUnbound() && !parseRateField(v, next.rate)) return sendError(response, 400, "Invalid rate");
     if (next.enabled && next.host.length() == 0) return sendError(response, 400, "Server required to enable syslog");
+    return 0;
+}
+
+int WebApiJson::checkMqttLogBody(JsonVariantConst mqtt, const MqttLogSettings& current, bool broker_configured,
+                                 MqttLogSettings& next, String& response) {
+    next = current;
+    if (!mqtt.is<JsonObjectConst>()) return sendError(response, 400, "Invalid request");
+    JsonObjectConst obj = mqtt.as<JsonObjectConst>();
+    JsonVariantConst v = obj["enabled"];
+    if (!v.isUnbound()) {
+        if (!v.is<bool>()) return sendError(response, 400, "Invalid request");
+        next.enabled = v.as<bool>();
+    }
+    v = obj["min_level"];
+    if (!v.isUnbound() && !parseLevelField(v, next.min_level)) return sendError(response, 400, "Invalid level");
+    v = obj["rate"];
+    if (!v.isUnbound() && !parseRateField(v, next.rate)) return sendError(response, 400, "Invalid rate");
+    if (next.enabled && !broker_configured) return sendError(response, 400, "MQTT broker not configured");
+    return 0;
+}
+
+// --- MQTT broker of the MQTT tab (US-168) ---
+
+String WebApiJson::mqttJson(const MqttSettings& settings, const String& default_base, const MqttStatus& status) {
+    JsonDocument doc;
+    JsonObject m = doc["mqtt"].to<JsonObject>();
+    m["host"] = settings.host.c_str();
+    m["port"] = settings.port;
+    m["username"] = settings.username.c_str();
+    m["has_password"] = settings.password.length() > 0;
+    m["base_topic"] = settings.base_topic.c_str();
+    m["default_base_topic"] = default_base.c_str();
+
+    JsonObject st = doc["status"].to<JsonObject>();
+    st["state"] = mqttStateName(status.state);
+    st["idle_reason"] = mqttIdleReasonName(status.idle_reason);
+    st["broker"] = status.broker.c_str();
+    st["client_id"] = status.client_id.c_str();
+    st["published"] = status.published;
+    st["failed"] = status.failed;
+    st["error"] = status.error.c_str();
+    JsonArray uses = st["uses"].to<JsonArray>();
+    if (status.uses & MQTT_USE_LOG) uses.add("log");
+
+    // By value: ArduinoJson takes a reference (see remoteLogJson)
+    JsonObject limits = doc["limits"].to<JsonObject>();
+    limits["host_max"] = (int)MQTT_HOST_MAX;
+    limits["topic_max"] = (int)MQTT_TOPIC_MAX;
+    limits["user_max"] = (int)MQTT_USER_MAX;
+    limits["password_max"] = (int)MQTT_PASSWORD_MAX;
+
+    std::string out;
+    serializeJson(doc, out);
+    return String(out.c_str());
+}
+
+// {"error":"...","field":"..."}: constant texts, nothing to escape
+static int sendFieldError(String& response, MqttSettingsError e) {
+    response = String("{\"error\":\"") + mqttSettingsErrorText(e) + "\",\"field\":\"" + mqttSettingsErrorField(e) + "\"}";
+    return 400;
+}
+
+int WebApiJson::checkMqttBody(JsonVariantConst body, const MqttSettings& current, MqttSettings& next,
+                              String& response) {
+    next = current;
+    if (!body.is<JsonObjectConst>() || !body["mqtt"].is<JsonObjectConst>()) {
+        return sendError(response, 400, "Invalid request");
+    }
+    JsonObjectConst obj = body["mqtt"].as<JsonObjectConst>();
+
+    JsonVariantConst v = obj["host"];
+    if (!v.isUnbound()) {
+        if (!v.is<const char*>()) return sendFieldError(response, MqttSettingsError::Host);
+        next.host = v.as<const char*>();
+        next.host.trim();
+    }
+    v = obj["port"];
+    if (!v.isUnbound()) {
+        // An integer only: true, 1883.5 or "1883" are rejected
+        if (!v.is<int>() || v.as<int>() < 1 || v.as<int>() > 65535) return sendFieldError(response, MqttSettingsError::Port);
+        next.port = (uint16_t)v.as<int>();
+    }
+    v = obj["base_topic"];
+    if (!v.isUnbound()) {
+        if (!v.is<const char*>()) return sendFieldError(response, MqttSettingsError::BaseTopic);
+        next.base_topic = v.as<const char*>();
+    }
+    v = obj["username"];
+    if (!v.isUnbound()) {
+        if (!v.is<const char*>()) return sendFieldError(response, MqttSettingsError::Username);
+        next.username = v.as<const char*>();
+    }
+    v = obj["password"];
+    String password;
+    if (!v.isUnbound()) {
+        if (!v.is<const char*>()) return sendFieldError(response, MqttSettingsError::Password);
+        password = v.as<const char*>();
+    }
+    v = obj["remove_password"];
+    if (!v.isUnbound()) {
+        if (!v.is<bool>() || (v.as<bool>() && password.length() > 0)) return sendError(response, 400, "Invalid request");
+        if (v.as<bool>()) next.password = "";
+    }
+    // Empty or absent: the saved password stays (as the NUT credentials, US-125)
+    if (password.length() > 0) next.password = password;
+
+    MqttSettingsError e = validateMqttSettings(next);
+    if (e != MqttSettingsError::None) return sendFieldError(response, e);
     return 0;
 }
 

@@ -3455,6 +3455,61 @@ body.auth-page {
     .rlog-form .form-actions .btn { justify-content: center; }
 }
 
+/* --- US-168: MQTT tab and MQTT section of Remote logging (docs/mockups/US-168/mqtt.css) --- */
+/* Broker form on the .rlog-fields grid: Username and Password half each, Base topic full width */
+.rlog-fields .half { grid-column: span 2; }
+.rlog-fields .full { grid-column: 1 / -1; }
+/* Password inside a .set-field: same metrics as the text inputs, room for the eye */
+.set-field input[type="password"] {
+    width: 100%;
+    padding: 0.5rem 2.6rem 0.5rem 0.7rem;
+    font-size: 0.85rem;
+}
+.set-field.has-eye input[type="text"] { padding-right: 2.6rem; }
+.set-field .btn-icon {
+    top: 50%;
+    right: 0.35rem;
+    transform: translateY(-50%);
+}
+.form-group .nut-hint { margin-top: 0; line-height: 1.45; }
+.nut-hint code { color: var(--text-primary); font-family: var(--font-mono); overflow-wrap: anywhere; }
+/* "Used by": one entry per use of the shared client */
+.mqtt-uses {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 1rem;
+    margin: 0;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+}
+.mqtt-uses-label { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 1px; }
+.mqtt-use { display: inline-flex; align-items: center; gap: 0.45rem; }
+.mqtt-use .status-indicator { width: 7px; height: 7px; }
+.mqtt-uses .none { color: rgba(138, 155, 179, 0.55); }
+/* Read-only topic in the status grid: the value, and where to change it */
+.link-kv dd.topic { flex-direction: column; align-items: flex-start; gap: 0.2rem; }
+.link-kv dd.topic .main { white-space: normal; overflow-wrap: anywhere; }
+.link-kv dd.topic .sub .inline-link { font-size: inherit; }
+.link-kv dd .sub { white-space: normal; }
+/* Remote logging, MQTT section without a broker: note with the link to the tab */
+.rlog-note { align-items: center; }
+.rlog-note .btn { margin-left: auto; flex-shrink: 0; padding: 0.4rem 0.85rem; font-size: 0.72rem; }
+.rlog-form.is-disabled .rlog-fields { opacity: 0.45; }
+/* .link-status and .auto-refresh set display:flex: [hidden] needs explicit rules */
+.link-status[hidden] { display: none; }
+.syslog-chip[hidden] { display: none; }
+@media (max-width: 1180px) {
+    .rlog-fields .half { grid-column: span 1; }
+}
+@media (max-width: 768px) {
+    .rlog-fields .half,
+    .rlog-fields .full { grid-column: auto; }
+    .rlog-note { flex-wrap: wrap; }
+    .rlog-note .btn { width: 100%; margin-left: 0; justify-content: center; }
+}
+
 /* --- Network page: Ethernet module (W5500) section (US-126, docs/mockups/US-126/w5500.css) --- */
 /* Wire colours: the usual jumper colours of a breadboard, one per signal. They make the six
    fields readable at a glance and match what the user sees on the module's header. */
