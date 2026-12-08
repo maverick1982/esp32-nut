@@ -133,6 +133,7 @@ void test_megatec_command_strings(void) {
 }
 
 void test_command_without_preprocess_ignores_the_value(void) {
+    // megatec_testing answers "" to Q, C, TL, T, CT (the commands with no reply)
     Run r(QX_MEGATEC, MEGATEC_TESTING);
     TEST_ASSERT_TRUE(r.start());
     r.t.override("S00R0000\r", "");
@@ -508,6 +509,7 @@ static std::string joined(const std::vector<std::string>& v) {
 
 static const QxTesting* testingOf(const QxSubdriver* sub) {
     if (sub == &QX_VOLTRONIC) return VOLTRONIC_TESTING;
+    if (sub == &QX_VOLTRONIC_QS_HEX) return VOLTRONIC_QS_HEX_TESTING;
     if (sub == &QX_MUSTEK) return MUSTEK_TESTING;
     if (sub == &QX_MEGATEC_OLD) return MEGATEC_OLD_TESTING;
     if (sub == &QX_MEGATEC) return MEGATEC_TESTING;
@@ -528,17 +530,20 @@ void test_commands_of_every_ported_protocol(void) {
     // unskipped by the alarm control capability of its testing table (QFLAG 'a'). Its outlet
     // and bypass commands are not in the catalog
     const std::string voltronic = std::string("beeper.enable,beeper.disable,") + expected;
+    // Voltronic-QS-Hex has no test.battery.* rows or ups.delay.* rows, so QxControl offers its
+    // six instant commands.
+    const char* hex = "beeper.toggle,load.off,load.on,shutdown.return,shutdown.stayoff,shutdown.stop";
     int n = 0;
     for (const QxSubdriver* const* s = QX_SUBDRIVER_LIST; *s; s++, n++) {
         const QxTesting* table = testingOf(*s);
         TEST_ASSERT_NOT_NULL_MESSAGE(table, (*s)->name);
         Ctl c(**s, table);
         TEST_ASSERT_TRUE_MESSAGE(c.start(), (*s)->name);
-        TEST_ASSERT_EQUAL_STRING_MESSAGE(*s == &QX_VOLTRONIC ? voltronic.c_str() : expected,
-                                         joined(c.names()).c_str(), (*s)->name);
+        const char* want = *s == &QX_VOLTRONIC ? voltronic.c_str() : *s == &QX_VOLTRONIC_QS_HEX ? hex : expected;
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(want, joined(c.names()).c_str(), (*s)->name);
         c.checkNoHid();
     }
-    TEST_ASSERT_EQUAL(8, n);
+    TEST_ASSERT_EQUAL(9, n);
 }
 
 void test_commands_of_the_fallbacks(void) {
