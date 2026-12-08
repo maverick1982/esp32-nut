@@ -1,0 +1,49 @@
+schema: archetipo/spec/v2
+code: US-166
+title: Report descriptor completo per EcoFlow 3746:ffff, lunghezza più lunga tra descriptor HID e descriptor di configurazione come NUT (#195)
+epic:
+  code: EP-001
+  title: Gestione USB Host
+priority: MEDIUM
+points: 3
+status: TODO
+body: |
+  #### US-166: Report descriptor completo per EcoFlow 3746:ffff, lunghezza più lunga tra descriptor HID e descriptor di configurazione come NUT (#195)
+
+  **Epic:** EP-001 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente di un EcoFlow River 3 Plus (awdark nella #195, ESP32-S3 con v1.21.0),
+  voglio che la scheda legga il report descriptor HID completo,
+  in modo che il driver veda tutti i report che l'UPS dichiara, come NUT da `09240dc`, e non un descriptor che si interrompe a metà del report 7.
+
+  **Dimostrazione**
+  - **Test nativi:** una funzione pura riceve le due lunghezze, quella del descriptor HID chiesto con GET_DESCRIPTOR (0x21, metodo 1) e `wReportDescriptorLength` del descriptor di configurazione (metodo 2), più VID/PID. Restituisce le lunghezze da provare in ordine, come `libusb1.c`:
+    - 3746:ffff con lunghezze diverse: prima la più lunga, poi la più corta;
+    - lunghezze uguali: una sola;
+    - un metodo fallito: solo l'altro;
+    - altri dispositivi: invariati.
+  - **Sulla scheda (Eaton 3S):** il descriptor, i valori serviti e l'export USB Diagnostics restano quelli di prima, senza errori nuovi nel System Log.
+  - **Dal reporter:** con un firmware di prova (`test_fix_issue_195_v1.zip`) l'export del River 3 Plus mostra la lunghezza dei due metodi e un descriptor lungo almeno 376 byte, con le collection chiuse. Il driver serve almeno i valori di oggi.
+
+  **Criteri di Accettazione**
+  - [ ] Per 3746:ffff, all'enumerazione la scheda legge anche il descriptor HID dell'interfaccia (GET_DESCRIPTOR tipo 0x21, 9 byte) e ne ricava la lunghezza del report descriptor (byte 7-8). La modifica allo stack vendorizzato è marcata come deviazione `[esp32-nut, issue 195]`.
+  - [ ] Se le due lunghezze differiscono, la scheda chiede prima il report descriptor con la più lunga. Se la richiesta fallisce, riprova con la più corta (`rdlens[]` di `libusb1.c`). Una risposta più corta del richiesto è accettata con la lunghezza ricevuta, come fa oggi.
+  - [ ] Gli altri dispositivi continuano a usare solo `wReportDescriptorLength`, senza la richiesta in più e con lo stesso descriptor di oggi.
+  - [ ] Nessuna lunghezza oltre `HID_MAX_REPORT_DESC_LEN` (2048): se la più lunga lo supera, si passa alla più corta.
+  - [ ] Il System Log (DEBUG) e l'export USB Diagnostics riportano le due lunghezze e quella usata.
+  - [ ] Test scritti prima del codice: la funzione pura dell'ordine delle lunghezze, con tutti i casi della Dimostrazione e il limite di 2048 byte.
+  - [ ] Regressione: suite nativa completa ed e2e verdi; fixture di record/replay senza differenze nei valori serviti.
+  - [ ] Prova sull'Eaton 3S riportata nella spec prima di dare il firmware di prova al reporter.
+
+  **Assunzioni**
+  - **Origine:** issue #195 (2026-12-07). Analisi in `docs/tracking/issues/issue-195.md`. I due export del reporter hanno un descriptor identico di 376 byte, che finisce con una usage senza main item e con le collection aperte.
+  - **Non verificato:** non sappiamo se i 376 byte siano il valore di `wReportDescriptorLength` o una risposta corta, né quanto valga la lunghezza del metodo 1. Lo dirà l'export del firmware di prova.
+  - **Non verificato:** il contenuto della parte mancante. La spec non promette `ups.load` né `ups.realpower`. Se la parte mancante dichiara usage nuove, mapparle è una spec a parte.
+  - **Fuori ambito:** carico e potenza via porta CDC (`ecoflow-hid-aux-cdc.c`), da valutare solo dopo che una release ufficiale di NUT la includerà.
+  - **ADR:** rispetta ADR 0003 (fedeltà a `libusb1.c` `09240dc`) e ADR 0010 (scelta delle lunghezze in un'unità pura, trasporto in un adattatore sottile). Tocca ADR 0007/0008: deviazione marcata nello stack vendorizzato, con la richiesta in più fatta durante l'enumerazione, senza toccare richieste in volo.
+  - **Verifica sul guasto reale:** non riproducibile senza il River 3 Plus. La verifica finale è il firmware di prova del reporter.
+history:
+  - status: TODO
+    at: "2026-12-08T08:32:17Z"
