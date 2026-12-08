@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32 NUT Server | Config (US-167 mockup)</title>
+    <link rel="icon" type="image/x-icon" href="favicon.ico">
+    <!-- Local copy of data/www/bundle.css as of v1.22.0 (tokens, fonts, sidebar, panels, telemetry) -->
+    <link rel="stylesheet" href="bundle.css">
+    <!-- New classes introduced by US-167 (mobile bar and menu panel) -->
+    <link rel="stylesheet" href="menu.css">
+</head>
+
+<body>
+    <div class="app-container">
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="brand-icon">
+                    <img src="logo.png" alt="Logo">
+                </div>
+                <div class="brand-name">ESP32-NUT <span id="fw-version">v1.22.0</span></div>
+            </div>
+
+            <!-- US-167: copies of the Wi-Fi and UPS indicators, mobile only; the readable status is in the menu -->
+            <div class="bar-status" aria-hidden="true">
+                <span class="bar-dot"><span class="status-indicator warning" id="bar-ind-wifi"></span>NET</span>
+                <span class="bar-dot"><span class="status-indicator warning" id="bar-ind-ups"></span>UPS</span>
+            </div>
+
+            <!-- US-167: opens the menu panel below 768 px -->
+            <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Menu" aria-expanded="false"
+                aria-controls="sidebar-menu">
+                <svg class="icon-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+                <svg class="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+            </button>
+
+            <!-- US-167: tabs, status and session; a panel on mobile, no box on desktop -->
+            <div class="sidebar-menu" id="sidebar-menu">
+                <nav class="tabs">
+                    <button class="tab active" data-target="ups">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+                        </svg>
+                        UPS Telemetry
+                    </button>
+                    <button class="tab" data-target="commands">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polyline points="4 17 10 11 4 5" />
+                            <line x1="12" y1="19" x2="20" y2="19" />
+                        </svg>
+                        UPS Commands
+                    </button>
+                    <button class="tab" data-target="settings">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <line x1="4" y1="21" x2="4" y2="14" />
+                            <line x1="4" y1="10" x2="4" y2="3" />
+                            <line x1="12" y1="21" x2="12" y2="12" />
+                            <line x1="12" y1="8" x2="12" y2="3" />
+                            <line x1="20" y1="21" x2="20" y2="16" />
+                            <line x1="20" y1="12" x2="20" y2="3" />
+                            <line x1="1" y1="14" x2="7" y2="14" />
+                            <line x1="9" y1="8" x2="15" y2="8" />
+                            <line x1="17" y1="16" x2="23" y2="16" />
+                        </svg>
+                        UPS Settings
+                    </button>
+                    <button class="tab" data-target="network">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="16" y="16" width="6" height="6" rx="1" />
+                            <rect x="2" y="16" width="6" height="6" rx="1" />
+                            <rect x="9" y="2" width="6" height="6" rx="1" />
+                            <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8" />
+                        </svg>
+                        Network
+                    </button>
+                    <button class="tab" data-target="nut">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+                            <path d="M8 21h8M12 17v4" />
+                        </svg>
+                        NUT Server
+                    </button>
+                    <button class="tab" data-target="board">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="4" y="4" width="16" height="16" rx="2" />
+                            <rect x="9" y="9" width="6" height="6" />
+                            <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
+                        </svg>
+                        Board Settings
+                    </button>
+                    <button class="tab" data-target="weblogin">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
+                            <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
+                        </svg>
+                        Web Login
+                    </button>
+                    <button class="tab" data-target="logs">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M4 6h16M4 12h16M4 18h16" />
+                        </svg>
+                        System Logs
+                    </button>
+                    <button class="tab" data-target="ota">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" />
+                        </svg>
+                        Firmware OTA
+                    </button>
+                </nav>
+
+                <div class="system-status dual">
+                    <div class="status-item">
+                        <div class="status-indicator success" id="ind-wifi"></div>
+                        <span id="lbl-wifi">Wi-Fi: Connected</span>
+                    </div>
+                    <div class="status-item">
+                        <div class="status-indicator success" id="ind-ups"></div>
+                        <span id="lbl-ups">UPS: Connected</span>
+                    </div>
+                    <div class="status-item status-link" id="status-time" role="button" tabindex="0">
+                        <div class="status-indicator success" id="ind-time"></div>
+                        <span id="lbl-time">Time: 2026-12-08 10:42 CET</span>
+                    </div>
+                    <div class="status-item" id="status-uptime">
+                        <div class="status-indicator off"></div>
+                        <span id="lbl-uptime">Uptime: 3d 04:17</span>
+                    </div>
+                </div>
+
+                <div class="sidebar-session" id="sidebar-session">
+                    <div class="session-user" title="Signed in user">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2" />
+                            <circle cx="12" cy="7" r="4" />
+                        </svg>
+                        <span id="session-username">admin</span>
+                    </div>
+                    <button type="button" class="btn btn-outline btn-logout" id="btn-logout">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" />
+                            <polyline points="16 17 21 12 16 7" />
+                            <line x1="21" y1="12" x2="9" y2="12" />
+                        </svg>
+                        Log out
+                    </button>
+                    <button type="button" class="btn btn-outline btn-logout btn-logout-all" id="btn-logout-all">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="2" y="3" width="20" height="14" rx="2" />
+                            <line x1="8" y1="21" x2="16" y2="21" />
+                            <line x1="12" y1="17" x2="12" y2="21" />
+                        </svg>
+                        Log out of all devices
+                    </button>
+                </div>
+            </div>
+        </aside>
+
+        <main class="content-area" id="content-area">
+            <header class="topbar">
+                <h1 class="page-title">UPS Telemetry</h1>
+                <div class="device-id">ID: <span>esp32-nut-a1b2c3</span></div>
+            </header>
+
+            <div class="tab-content active" id="content-ups">
+                <div class="panel ups-panel">
+                    <div class="panel-header">
+                        <h2>Real-Time Data Feed</h2>
+                        <div class="tm-head-meta">
+                            <div class="polling-indicator">
+                                <span class="pulse-dot"></span> Live
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="metrics-grid">
+                        <div class="metric-card highlight">
+                            <div class="metric-label">UPS Status</div>
+                            <div class="metric-value status-online">ONLINE</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label">Battery Charge</div>
+                            <div class="metric-value"><span>100</span><span class="unit">%</span></div>
+                            <div class="progress-bar-container">
+                                <div class="progress-bar" style="width: 100%"></div>
+                            </div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label">UPS Load</div>
+                            <div class="metric-value"><span>23</span><span class="unit">%</span></div>
+                            <div class="progress-bar-container">
+                                <div class="progress-bar load" style="width: 23%"></div>
+                            </div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label">Real Power</div>
+                            <div class="metric-value"><span>104</span><span class="unit">W</span></div>
+                        </div>
+                    </div>
+
+                    <div class="details-table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Parameter</th>
+                                    <th>Value</th>
+                                    <th>Description</th>
+                                </tr>
+                            </thead>
+                            <tbody id="ups-table-body"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Mockup only: the other tabs show a placeholder page -->
+            <div class="tab-content" id="content-other">
+                <div class="panel">
+                    <div class="panel-header">
+                        <h2 id="other-title">Page</h2>
+                    </div>
+                    <p style="color: var(--text-secondary); font-size: 0.85rem;">Page content unchanged by US-167.</p>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+
+</html>

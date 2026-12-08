@@ -1,0 +1,160 @@
+schema: archetipo/plan/v2
+spec_code: US-167
+body: "---\ntype: plan\ntitle: \"US-167: Menu a scomparsa (hamburger) nella Web UI su smartphone, con barra fissa in alto — Piano di implementazione\"\ndescription: \"Piano di implementazione per US-167\"\ntags: [plan, implementation, US-167]\n---\n# US-167: Menu a scomparsa (hamburger) nella Web UI su smartphone, con barra fissa in alto — Piano di implementazione\n\n**Generato da:** ARchetipo Planning Team\n**Data:** 2026-12-08\n\n---\n\n## Spec\n\n**Epic:** EP-002 — Connettività di Rete e Configurazione\n**Priorità:** MEDIUM | **Punti:** 3\n\n**User Story**\nCome utente che controlla l'UPS dal telefono, voglio che il menu della Web UI stia in un pulsante hamburger su una barra compatta fissa in alto, invece di occupare la parte alta della pagina, in modo da vedere subito i dati e le impostazioni della pagina aperta e raggiungere il menu da qualsiasi punto della pagina.\n\n**Criteri di Accettazione**\nVedi la spec US-167 (13 criteri: barra ≤ 64 px, barra fissa, salti a sezione visibili, pallini allineati, apertura/chiusura, menu scorrevole a 375×667, ARIA e focus, sessione, navigazione invariata, niente scroll orizzontale, desktop invariato, test prima del codice, embed e build).\n\n---\n\n## Soluzione tecnica\n\nSolo Web UI (`data/www/index.html`, `data/www/bundle.css`, `data/www/bundle.js`), nessun asset nuovo: il firmware serve già questi tre file, quindi nessuna rotta nuova in `src/network/` (errore del primo giro di US-042 con `mobile.css`). Nessuna ADR toccata.\n\n- **La barra è già fissa per costruzione.** `body` e `.app-container` sono alti `100vh` con `overflow: hidden`; scorre solo `.content-area` (`overflow-y: auto`). Su mobile `.app-container` è una colonna: oggi la sidebar (356 px a 390×844) resta sempre in alto e il contenuto scorre nei 488 px restanti. Basta ridurre la sidebar a una barra di altezza fissa (`--mobile-bar-height: 56px`): resta in alto senza `position: fixed`, il contenuto inizia subito sotto e i `scrollIntoView` esistenti (`#time-section`, `#remote-log`, righe del log) agiscono dentro `.content-area`, quindi non finiscono dietro la barra. Niente `scroll-margin` da aggiungere.\n- **Mockup approvato.** `docs/mockups/US-167/` è il riferimento visivo e di markup: `screen.html` (markup della sidebar), `menu.css` (le regole nuove, già scritte nella forma da portare in `bundle.css`), `app.js` (comportamento del menu e copia dei pallini). Scelte emerse dal mockup: versione sotto il nome (su una riga veniva tagliata a 390 px), pallini in una pillola con le etichette `NET` e `UPS` (`NET` perché sulle schede Ethernet l'indicatore è la rete cablata), icona ☰ che diventa ✕ a menu aperto con bordo `--accent`, velo scuro sul contenuto sotto il pannello ottenuto con l'ombra del pannello (nessun elemento in più, barra non scurita), pannello opaco (`#080c12`: a 0.97 il titolo della pagina traspariva). Misure del mockup: barra 56 px, pannello aperto 415 px con sessione (sta anche a 375×667), nessuno scroll orizzontale, desktop invariato.\n- **Markup.** In `<aside class=\"sidebar\">`, dopo `.brand`: un `<div class=\"bar-status\" aria-hidden=\"true\">` con due `<span class=\"bar-dot\">` che contengono `<span class=\"status-indicator warning\" id=\"bar-ind-wifi\">` + `NET` e `<span class=\"status-indicator warning\" id=\"bar-ind-ups\">` + `UPS`; poi un `<button type=\"button\" class=\"menu-toggle\" id=\"menu-toggle\" aria-label=\"Menu\" aria-expanded=\"false\" aria-controls=\"sidebar-menu\">` con due SVG `aria-hidden`: `.icon-open` (tre linee) e `.icon-close` (✕). Markup esatto in `docs/mockups/US-167/screen.html`. `nav.tabs`, `.system-status` e `#sidebar-session` vanno dentro un nuovo `<div class=\"sidebar-menu\" id=\"sidebar-menu\">`. I pallini sono `aria-hidden`: lo stato completo, leggibile, è nel menu.\n- **Desktop invariato.** Fuori dalla media query: `.sidebar-menu { display: contents; }` (i figli restano flex item di `.sidebar` come oggi), `.menu-toggle, .bar-status { display: none; }`. `e2e/sidebar-layout.spec.ts` (US-083) misura sidebar, logo, tab, Log out e deve passare senza modifiche.\n- **Mobile (`@media (max-width: 768px)`, blocco US-042 in `bundle.css` ~riga 1326).** `.sidebar`: riga flex, `align-items: center`, `height: var(--mobile-bar-height)`, `flex-shrink: 0`, `padding: 0 1rem`, `position: relative`, `border-bottom` come oggi. `.brand`: `padding: 0`, `flex: 1`, `justify-content: flex-start`, `min-width: 0`; `.brand-icon` 34×34; `.brand-name` 1rem con ellissi, versione (`.brand-name span`) su una seconda riga a 0.62rem. `.bar-status`: pillola flex con bordo `--bg-panel-border`, etichette mono 0.62rem, pallini 7 px. `.menu-toggle`: 44×44 px, bordo `--bg-panel-border`; a menu aperto colore e bordo `--accent` con alone, `.icon-open` nascosta e `.icon-close` visibile; `:focus-visible` come `.status-link`. `.sidebar-menu`: `display: none; position: absolute; top: 100%; left: 0; right: 0; max-height: calc(100vh - var(--mobile-bar-height)); overflow-y: auto; overscroll-behavior: contain;` sfondo opaco `#080c12`, bordo inferiore `rgba(0, 240, 255, 0.25)`, `padding: 1rem 0 1.25rem`, `box-shadow: 0 100vmax 0 100vmax rgba(2, 4, 8, 0.55)` (velo sul contenuto sotto il pannello), `z-index: 20`. `.sidebar.menu-open .sidebar-menu { display: flex; flex-direction: column; }` con una breve animazione di discesa (0.18 s), disattivata con `prefers-reduced-motion`. `.sidebar-menu .tabs { flex-grow: 0; }`. Valori esatti in `docs/mockups/US-167/menu.css`. Le regole mobile esistenti di `.tabs` (due colonne), `.system-status.dual` e `.sidebar-session` restano e valgono dentro il pannello.\n- **JS (`bundle.js`, nuova sezione `// US-167: mobile menu`, subito dopo la logica dei tab ~riga 312).** Una funzione `setMenuOpen(open, restoreFocus)` che commuta la classe `menu-open` su `.sidebar` e `aria-expanded` sul pulsante; se `restoreFocus` riporta il focus al pulsante. Ascoltatori: click sul pulsante (toggle, focus al pulsante alla chiusura); click su ogni `.tab` (chiude, senza spostare il focus; copre anche la riga Time e i link `data-goto`, che passano da `tab.click()`); `keydown` Escape sul documento quando aperto (chiude e riporta il focus); `pointerdown` sul documento con target fuori da `#sidebar-menu` e da `#menu-toggle` (chiude). Gli ascoltatori non controllano la larghezza: sopra 768 px il pulsante non è visibile e il pannello è `display: contents`, quindi la classe non ha effetto.\n- **Pallini.** Una funzione `mirrorIndicator(sourceId, targetId)` copia `className` da `#ind-wifi` / `#ind-ups` a `#bar-ind-wifi` / `#bar-ind-ups` all'avvio e a ogni cambio, con un `MutationObserver` su `attributes: ['class']`. I quattro punti che aggiornano gli indicatori (`startNetRestartCountdown`, fetch di `/api/system-status` e suo errore, `runRestartCountdown`) restano intatti: niente logica duplicata.\n- **Fuori ambito.** `login.html`, `update.html` (senza sidebar); la differenza `100vh`/barra dell'indirizzo di Safari iOS (comportamento di oggi, non toccato).\n\n---\n\n## Strategia di test\n\nTest scritti prima del codice in `e2e/responsive.spec.ts` (Playwright, `serveIndex` di `e2e/support/webui.ts`), con le API mockate come in `e2e/sidebar-layout.spec.ts` (`/api/system-status` con Wi-Fi e UPS connessi, `/api/auth/status` con sessione `admin`, così la riga di Log out è presente). Non c'è logica decisionale da testare in nativo: la modifica è solo presentazione e interazione della Web UI.\n\n- Regressione desktop: `e2e/sidebar-layout.spec.ts` (US-083) passa senza modifiche; a 1280 px `#menu-toggle` e `.bar-status` non sono visibili.\n- I due test da telefono esistenti (`remote-logging.spec.ts`, `time-settings.spec.ts`) cliccano i tab con `dispatchEvent('click')` e devono restare verdi con i tab nel pannello chiuso.\n- Suite e2e completa (`npm run e2e`) verde; build `pio run -e esp32-s3-standard` dopo `python scripts/embed_web.py`.\n\n### Test E2E — Simulazione utente\n\n**Framework:** Playwright (`playwright.config.ts`, `e2e/`)\n**Video demo:** sì, la Dimostrazione è visibile (registrato poi da `archetipo-review`, non durante l'implementazione)\n\n| Scenario | Flusso utente |\n|---|---|\n| Barra compatta | 390×844: `.sidebar` alta ≤ 64 px, `.content-area` inizia a ≤ 64 px; logo, nome con versione, pallini e `#menu-toggle` visibili; `nav.tabs` non visibile |\n| Barra fissa | 390×844, Board Settings: scroll di `.content-area` in fondo; `.sidebar` ancora a top 0 e `#menu-toggle` visibile e cliccabile |\n| Apri e scegli | tocco su `#menu-toggle` → `aria-expanded=true`, tab, riga di stato e Log out visibili; tocco su \"NUT Server\" → pannello chiuso, `#content-nut` attivo, titolo \"NUT Server\", URL `#nut` |\n| Chiusure | Esc → chiuso, focus su `#menu-toggle`; secondo tocco sul pulsante → chiuso; tocco sul contenuto fuori dal pannello → chiuso; tocco sulla riga Time → chiuso e Board Settings aperto |\n| ARIA | `#menu-toggle` ha nome accessibile \"Menu\", `aria-controls=sidebar-menu`, `aria-expanded` segue lo stato |\n| Pallini | con `/api/system-status` connesso, `#bar-ind-wifi` e `#bar-ind-ups` hanno la stessa classe di `#ind-wifi` e `#ind-ups` (`success`); cambiando la risposta mockata a disconnesso, la classe segue al poll successivo |\n| Menu lungo | 375×667 con sessione: pannello aperto, `#btn-logout-all` interamente dentro la viewport (il pannello è alto ~415 px e ci sta); 360×480: il pannello scorre (`scrollHeight > clientHeight`) e dopo `scrollIntoViewIfNeeded` `#btn-logout-all` è interamente dentro la viewport |\n| Niente scroll orizzontale | 375×812, menu chiuso e aperto: `scrollWidth ≤ clientWidth` del documento |\n| Desktop | 1280×720: `#menu-toggle` e `.bar-status` non visibili, `nav.tabs` visibile |\n\n---\n\n> \U0001F3A8 I mockup di questa spec sono in `docs/mockups/US-167/`\n\n_Piano generato con ARchetipo Planning — 2026-12-08, aggiornato col mockup lo stesso giorno_\n"
+tasks:
+  - id: TASK-01
+    title: Test e2e del menu mobile in responsive.spec.ts (devono fallire)
+    type: Test
+    status: TODO
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** descrivere con Playwright tutti i criteri di US-167 prima del codice.
+
+      **Leggi:** `e2e/responsive.spec.ts`, `e2e/sidebar-layout.spec.ts` (mock di `/api/system-status`, `/api/auth/status`, `/api/config`, `/api/ups-vars`, `/api/board`), `e2e/support/webui.ts` (`serveIndex`), il piano (tabella degli scenari).
+
+      **Modifica:** estendi `e2e/responsive.spec.ts` con un `test.describe('Mobile menu (US-167)')` e i mock in `beforeEach` (sessione `admin` autenticata, Wi-Fi e UPS connessi). Mantieni il test esistente.
+
+      **Passi:**
+      1. Scrivi gli scenari della tabella del piano: barra compatta (390×844), barra fissa dopo lo scroll di `.content-area` in Board Settings, apri e scegli un tab (pannello chiuso, `#content-nut` attivo, titolo, URL `#nut`), chiusure (Esc con focus su `#menu-toggle`, secondo tocco, tocco fuori, riga `#status-time`), ARIA (`getByRole('button', { name: 'Menu' })`, `aria-controls`, `aria-expanded`), pallini allineati alla classe di `#ind-wifi`/`#ind-ups` e al loro cambio, menu lungo (375×667: `#btn-logout-all` nella viewport; 360×480: il pannello scorre fino a `#btn-logout-all`), niente scroll orizzontale a 375×812 con menu chiuso e aperto, desktop 1280×720 senza `#menu-toggle` e `.bar-status`.
+      2. Usa `test.use({ viewport })` per gruppo di viewport. Attendi i dati (`#lbl-wifi` con "Connected", `#sidebar-session` attaccato) prima di misurare.
+      3. Esegui `npx playwright test e2e/responsive.spec.ts`.
+
+      **Verifica:** i nuovi test falliscono perché `#menu-toggle`, `.bar-status`, `#sidebar-menu` non esistono e la sidebar è alta ~450 px; il test esistente resta verde.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - `e2e/responsive.spec.ts` — nuovi test del menu mobile
+
+      ## Criteri di Completamento
+      - [ ] Ogni scenario della tabella del piano ha almeno un test
+      - [ ] I nuovi test falliscono per l'assenza del menu (non per errori di sintassi o mock mancanti)
+      - [ ] Il test esistente "should display mobile layout and prevent horizontal scroll" resta verde
+  - id: TASK-02
+    title: Markup della barra e del pannello in index.html, desktop invariato
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** aggiungere pulsante, pallini e wrapper del pannello senza cambiare la sidebar desktop.
+
+      **Leggi:** `data/www/index.html` righe 17-180 (sidebar), `data/www/bundle.css` righe 113-230 (sidebar, brand, tabs, status) e 296-310 (US-083), sezione "Soluzione tecnica" del piano (Markup, Desktop invariato).
+
+      **Modifica:**
+      1. In `index.html`, dopo `.brand`, copia da `docs/mockups/US-167/screen.html` il blocco `.bar-status` (due `.bar-dot` con `#bar-ind-wifi` + `NET` e `#bar-ind-ups` + `UPS`, `aria-hidden="true"`) e il `<button id="menu-toggle">` (`aria-label="Menu"`, `aria-expanded="false"`, `aria-controls="sidebar-menu"`, SVG `.icon-open` a tre linee e `.icon-close` a ✕, entrambi `aria-hidden`), con i loro commenti `<!-- US-167: ... -->`. Non copiare i valori di esempio del mockup (versione, stati, utente).
+      2. Racchiudi `nav.tabs`, `.system-status` e `#sidebar-session` in `<div class="sidebar-menu" id="sidebar-menu">`.
+      3. In `bundle.css`, vicino alle regole della sidebar: `.sidebar-menu { display: contents; }` e `.menu-toggle, .bar-status { display: none; }` con un commento US-167.
+
+      **Verifica:** `npx playwright test e2e/sidebar-layout.spec.ts e2e/responsive.spec.ts`: sidebar-layout verde senza modifiche; in responsive passa il caso desktop, gli altri falliscono ancora.
+
+      **Bloccanti:** se `display: contents` cambia una misura di sidebar-layout, fermati e riporta quale selettore cambia.
+
+      ## File Coinvolti
+      - `data/www/index.html` — pulsante, pallini, wrapper `#sidebar-menu`
+      - `data/www/bundle.css` — regole di base (desktop) di wrapper, pulsante e pallini
+
+      ## Criteri di Completamento
+      - [ ] `e2e/sidebar-layout.spec.ts` verde senza modifiche
+      - [ ] A 1280 px `#menu-toggle` e `.bar-status` non sono visibili
+      - [ ] Nessun id o classe esistente rinominato
+  - id: TASK-03
+    title: Barra compatta e pannello del menu nel CSS mobile
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** sotto 768 px la sidebar diventa una barra di 56 px e il menu un pannello a discesa.
+
+      **Leggi:** `docs/mockups/US-167/menu.css` (regole approvate, da portare così come sono), `docs/mockups/US-167/index.html` (le cinque schermate, per il confronto visivo), `data/www/bundle.css` blocco `@media (max-width: 768px)` di US-042 (~riga 1326) e quello di `.sidebar-session` (~riga 2234), sezione "Mobile" del piano.
+
+      **Modifica:** porta in `bundle.css` le regole mobile di `docs/mockups/US-167/menu.css`: nel blocco mobile di US-042 sostituisci le regole di `.sidebar` e `.brand` (nel mockup erano sovrascritte a cascata, qui vanno al loro posto, senza duplicati) e aggiungi quelle nuove, con il blocco `prefers-reduced-motion`. In sintesi:
+      - variabile `--mobile-bar-height: 56px` (in `:root` o nel blocco);
+      - `.sidebar`: riga flex centrata, altezza fissa, `flex-shrink: 0`, `padding: 0 1rem`, `position: relative`, `border-bottom` invariato;
+      - `.brand` senza padding, `flex: 1`, allineato a sinistra, `min-width: 0`; `.brand-icon` 34×34; `.brand-name` 1rem con ellissi e versione su una seconda riga;
+      - `.bar-status` a pillola con etichette `NET`/`UPS`; `.menu-toggle` 44×44 px, `:focus-visible` come `.status-link`, con `.sidebar.menu-open` colore `--accent` e icona ✕;
+      - `.sidebar-menu` nascosto, assoluto sotto la barra, `max-height: calc(100vh - var(--mobile-bar-height)); overflow-y: auto; overscroll-behavior: contain;` sfondo opaco `#080c12`, velo sul contenuto con `box-shadow: 0 100vmax 0 100vmax rgba(2, 4, 8, 0.55)`, `z-index: 20`;
+      - `.sidebar.menu-open .sidebar-menu { display: flex; }` con l'animazione `menu-drop`; `.sidebar-menu .tabs { flex-grow: 0; }`.
+      Lascia le regole mobile di `.tabs`, `.tab`, `.system-status.dual`, `.sidebar-session`. Commenti in inglese che citano US-167.
+
+      **Verifica:** `npx playwright test e2e/responsive.spec.ts`: passano barra compatta, barra fissa, niente scroll orizzontale a menu chiuso e desktop; aprendo a mano la classe `menu-open` (DevTools) il pannello si vede e scorre. `e2e/sidebar-layout.spec.ts` verde.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - `data/www/bundle.css` — blocco mobile della sidebar
+
+      ## Criteri di Completamento
+      - [ ] A 390×844 `.sidebar` alta ≤ 64 px e `.content-area` inizia sotto la barra
+      - [ ] Dopo lo scroll di `.content-area` la barra resta a top 0
+      - [ ] Con `menu-open` il pannello copre il contenuto e scorre fino a `#btn-logout-all` a 360×480
+      - [ ] A 390×844 l'aspetto corrisponde alle schermate di `docs/mockups/US-167/index.html` (barra, pillola, pannello, velo)
+      - [ ] `e2e/sidebar-layout.spec.ts` verde
+  - id: TASK-04
+    title: Apertura, chiusura e pallini del menu in bundle.js
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** il pulsante apre e chiude il pannello, che si chiude anche su tab, Esc e tocco fuori; i pallini seguono gli indicatori.
+
+      **Leggi:** `docs/mockups/US-167/app.js` (`setMenuOpen`, ascoltatori e `mirrorIndicator` già provati nel mockup; da portare senza la parte di dati di esempio, dei tab finti e dei parametri URL), `data/www/bundle.js` righe 234-312 (cambio tab, cronologia), 3634-3665 (riga Time), i punti che aggiornano `#ind-wifi`/`#ind-ups` (~1768, ~3705, ~3759, ~4701) solo per capire il formato della classe; sezione "JS" e "Pallini" del piano.
+
+      **Modifica:** nuova sezione `// US-167: mobile menu` subito dopo l'ascoltatore `popstate` (~riga 312):
+      1. `setMenuOpen(open, restoreFocus)`: classe `menu-open` su `.sidebar`, `aria-expanded` su `#menu-toggle`, focus al pulsante se `restoreFocus`.
+      2. Ascoltatori: click su `#menu-toggle` (toggle; alla chiusura focus al pulsante); click su ogni `.tab` (chiude, focus non spostato); `keydown` `Escape` sul documento se aperto (chiude, focus al pulsante); `pointerdown` sul documento con target fuori da `#sidebar-menu` e `#menu-toggle` (chiude).
+      3. `mirrorIndicator(sourceId, targetId)`: copia `className` all'avvio e a ogni mutazione dell'attributo `class` (`MutationObserver`, `attributeFilter: ['class']`); chiamata per `ind-wifi`→`bar-ind-wifi` e `ind-ups`→`bar-ind-ups`.
+      Non modificare la logica dei tab né i punti che aggiornano gli indicatori. Nessun controllo della larghezza dello schermo.
+
+      **Verifica:** `npx playwright test e2e/responsive.spec.ts e2e/sidebar-layout.spec.ts e2e/tab-history.spec.ts e2e/time-settings.spec.ts e2e/remote-logging.spec.ts` tutti verdi.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - `data/www/bundle.js` — sezione US-167 (menu e pallini)
+
+      ## Criteri di Completamento
+      - [ ] Tutti i test di `e2e/responsive.spec.ts` verdi
+      - [ ] `tab-history`, `time-settings`, `remote-logging`, `sidebar-layout` verdi senza modifiche
+      - [ ] Nessuna modifica alle funzioni che aggiornano gli indicatori
+  - id: TASK-05
+    title: Pagine incluse nel firmware, suite e2e completa e build
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** rigenerare le pagine incluse nel firmware e verificare l'intera suite.
+
+      **Leggi:** `AGENTS.md` (Build and test), `scripts/embed_web.py`.
+
+      **Passi:**
+      1. `python scripts/embed_web.py` (rigenera `data/www/index_inlined.html` e gli asset inclusi).
+      2. `npm run e2e`: suite completa verde.
+      3. `pio run -e esp32-s3-standard` (o `~/.platformio/penv/Scripts/pio`): build verde.
+      4. `git diff --numstat`: nessun file sorgente con `-	-` (binario); fine riga LF.
+
+      **Verifica:** i tre comandi terminano senza errori.
+
+      **Bloccanti:** se un e2e non legato a US-167 fallisce anche su `main`, riportalo senza correggerlo qui.
+
+      ## File Coinvolti
+      - `data/www/index_inlined.html` — rigenerato da `embed_web.py`
+      - file generati da `scripts/embed_web.py` (quelli che lo script aggiorna)
+
+      ## Criteri di Completamento
+      - [ ] `python scripts/embed_web.py` eseguito dopo l'ultima modifica a `data/www/`
+      - [ ] `npm run e2e` verde
+      - [ ] `pio run -e esp32-s3-standard` verde
+      - [ ] Nessun file diventato binario in `git diff --numstat`
