@@ -1308,7 +1308,8 @@ void test_board_json_with_qx(void) {
     String json = WebApiJson::boardSettingsJson(board(), s, AutoShutdownAvailability::AVAILABLE, &qx);
     TEST_ASSERT_TRUE(json.endsWith(
         ",\"qx\":{\"protocol\":\"hunnox\",\"novendor\":true,\"battery_voltage_reports_one_pack\":false,"
-        "\"protocols\":[\"voltronic\",\"mustek\",\"megatec/old\",\"megatec\",\"zinto\",\"hunnox\",\"innovatae\",\"q1\"],"
+        "\"protocols\":[\"voltronic\",\"voltronic-qs-hex\",\"mustek\",\"megatec/old\",\"megatec\",\"zinto\","
+        "\"hunnox\",\"innovatae\",\"q1\"],"
         "\"detected\":\"Megatec 0.10\"}}"));
     // Automatic, nothing claimed yet
     BoardQxInfo none = { "" };
@@ -1318,7 +1319,7 @@ void test_board_json_with_qx(void) {
     TEST_ASSERT_EQUAL_STRING("", doc["qx"]["protocol"]);
     TEST_ASSERT_FALSE(doc["qx"]["novendor"].as<bool>());
     TEST_ASSERT_EQUAL_STRING("", doc["qx"]["detected"]);
-    TEST_ASSERT_EQUAL(8, (int)doc["qx"]["protocols"].size());
+    TEST_ASSERT_EQUAL(9, (int)doc["qx"]["protocols"].size());
     // US-153: off by default, on when set
     TEST_ASSERT_FALSE(doc["qx"]["battery_voltage_reports_one_pack"].as<bool>());
     BoardSettings on = defaultsFor(board());
