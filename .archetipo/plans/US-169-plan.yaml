@@ -1,0 +1,463 @@
+schema: archetipo/plan/v2
+spec_code: US-169
+body: "---\ntype: plan\ntitle: \"US-169: Stato dell'UPS via MQTT — Piano di implementazione\"\ndescription: \"Piano di implementazione per US-169\"\ntags: [plan, implementation, US-169, mqtt, ups-state]\n---\n# US-169: Stato dell'UPS via MQTT, con la stringa di stato e un JSON delle variabili — Piano di implementazione\n\n**Generato da:** ARchetipo Planning Team\n**Data:** 2026-12-08\n\n---\n\n## Spec\n\n**Epic:** EP-002 — Connettività di Rete e Configurazione\n**Priorità:** MEDIUM | **Punti:** 3 | **Bloccata da:** US-168 (DONE)\n\n**User Story**\nCome utente di Home Assistant senza l'integrazione NUT, di Node-RED, di ioBroker o di openHAB, voglio che la scheda pubblichi lo stato dell'UPS sul broker MQTT, in modo da usarlo nelle mie automazioni senza un client NUT.\n\n**Criteri di Accettazione**\nVedi la spec US-169: impostazioni, `<base>/status`, `<base>/state`, quando si pubblica, UPS scollegato o dati scaduti, concorrenza, dimensione del JSON, statistiche, test e build, prova sul campo.\n\n---\n\n## Soluzione tecnica\n\nSecondo uso del client MQTT condiviso di US-168 (`MqttConnection`), accanto ai log. Nessuna libreria nuova, nessun `#if` per scheda.\n\n**ADR:**\n- Rispetta ADR 0002 (lock dei dati: le variabili si leggono come fa `LIST VAR`), ADR 0009 (`/api/mqtt` resta `guarded()`), ADR 0012 (esp-mqtt solo dal task `log_out`).\n- Rispetta la regola \"i consumatori vedono l'UPS\" dell'ADR 0010: il modulo `mqtt` riceve un'interfaccia sua (`IMqttUpsView`), implementata in `app` da un adattatore che usa `IUpsSource` e il server NUT.\n- Aggiorna la descrizione di ADR 0010 (riga `mqtt`, proprietà dei task) e ADR 0012 (il task `log_out` resta vivo con qualsiasi uso MQTT), senza cambiare decisioni.\n- Non tocca ADR 0008.\n\n### Da dove vengono le variabili (stesse di `LIST VAR`, tipi di `GET TYPE`)\n\n- **Refactoring del server NUT (commit separato).** Oggi l'elenco di `LIST VAR` è costruito dentro `NUTServer::processCommand()`: stato, `device.type`, alias `device.*`, chiavi di `UPSData` senza `ups.status.*`, override (US-115), `driver.parameter.override.*`, `driver.flag.ignorelb` (US-158), in ordine `strcasecmp`. La decisione del tipo è dentro `GET TYPE`: override → `NUMBER` (immutabile), variabile scrivibile → `STRING`, altrimenti `stringLength()`.\n  - Si estraggono in due funzioni private, `collectVarLines()` e `varIsString()`, usate dai due comandi.\n  - Si aggiunge un metodo pubblico, `NUTServer::listVars(std::vector<NutVarEntry>&)`, con `NutVarEntry {String name; String value; bool number;}` in `lib/NUTServer/src/NutVarEntry.h`.\n  - Così MQTT pubblica esattamente quello che vede un client NUT, senza duplicare la logica (AGENTS.md).\n- **Lock e task.** `listVars()` legge le scritture permesse prima di prendere il lock dei dati (come `GET TYPE`), poi tiene il lock solo mentre copia le righe (come `LIST VAR`). Gira nel loopTask, come il server NUT: gli override (vettore del web server) si leggono senza corse.\n\n### Moduli e file\n\n- **`lib/MqttCore` (logica pura, test nativi in `test_mqtt_core`):**\n  - `MqttStateSettings.h`: acceso (predefinito spento) e intervallo (10–3600 s, predefinito 30); validazione, `sanitize`, riga dell'avviso dei cambi (`mqttStateChangeLine`).\n  - `MqttTopics.h`: `<base>/status`, `<base>/state`, `<base>/ups_connected`.\n  - `MqttRunRule.h`: `MQTT_USE_STATE = 2`. La regola di avvio non cambia: parte con almeno un uso acceso.\n  - `MqttStateJson.h/.cpp`: `formatMqttStateJson(vars, n, out, cap)`.\n    - JSON piatto `{\"battery.charge\":100,\"ups.status\":\"OL\",...}`, nell'ordine di `LIST VAR`.\n    - Un valore va come numero JSON solo se il tipo è `NUMBER` e il testo rispetta la grammatica dei numeri JSON; altrimenti è una stringa con escape di `\"`, `\\` e dei caratteri di controllo (per esempio un override di testo, che `GET TYPE` dà come `NUMBER`).\n    - Le chiavi `ups.status.*` sono escluse anche qui, per difesa.\n    - Torna 0 se il JSON non entra in `cap`: mai un JSON troncato.\n  - `MqttStatePlan.h`:\n    - `upsStateAvailable(connected, stale, waiting_first)`: vero solo con UPS collegato, dati non scaduti e prima lettura completa, cioè i casi in cui il server NUT serve i valori (`DATA-STALE` dice `isDataStale()`).\n    - `decideMqttStatePublish(...)` → quali topic pubblicare:\n      - alla prima accensione, tutti e tre;\n      - quando la disponibilità cambia, `ups_connected` e, se torna vera, subito `status` e `state`;\n      - a ogni cambio della stringa di stato, `status` e `state`;\n      - a intervallo scaduto, `status` e `state`;\n      - con l'UPS non disponibile, mai `status` né `state`.\n  - `MqttRetainedSlots.h`: tre caselle (`ups_connected`, `status`, `state`) con l'ultimo payload e un flag \"da inviare\".\n    - Tutte da reinviare a ogni (ri)connessione al broker, così un broker riavviato senza persistenza riceve subito gli ultimi valori.\n    - Dopo un invio rifiutato (outbox pieno), un nuovo tentativo non prima di 1 s.\n    - Svuotate quando l'uso si spegne.\n- **`src/mqtt/mqtt_connection.*`:**\n  - `post(slot, payload, len)` da qualsiasi task: copia sotto mutex, nessuna chiamata a esp-mqtt.\n  - `poll()` (task `log_out`, proprietario): da connesso invia le caselle con `esp_mqtt_client_enqueue(..., retain 1, store true)`; QoS 1 per `status` e `ups_connected`, QoS 0 per `state`; aggiorna `state_published_ms`.\n  - `setUse()` diventa utilizzabile da qualsiasi task (è già atomico).\n  - `needsPoll()` vale vero anche quando il client è voluto (broker configurato e almeno un uso) ma non ancora avviato: così il task `log_out` resta vivo con il solo stato acceso.\n  - Dimensioni di esp-mqtt fissate dopo la misura (TASK-03): `buffer.out_size` tiene un intero messaggio `state`, così non si dipende da come esp-mqtt spezza i messaggi grandi in `enqueue` (non verificato); `MQTT_OUTBOX_LIMIT` tiene uno `state`, uno `status` e qualche riga di log.\n- **`src/mqtt/mqtt_state_publisher.*` (adattatore, loopTask):**\n  - `MqttStatePublisher` dipende da `IMqttUpsView` (in `MqttCore`: `available()`, `status()`, `vars(std::vector<MqttStateValue>&)`) e da `MqttConnection`.\n  - `loop(now)` ogni 250 ms legge disponibilità e stato (lock breve), chiede a `decideMqttStatePublish` cosa fare, costruisce il JSON in un buffer membro di `MQTT_STATE_JSON_MAX` byte e lo passa a `post()`.\n  - JSON troppo grande: una riga `[MQTT] UPS state not published: N variables need more than X bytes` per periodo (fino a una pubblicazione riuscita), nessun payload troncato.\n  - `configure(MqttStateSettings)` dal web server (stesso task) e `setUse(MQTT_USE_STATE, on)`.\n- **`src/core/ups_state_view.*` (app):** `UpsStateView : IMqttUpsView`, costruito con `IUpsSource*` e `NUTServer*`; converte `NutVarEntry` in `MqttStateValue`.\n- **Configurazione e API:**\n  - `MqttSettingsStore`: `loadState()`/`saveState()` nel namespace `mqtt` (chiavi `st_on`, `st_int`).\n  - `WebApiJson`:\n    - `mqttJson()` aggiunge `publish_state` e `state_interval` all'oggetto `mqtt`, `state_interval_min`/`state_interval_max` a `limits`; a `status` aggiunge `state_last_s` (secondi dall'ultima pubblicazione di `state`, `null` se mai), `ups_available`, `state_status` e `state_vars` (griglia del mockup); `uses` può contenere `\"state\"`;\n    - `checkMqttBody()` accetta i due campi: campi assenti invariati; 400 \"Invalid interval\" con `field: \"state_interval\"`; accensione senza broker → 400 \"MQTT broker not configured\".\n  - `handleSetMqtt`: salva, avviso `[MQTT] UPS state publishing enabled by 'admin': every 30 s` (oppure disabled, o il cambio di intervallo) con `logNotice()`, poi `publisher.configure()`; con lo stato acceso, `LogDispatcher::start()`. Nessun riavvio.\n- **`src/core/main.cpp`:**\n  - al boot, `log_dispatcher.open()`/`start()` anche con il solo stato acceso;\n  - `mqtt_state_publisher.begin(&ups_state_view, &mqtt_connection, &ntp_clock)` e `configure(boot_state)`;\n  - `mqtt_state_publisher.loop(now)` nel `loop()` dopo `nut_server.loop()`;\n  - `web_server.setMqttState(...)`.\n\n### Concorrenza\n\n- Il task USB non vede MQTT.\n- Il loopTask (server NUT, web) tiene il lock dei dati solo per copiare le righe, come `LIST VAR`, e consegna i payload con una copia sotto mutex: non chiama mai esp-mqtt e non aspetta il broker.\n- Solo il task `log_out` chiama esp-mqtt (ADR 0012), con `enqueue` che non aspetta la rete.\n- L'annuncio del riavvio di US-168 resta valido: con `restarting` il client si ferma e non riparte.\n\n### Web UI\n\n- **Scheda MQTT:**\n  - nuova sezione \"UPS state\" sotto il form del broker (riferimento: mockup `docs/mockups/US-169/`), con interruttore \"Publish UPS state\", intervallo (10–3600 s), topic in sola lettura (`…/status`, `…/state`, `…/ups_connected`), \"Last published\", nota \"UPS not connected\", proprio Save e risultato;\n  - senza broker: campi disattivati, nota \"Broker not configured\" con link al form del broker;\n  - \"Used by\" mostra anche \"UPS state\".\n- Validazione lato browser con le stesse regole del firmware; un 400 si mostra sul campo indicato da `field`.\n- Dopo ogni modifica in `data/www/`: `python scripts/embed_web.py`.\n\n### Memoria\n\n- Con lo stato acceso: buffer del JSON nel loopTask (`MQTT_STATE_JSON_MAX`), copie nelle tre caselle, `buffer.out_size` più grande per tutta la vita del client, e messaggi nell'outbox fino al limite.\n- Le cifre si fissano con la misura di TASK-03; la heap si misura nella prova sul campo.\n\n### Assunzioni e punti aperti\n\n- **Disponibilità:** `ups_connected` è falso anche durante l'attesa della prima lettura completa (la scheda non ha ancora valori da pubblicare), non solo con `DATA-STALE`.\n- **Spegnimento dell'uso:** i valori retained già sul broker restano. Lo stato della scheda lo dice `availability`. Cancellarli non è richiesto; US-170 deciderà per l'autodiscovery.\n- **QoS 1 di `ups_connected`:** come `status`, perché cambia di rado e conta.\n- **Prova OB** (vedi TASK-11): durante il blackout il PC col broker resta senza rete. Opzioni da decidere col maintainer al momento della prova:\n  1. PC sulla presa con batteria dell'Eaton per la durata della prova;\n  2. broker e subscriber su un dispositivo a batteria;\n  3. ripiego: passaggio OB → OL verificato al ritorno della rete, insieme al System Log, e l'invio immediato verificato con il distacco dell'UPS (`ups_connected`).\n\n---\n\n## Strategia di test\n\nTDD: la logica sta in `MqttCore` e nel refactoring del server NUT, con test nativi scritti prima del codice. Gli adattatori esp-mqtt e NVS si verificano con la build e la prova sul campo (ADR 0010).\n\n- **`test_nut_server`:** `listVars()` dà le stesse righe di `LIST VAR`, nello stesso ordine, con override, alias e `driver.flag.ignorelb`; `number` uguale a `GET TYPE` per variabili numeriche, `STRING`, scrivibili e override. I test esistenti di `LIST VAR` e `GET TYPE` restano verdi (refactoring).\n- **`test_mqtt_core`:**\n  - impostazioni dello stato (predefiniti, 9/10/3600/3601, `sanitize`) e riga dell'avviso;\n  - topic;\n  - JSON: numeri grezzi, stringhe con escape, testo di un `NUMBER` non numerico come stringa, esclusione di `ups.status.*`, 0 quando non entra;\n  - disponibilità;\n  - regola di pubblicazione: prima accensione, cambio di stato, intervallo, UPS perso e ritrovato, mai valori con UPS non disponibile;\n  - caselle retained: reinvio alla riconnessione, attesa di 1 s dopo un rifiuto, svuotamento.\n- **`test_record_replay`:** per ogni fixture nativa, il JSON delle variabili entra in `MQTT_STATE_JSON_MAX` (misura del caso più grande, riportata nella PR).\n- **`test_web_api`:** campi nuovi di `mqttJson()` e `checkMqttBody()` (intervallo fuori range con `field`, accensione senza broker, campi assenti invariati, `state_last_s`).\n- **Build:** tutte e quattro le schede; dimensione del firmware e margine sullo slot di 4 MB (#93) nella PR unica delle storie MQTT.\n- **Prova sul campo:** Eaton con il broker di prova, solo dopo un sì esplicito.\n\n### Test E2E — Simulazione utente\n\n**Framework:** Playwright (`e2e/mqtt.spec.ts`, `serveIndex` di `e2e/support/webui.ts`, API mockate con `page.route`).\n**Video demo:** la Dimostrazione è visibile in parte nella Web UI (interruttore, intervallo, \"Last published\"), ma il cuore sono i messaggi sul broker. Registrazione disattivata nella config; la decisione resta ad `archetipo-review`.\n\n| Scenario | Flusso utente |\n|---|---|\n| Accende lo stato | apre la scheda MQTT con il broker configurato, accende \"Publish UPS state\", intervallo 30, salva → il POST contiene solo `publish_state` e `state_interval`; \"Used by\" mostra \"UPS state\"; i topic mostrano `…/status`, `…/state`, `…/ups_connected` |\n| Indipendente dai log | con \"Send to MQTT\" spento lo stato si accende; il form del broker non cambia |\n| Validazione | 9, 3601, vuoto: messaggio chiaro e nessun POST; un 400 del firmware con `field: \"state_interval\"` compare sul campo |\n| Senza broker | interruttore e intervallo disattivati, nota \"Broker not configured\" con il link che porta al form del broker |\n| Statistiche | \"Last published: 12 s ago\" da `state_last_s`; \"never\" con `null`; nota \"UPS not connected\" quando lo stato è acceso e l'UPS non è disponibile |\n| Smartphone | 390×844: la sezione resta usabile, nessuno scroll orizzontale |\n\n---\n\n> \U0001F3A8 I mockup di questa spec sono in `docs/mockups/US-169/`\n\n_Piano generato con ARchetipo Planning — 2026-12-08_\n"
+tasks:
+  - id: TASK-01
+    title: 'Refactoring del server NUT: listVars() con le righe di LIST VAR e il tipo di GET TYPE'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** una sola fonte per "le variabili che vede un client NUT", usata da `LIST VAR`, `GET TYPE` e da MQTT. Refactoring, commit separato (ADR 0010).
+
+      **Leggi:** `lib/NUTServer/src/NUTServer.cpp` (blocco `LIST VAR` intorno alla riga 665, `GET TYPE` intorno alla riga 1036, `resolveVar()`, `isInternalStatusKey()`, `formatType()`), `lib/NUTServer/src/NUTServer.h`, `test/test_nut_server/test_main.cpp` (test di `LIST VAR` e `GET TYPE`).
+
+      **Passi (TDD):**
+      1. Test in `test_nut_server`:
+         - `listVars()` dà le stesse coppie nome/valore, nello stesso ordine, delle righe `VAR` di `LIST VAR`, con override, alias `device.*` e `driver.flag.ignorelb`;
+         - `number` è vero esattamente quando `GET TYPE` risponde `NUMBER`: variabile numerica, override → vero; `STRING` e scrivibile → falso.
+
+         Falliscono (metodo assente).
+      2. `lib/NUTServer/src/NutVarEntry.h`: `struct NutVarEntry { String name; String value; bool number; };`.
+      3. In `NUTServer.cpp`:
+         - funzione privata `collectVarLines()` con il codice di `LIST VAR` che costruisce e ordina le righe;
+         - funzione privata `varIsString(name, rw, isString)` con la decisione di `GET TYPE`;
+         - i due comandi le usano.
+      4. `void NUTServer::listVars(std::vector<NutVarEntry>& out) const`, pubblico: legge `getWritableVariables()` prima del lock dei dati, poi `collectVarLines()` sotto il lock; vuoto con `isDataStale()` o senza sorgente. Commento: stessa fonte e stesso lock di `LIST VAR`, da chiamare nel loopTask (gli override sono del web server).
+
+      **Verifica:** `pio test -e native -f test_nut_server` verde, compresi i test esistenti invariati.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - `lib/NUTServer/src/NutVarEntry.h` — nuovo
+      - `lib/NUTServer/src/NUTServer.h`, `lib/NUTServer/src/NUTServer.cpp` — `collectVarLines()`, `varIsString()`, `listVars()`
+      - `test/test_nut_server/test_main.cpp` — test di `listVars()`
+
+      ## Criteri di Completamento
+      - [ ] `LIST VAR` e `GET TYPE` usano le funzioni estratte, nessuna logica duplicata
+      - [ ] Test nuovi scritti prima, test esistenti invariati e verdi
+      - [ ] Commit di refactoring separato
+    ref: TASK-01
+  - id: TASK-02
+    title: 'MqttCore: impostazioni dello stato, topic, JSON delle variabili, regola di pubblicazione'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** tutta la logica decisionale dello stato in `lib/MqttCore`, con test nativi scritti prima.
+
+      **Leggi:** `lib/MqttCore/src/*.h` (stile di `MqttSettings.h`, `MqttSettingsChange.h`, `MqttTopics.h`, `MqttRunRule.h`), `lib/LogCore/src/LogRecordJson.*` (escape JSON già usato per i log), `test/test_mqtt_core/test_main.cpp`.
+
+      **Passi (TDD):**
+      1. Test in `test_mqtt_core`, poi eseguiti (falliscono):
+         - **impostazioni:** predefiniti spento/30, intervalli 9/10/3600/3601, `sanitize`;
+         - **riga dell'avviso:** acceso con intervallo, spento, intervallo cambiato, vuota se nulla cambia;
+         - **topic:** `status`, `state`, `ups_connected`;
+         - **JSON:**
+           - numero grezzo con `number` vero e testo numerico (`100`, `13.6`, `-5`, `1e3`);
+           - stringa con `number` falso, o con `number` vero ma testo non numerico (`Eaton`, `05`, `1.`, vuoto);
+           - escape di `"`, `\` e dei controlli;
+           - `ups.status.*` esclusi;
+           - ritorno 0 con buffer insufficiente e nessun JSON parziale;
+         - **disponibilità:** collegato, scaduto, in attesa della prima lettura;
+         - **regola di pubblicazione:**
+           - prima accensione → tre topic;
+           - cambio di stato → `status` e `state`;
+           - intervallo scaduto → `status` e `state`;
+           - UPS perso → solo `ups_connected` falso, poi nulla;
+           - UPS ritrovato → tutti subito;
+           - intervallo non scaduto e stato uguale → nulla;
+           - aritmetica di `millis()` con overflow.
+      2. `MqttStateSettings.h` (`MQTT_STATE_INTERVAL_MIN` 10, `MAX` 3600, `DEFAULT` 30, `mqttStateChangeLine`), topic in `MqttTopics.h`, `MQTT_USE_STATE = 2` in `MqttRunRule.h`, `MqttStateJson.h/.cpp` (`struct MqttStateValue { String name; String value; bool number; }`, `formatMqttStateJson`), `MqttStatePlan.h` (`upsStateAvailable`, `decideMqttStatePublish` con una struct di ingressi e una di uscite), `IMqttUpsView.h` (interfaccia: `available()`, `status()`, `vars()`).
+      3. Riusa l'escape JSON esistente se è esponibile senza dipendenze nuove; altrimenti una funzione locale con gli stessi casi, commentata.
+
+      **Verifica:** `pio test -e native -f test_mqtt_core` verde.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - `lib/MqttCore/src/MqttStateSettings.h`, `MqttStateJson.h`, `MqttStateJson.cpp`, `MqttStatePlan.h`, `IMqttUpsView.h` — nuovi
+      - `lib/MqttCore/src/MqttTopics.h`, `MqttRunRule.h` — topic e uso
+      - `test/test_mqtt_core/test_main.cpp` — test
+
+      ## Criteri di Completamento
+      - [ ] Test scritti prima e verdi
+      - [ ] Mai un JSON troncato
+      - [ ] Nessuna dipendenza da Arduino oltre `String`, come le altre intestazioni di MqttCore
+    ref: TASK-02
+  - id: TASK-03
+    title: Misura del JSON sulle fixture native e dimensioni di esp-mqtt
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+      - TASK-02
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** criterio "il JSON dell'UPS con più variabili tra le fixture native entra nel buffer di uscita", e dimensioni di esp-mqtt fissate su un numero misurato.
+
+      **Leggi:** `test/test_record_replay/test_main.cpp` (replay delle fixture in `test/fixtures/*`), `lib/MqttCore/src/MqttSettings.h` (`MQTT_OUTBOX_LIMIT`), `src/mqtt/mqtt_connection.cpp` (`buffer.size`, `buffer.out_size`).
+
+      **Passi:**
+      1. Test in `test_record_replay`: per ogni fixture già riprodotta, le variabili come le vede `LIST VAR` (stato, `device.type`, chiavi di `UPSData` senza `ups.status.*`; con `NUTServer::listVars()` se il test può costruire il server, altrimenti con la stessa regola e un commento), JSON con `formatMqttStateJson`, e asserzione che entri in `MQTT_STATE_JSON_MAX`. Stampa la dimensione massima e la fixture.
+      2. Fissa `MQTT_STATE_JSON_MAX` in `MqttStateJson.h`: misura più un margine di almeno il 50%, arrotondato a 256, e commento con la misura.
+      3. In `MqttCore`, `MQTT_OUT_BUFFER_SIZE` almeno `MQTT_STATE_JSON_MAX` più topic e intestazione; `MQTT_OUTBOX_LIMIT` almeno uno `state`, uno `status` e 1 KB di righe di log. Commento sul perché (`enqueue` di un messaggio più grande del buffer non è verificato).
+      4. `mqtt_connection.cpp`: `cfg.buffer.out_size = MQTT_OUT_BUFFER_SIZE`, `buffer.size` invariato (1024, ricezione).
+
+      **Verifica:** `pio test -e native -f test_record_replay` e `-f test_mqtt_core` verdi; misura annotata nel tracking della #69 per la PR.
+
+      **Bloccanti:** TASK-01, TASK-02.
+
+      ## File Coinvolti
+      - `test/test_record_replay/test_main.cpp` — misura e asserzione
+      - `lib/MqttCore/src/MqttStateJson.h`, `lib/MqttCore/src/MqttSettings.h` — costanti
+      - `src/mqtt/mqtt_connection.cpp` — `buffer.out_size`
+
+      ## Criteri di Completamento
+      - [ ] Ogni fixture entra in `MQTT_STATE_JSON_MAX`
+      - [ ] Costanti motivate da una misura nel commento
+      - [ ] Test verdi
+    ref: TASK-03
+  - id: TASK-04
+    title: 'Caselle retained in MqttCore e in MqttConnection: post() da qualsiasi task, invio dal task log_out'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-03
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** il loopTask consegna i payload senza toccare esp-mqtt; il task `log_out` li invia, li ripete dopo una riconnessione e tiene vivo il client con il solo stato acceso.
+
+      **Leggi:** `src/mqtt/mqtt_connection.h/.cpp` (regola del proprietario unico, `poll()`, `handleEvents()`, contatore delle connessioni, `needsPoll()`, `setUse()`), `src/mqtt/mqtt_log_output.cpp` (`wanted()`), `src/core/log_dispatcher.cpp` (`run()`), `lib/MqttCore/src/MqttStatus.h`.
+
+      **Passi (TDD per la parte pura):**
+      1. Test in `test_mqtt_core` per `MqttRetainedSlots`:
+         - `post` segna da inviare;
+         - `nextDue(now)` dà la prossima casella;
+         - `sent` la pulisce;
+         - `refused` rimanda di 1 s;
+         - `reconnected` segna da inviare tutte le caselle con un payload;
+         - `clear` svuota.
+
+         Falliscono.
+      2. `lib/MqttCore/src/MqttRetainedSlots.h` (pura, nessun lock: il lock lo mette l'adattatore).
+      3. `MqttConnection`:
+         - `enum class MqttSlot { UpsConnected, Status, State }`;
+         - `bool post(MqttSlot, const char*, size_t)` sotto `_mutex`;
+         - in `poll()`, da connesso, invio delle caselle dovute con `esp_mqtt_client_enqueue(topic, payload, len, qos, 1, true)`: QoS 1 per `status` e `ups_connected`, 0 per `state`; topic `<base>/<suffisso>` dal `_base_topic` attivo;
+         - a ogni nuova connessione, `reconnected()`;
+         - `clearSlots()`;
+         - `MqttStatus.state_published_ms` (0 = mai);
+         - `setUse()` documentato per qualsiasi task;
+         - `needsPoll()` vero anche con broker configurato e almeno un uso (client voluto ma non ancora avviato).
+      4. Controlla che `MqttLogOutput::wanted()` e `LogFanout` tengano vivo `log_out` con il solo stato acceso, e che la consegna dei log non cambi con i log spenti.
+
+      **Verifica:** `pio test -e native -f test_mqtt_core` verde; build `esp32-s3-standard` ok. L'invio reale si verifica sul campo (TASK-11).
+
+      **Bloccanti:** TASK-02, TASK-03.
+
+      ## File Coinvolti
+      - `lib/MqttCore/src/MqttRetainedSlots.h` — nuovo
+      - `lib/MqttCore/src/MqttStatus.h` — `state_published_ms`
+      - `src/mqtt/mqtt_connection.h`, `src/mqtt/mqtt_connection.cpp` — caselle, `needsPoll()`, `setUse()`
+      - `test/test_mqtt_core/test_main.cpp` — test delle caselle
+
+      ## Criteri di Completamento
+      - [ ] Nessuna chiamata a esp-mqtt fuori dal task proprietario
+      - [ ] Reinvio dopo la riconnessione e attesa dopo un rifiuto coperti da test
+      - [ ] Il task `log_out` resta vivo con il solo stato acceso
+    ref: TASK-04
+  - id: TASK-05
+    title: MqttStatePublisher nel loopTask e adattatore UpsStateView
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+      - TASK-04
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** campionare stato e variabili nel loopTask e consegnarli alle caselle, senza mai aspettare il broker.
+
+      **Leggi:** `lib/MqttCore/src/MqttStatePlan.h`, `MqttStateJson.h`, `IMqttUpsView.h`, `src/mqtt/mqtt_log_output.*` (stile di un adattatore del modulo), `lib/USBHostUPS/src/IUpsSource.h`, `lib/NUTServer/src/NUTServer.h` (`listVars()`), `src/core/app_logger.h`.
+
+      **Passi:**
+      1. `src/core/ups_state_view.h/.cpp`:
+         - `UpsStateView : IMqttUpsView`, con `begin(IUpsSource*, NUTServer*)`;
+         - `available()` = `upsStateAvailable(isConnected(), isDataStale(), isWaitingFirstData())`;
+         - `status()` = `getUPSStatusString()`;
+         - `vars()` converte `listVars()`.
+      2. `src/mqtt/mqtt_state_publisher.h/.cpp`:
+         - `begin(IMqttUpsView*, MqttConnection*)`, `configure(const MqttStateSettings&)` che chiama `setUse(MQTT_USE_STATE, enabled)` e, allo spegnimento, `clearSlots()`;
+         - `loop(now)`: al massimo ogni 250 ms, `decideMqttStatePublish`;
+         - `ups_connected` come `true`/`false`, `status` come stringa, `state` con `formatMqttStateJson` in un buffer membro di `MQTT_STATE_JSON_MAX`;
+         - JSON che non entra: una riga WARN `[MQTT] UPS state not published: N variables need more than X bytes` fino alla prossima pubblicazione riuscita, nessun payload;
+         - `snapshot()` per la Web UI: disponibilità, ultima stringa pubblicata, numero di variabili dell'ultimo `state`;
+         - commento di classe: loopTask, nessuna chiamata a esp-mqtt, lock dei dati solo dentro `listVars()`.
+
+      **Verifica:** build `esp32-s3-standard` ok. Test nativo non pratico per l'adattatore (IUpsSource reale, AppLogger); la logica è coperta da TASK-02 e il comportamento dalla prova sul campo.
+
+      **Bloccanti:** TASK-01, TASK-04.
+
+      ## File Coinvolti
+      - `src/core/ups_state_view.h`, `src/core/ups_state_view.cpp` — nuovi
+      - `src/mqtt/mqtt_state_publisher.h`, `src/mqtt/mqtt_state_publisher.cpp` — nuovi
+
+      ## Criteri di Completamento
+      - [ ] Il modulo `mqtt` dipende solo da `IMqttUpsView`, non da `NUTServer` né da `IUpsSource`
+      - [ ] Nessun JSON troncato, riga `[MQTT]` una volta per periodo
+      - [ ] Build ok
+    ref: TASK-05
+  - id: TASK-06
+    title: Impostazioni nello store NVS e in /api/mqtt, con avviso dei cambi
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-04
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** "Publish UPS state" e intervallo nella scheda MQTT, salvati in NVS e applicati senza riavvio.
+
+      **Leggi:** `src/core/mqtt_settings_store.h/.cpp`, `lib/WebApi/src/WebApiJson.h/.cpp` (`mqttJson`, `checkMqttBody`, `MqttLogView`), `src/network/web_config_server.cpp` (`handleGetMqtt`, `handleSetMqtt`, `mqttLogView`), `include/network/web_config_server.h` (`setMqtt`), `test/test_web_api/test_main.cpp` (test MQTT di US-168).
+
+      **Passi (TDD per WebApiJson):**
+      1. Test in `test_web_api`, poi eseguiti (falliscono):
+         - `mqttJson()` con `publish_state`, `state_interval`, i limiti, `uses` con `"state"` e, nello `status`, i campi della griglia del mockup: `state_last_s` (numero o `null`), `ups_available` (bool), `state_status` (ultima stringa pubblicata, vuota se mai) e `state_vars` (variabili dell'ultimo `state`, 0 se mai);
+         - `checkMqttBody()`:
+           - accetta i due campi da soli, con quelli del broker invariati;
+           - intervallo 9 e 3601 → 400 "Invalid interval" con `field: "state_interval"`;
+           - tipo errato → "Invalid request";
+           - `publish_state` vero senza broker → "MQTT broker not configured".
+      2. `WebApiJson`: nuovi campi e firma con `MqttStateSettings` corrente e successivo.
+      3. `MqttSettingsStore`: `loadState()`/`saveState()`, chiavi `st_on` e `st_int` nel namespace `mqtt`, `sanitize` al caricamento.
+      4. `WebConfigServer`:
+         - `setMqttState(MqttStatePublisher*)`;
+         - nel GET, lo stato salvato, `state_last_s` da `MqttStatus.state_published_ms` e `ups_available`, `state_status`, `state_vars` da un accessore del publisher (`MqttStatePublisher::snapshot()`, letto nello stesso loopTask);
+         - nel POST, salvataggio e avviso `mqttStateChangeLine` con `logNotice()`, poi `publisher->configure()`; con lo stato acceso, `log_dispatcher->start()`.
+
+      **Verifica:** `pio test -e native -f test_web_api` verde; build `esp32-s3-standard` ok.
+
+      **Bloccanti:** TASK-02, TASK-04.
+
+      ## File Coinvolti
+      - `src/core/mqtt_settings_store.h`, `src/core/mqtt_settings_store.cpp` — chiavi dello stato
+      - `lib/WebApi/src/WebApiJson.h`, `lib/WebApi/src/WebApiJson.cpp` — campi e validazione
+      - `src/network/web_config_server.cpp`, `include/network/web_config_server.h` — GET/POST
+      - `test/test_web_api/test_main.cpp` — test
+
+      ## Criteri di Completamento
+      - [ ] Campi assenti invariati, password mai restituita (invariato)
+      - [ ] Intervallo fuori range rifiutato con il campo
+      - [ ] Avviso dei cambi nel System Log
+      - [ ] Rotte ancora `guarded()`
+    ref: TASK-06
+  - id: TASK-07
+    title: Composizione in main.cpp, ADR 0010/0012, piano MQTT e README
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-05
+      - TASK-06
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** collegare lo stato al boot e al loop; aggiornare la documentazione.
+
+      **Leggi:** `src/core/main.cpp` (blocco MQTT di US-168 intorno alle righe 270 e 420-430, `loop()` dopo `nut_server.loop()`), `docs/adr/0010-*.md` (riga `mqtt`, proprietà dei task), `docs/adr/0012-remote-log-outputs.md` (riga MQTT), `docs/plans/mqtt-support.md`, `README.md` e `README.it.md` (punto MQTT di US-168).
+
+      **Passi:**
+      1. `main.cpp`:
+         - statiche `UpsStateView ups_state_view` e `MqttStatePublisher mqtt_state_publisher`;
+         - stato caricato al boot;
+         - `log_dispatcher.open()` e `start()` anche con il solo stato acceso;
+         - `ups_state_view.begin(&usb_ups, &nut_server)`, `mqtt_state_publisher.begin(...)`, `configure(boot_state)`;
+         - `mqtt_state_publisher.loop(now)` dopo `nut_server.loop()`;
+         - `web_server.setMqttState(&mqtt_state_publisher)`.
+      2. **ADR 0010:** la riga `mqtt` comprende lo stato dell'UPS (US-169); proprietà dei task: il campionamento nel loopTask, il client nel task `log_out` per tutti gli usi.
+      3. **ADR 0012:** il task `log_out` resta vivo con qualsiasi uso MQTT acceso (`needsPoll()`); riga "Updated".
+      4. **`docs/plans/mqtt-support.md`:** fase 2 implementata in US-169.
+      5. **README EN e IT, in parallelo:** il punto MQTT dice che si pubblicano anche lo stato e le variabili (`status`, `state`, `ups_connected`).
+
+      **Verifica:** build `esp32-s3-standard` ok; i README hanno le stesse sezioni.
+
+      **Bloccanti:** TASK-05, TASK-06.
+
+      ## File Coinvolti
+      - `src/core/main.cpp` — composizione
+      - `docs/adr/0010-modular-architecture-and-board-profiles.md`, `docs/adr/0012-remote-log-outputs.md` — descrizione
+      - `docs/plans/mqtt-support.md` — stato della fase 2
+      - `README.md`, `README.it.md` — punto MQTT
+
+      ## Criteri di Completamento
+      - [ ] Boot con il solo stato acceso: client e task `log_out` partono
+      - [ ] ADR aggiornate senza cambiare decisioni
+      - [ ] README EN e IT allineati
+    ref: TASK-07
+  - id: TASK-08
+    title: 'Web UI: sezione "UPS state" nella scheda MQTT'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-06
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** interruttore, intervallo, topic, "Last published" e note nella scheda MQTT, come nel mockup.
+
+      **Leggi:** `docs/mockups/US-169/` (riferimento visivo, fonte di verità per la disposizione), `data/www/index.html` (`#content-mqtt`, `#mqtt-uses-list`, sezione `#mqtt-log-section` come modello), `data/www/bundle.js` (blocco "US-168: MQTT tab", `gotoTarget`, polling ogni 10 s, form sporco non sovrascritto, mappa di `field`), `data/www/bundle.css`.
+
+      **Passi:**
+      1. **`index.html`:** sezione `#mqtt-state-section` sotto il form del broker, con:
+         - `#mqtt-state-on`, `#mqtt-state-interval`, `#btn-save-mqtt-state`, `#mqtt-state-result`, `#mqtt-state-error`;
+         - `#mqtt-state-topics` con `#mqtt-topic-status`, `#mqtt-topic-state`, `#mqtt-topic-upsconn`;
+         - `#mqtt-state-last`, `#mqtt-state-noups`;
+         - `#mqtt-state-nobroker`, con link al form del broker.
+      2. **`bundle.js`:**
+         - lettura di `publish_state`, `state_interval`, `state_last_s` e dei limiti dal GET;
+         - validazione con le stesse regole; POST con i soli campi dello stato; errore sul campo da `field`;
+         - campi disattivati senza broker;
+         - badge (Off / Publishing / Waiting for broker / No UPS / Stale data), "Last published: N s ago" o "never", griglia con UPS connected, Status, Variables e Interval dai campi `ups_available`, `state_status`, `state_vars`; nota "UPS not connected" con stato acceso e `ups_available` falso;
+         - i valori d'esempio di `<base>/state` nel mockup sono stringhe: fa fede il piano (numeri JSON per i `NUMBER`), il mockup vale per la disposizione;
+         - "Used by" con "UPS state";
+         - form sporco non sovrascritto dal polling.
+      3. **`bundle.css`:** solo le regole nuove del mockup.
+      4. `python scripts/embed_web.py`.
+
+      **Verifica:** `npm run e2e -- e2e/mqtt.spec.ts` verde con i test di US-168 (TASK-09 aggiunge i nuovi).
+
+      **Bloccanti:** TASK-06.
+
+      ## File Coinvolti
+      - `data/www/index.html`, `data/www/bundle.js`, `data/www/bundle.css` — sezione e logica
+      - pagine incorporate rigenerate da `scripts/embed_web.py`
+
+      ## Criteri di Completamento
+      - [ ] Disposizione come nel mockup
+      - [ ] Stesse regole di validazione del firmware
+      - [ ] Pagine incorporate rigenerate
+    ref: TASK-08
+  - id: TASK-09
+    title: E2E della sezione UPS state
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-08
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** coprire con Playwright gli scenari del piano (tabella "Test E2E").
+
+      **Leggi:** `e2e/mqtt.spec.ts` (mock di `/api/mqtt` e `/api/logging`, helper), `e2e/support/webui.ts`, `e2e/responsive.spec.ts`.
+
+      **Passi:**
+      1. In `e2e/mqtt.spec.ts`, un `describe` "UPS state (US-169)" con:
+         - accensione con intervallo 30 e POST con i soli campi dello stato;
+         - indipendenza dai log;
+         - validazione 9/3601/vuoto senza POST;
+         - 400 del firmware sul campo;
+         - senza broker: campi disattivati e link al form del broker;
+         - "Last published" con numero e con `null`;
+         - nota "UPS not connected";
+         - "Used by" con "UPS state";
+         - 390×844 senza scroll orizzontale.
+      2. Mock aggiornati con i campi nuovi; i test di US-168 restano invariati nel comportamento.
+      3. `npm run e2e` completo.
+
+      **Verifica:** suite e2e verde.
+
+      **Bloccanti:** TASK-08.
+
+      ## File Coinvolti
+      - `e2e/mqtt.spec.ts` — test nuovi e mock
+
+      ## Criteri di Completamento
+      - [ ] Ogni scenario della tabella ha un test
+      - [ ] Suite e2e completa verde
+    ref: TASK-09
+  - id: TASK-10
+    title: Suite completa, build delle 4 schede e flash
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-07
+      - TASK-09
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** verificare tutto prima della review e della prova sul campo.
+
+      **Leggi:** `AGENTS.md` (Build and test).
+
+      **Passi:**
+      1. Test e controlli:
+         - `pio test -e native` e `pio test -e native-arduino-nano-esp32` (con `C:\msys64\ucrt64\bin` nel PATH);
+         - `python -m unittest discover -s scripts/tests`;
+         - `npm run e2e`.
+      2. Build di `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`, mai in parallelo ai test nativi.
+      3. Dimensione di `firmware.bin` S3 rispetto a US-168 (2.610.112 B) e a `main`, margine sullo slot 0x1F0000 (#93), annotati nel tracking per la PR unica.
+      4. `git diff --numstat`: nessun sorgente binario.
+
+      **Verifica:** tutto verde.
+
+      **Bloccanti:** TASK-07, TASK-09.
+
+      ## File Coinvolti
+      - nessun file nuovo: esecuzione della suite e delle build
+
+      ## Criteri di Completamento
+      - [ ] Nativi, Python ed e2e verdi
+      - [ ] Build delle 4 schede ok
+      - [ ] Dimensioni annotate
+    ref: TASK-10
+  - id: TASK-11
+    title: Prova sul campo sull'Eaton (dopo un sì esplicito)
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-10
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** pubblicazione periodica, passaggio OL → OB → OL, UPS staccato e riattaccato, sulla scheda reale.
+
+      **Leggi:** `docs/test-results/US-168/field.md` (metodo), broker di prova in `C:\Users\pasquale\.esp32-nut-mqtt-test\` (credenziali mai stampate), credenziali della scheda nel file JSON locale (mai stampate), memoria sull'alimentazione (scheda dalla USB-A dell'Eaton, router sulla presa con batteria: durante un blackout il PC resta senza rete).
+
+      **Prerequisiti:**
+      - sì esplicito del maintainer, OTA compreso; le azioni fisiche (rete, cavo USB dell'UPS) le fa il maintainer su richiesta;
+      - per il passaggio OB, scelta del maintainer tra: PC sulla presa con batteria dell'Eaton durante la prova; broker su un dispositivo a batteria; oppure verifica al ritorno della rete con il System Log.
+
+      **Passi:**
+      1. OTA; broker con `-v` e `mosquitto_sub -t 'esp32-nut/#' -F '%I r=%r %t %p'`.
+      2. "Publish UPS state" acceso a 30 s con i log spenti:
+         - `ups_connected true`, `status OL` (QoS 1, retained) e `state` con il JSON;
+         - un nuovo subscriber riceve i tre valori retained;
+         - `state` ogni 30 s;
+         - `task_stack_free` con `mqtt_task` e `log_out`.
+      3. Blackout simulato dal maintainer: `status` `OB DISCHRG` alla lettura USB successiva (tempo dalla riga `[UPS]` del System Log), senza aspettare l'intervallo; ritorno a `OL`.
+      4. Cavo USB dell'UPS staccato: `ups_connected false`, nessun `status` né `state` finché manca; riattaccato: `true` e i due topic subito.
+      5. Heap e stack: `heap_min_free`, righe `[DIAG] Heap`, stack di `loopTask`, `log_out` e `mqtt_task` con lo stato acceso, confrontati con la prova di US-168. Nessun riavvio non voluto, `alloc_failed` 0.
+      6. Riavvio: impostazioni dello stato conservate (NVS).
+
+      **Verifica:** esito in `docs/test-results/US-169/field.md` e nel criterio "Prova sul campo" della spec; tracking della #69.
+
+      **Bloccanti:** TASK-10; consenso del maintainer.
+
+      ## File Coinvolti
+      - `docs/test-results/US-169/field.md` — esito
+      - `.archetipo/specs/US-169.yaml` — esito nel criterio
+      - `docs/tracking/issues/issue-69.md` — cronologia
+
+      ## Criteri di Completamento
+      - [ ] Pubblicazione periodica e retained verificate
+      - [ ] OL → OB → OL pubblicato al cambio
+      - [ ] `ups_connected` e nessun valore vecchio con l'UPS staccato
+      - [ ] Heap misurata, nessun riavvio non voluto
+    ref: TASK-11

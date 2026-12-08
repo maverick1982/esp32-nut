@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32 NUT Server | MQTT UPS state (US-169 mockup)</title>
+    <link rel="icon" type="image/x-icon" href="favicon.ico">
+    <!-- Local copy of data/www/bundle.css with US-168 merged (tokens, sidebar and mobile bar, panels,
+         .board-*, .link-*, .rlog-*, .set-field, .auth-alert, .mqtt-uses, dd.topic, .rlog-note) -->
+    <link rel="stylesheet" href="bundle.css">
+    <!-- New classes introduced by US-169 (full-width grid cell, retain/QoS flags, topics on the phone) -->
+    <link rel="stylesheet" href="ups-state.css">
+    <!-- Mockup-only chrome: switcher, notes, device frames -->
+    <link rel="stylesheet" href="mock.css">
+</head>
+
+<body class="mock-page">
+
+    <!-- ===================== Mockup-only state switcher ===================== -->
+    <div class="mock-bar" id="mock-bar">
+        <div class="mock-switcher" role="group" aria-label="Mockup state">
+            <span>US-169 &middot; MQTT tab, UPS state</span>
+            <button type="button" data-state="off" class="on">State off</button>
+            <button type="button" data-state="on">State on</button>
+            <button type="button" data-state="on-only">On, logs off</button>
+            <button type="button" data-state="ups-down">UPS disconnected</button>
+            <button type="button" data-state="ups-stale">UPS data stale</button>
+            <button type="button" data-state="nobroker">No broker</button>
+            <button type="button" data-state="invalid">Validation error</button>
+            <button type="button" data-state="api400">API 400</button>
+            <i class="sep" aria-hidden="true"></i>
+            <button type="button" data-state="devices">Phone 390px</button>
+        </div>
+        <p class="mock-note" id="mock-note"></p>
+    </div>
+
+    <!-- ===================== Mockup-only: device frames (Phone 390px state) ===================== -->
+    <div class="device-stage" id="device-stage" hidden>
+        <figure class="frame phone">
+            <figcaption>390 &times; 844 &middot; Connection, Used by: both uses</figcaption>
+            <iframe title="MQTT tab at 390px, Connection block with both uses" data-src="index.html?embed=1&amp;state=on"></iframe>
+        </figure>
+        <figure class="frame phone">
+            <figcaption>390 &times; 844 &middot; UPS state, publishing</figcaption>
+            <iframe title="UPS state section at 390px, publishing"
+                data-src="index.html?embed=1&amp;state=on&amp;scroll=mqtt-state-section"></iframe>
+        </figure>
+        <figure class="frame phone">
+            <figcaption>390 &times; 844 &middot; UPS state, form and topics</figcaption>
+            <iframe title="UPS state form and topics at 390px"
+                data-src="index.html?embed=1&amp;state=on&amp;scroll=mqtt-state-form"></iframe>
+        </figure>
+        <figure class="frame phone">
+            <figcaption>390 &times; 844 &middot; UPS disconnected</figcaption>
+            <iframe title="UPS state section at 390px, UPS disconnected"
+                data-src="index.html?embed=1&amp;state=ups-down&amp;scroll=mqtt-state-section"></iframe>
+        </figure>
+        <figure class="frame phone">
+            <figcaption>390 &times; 844 &middot; No broker</figcaption>
+            <iframe title="UPS state section at 390px, no broker"
+                data-src="index.html?embed=1&amp;state=nobroker&amp;scroll=mqtt-state-section"></iframe>
+        </figure>
+        <figure class="frame phone">
+            <figcaption>390 &times; 844 &middot; Validation error</figcaption>
+            <iframe title="UPS state form at 390px, validation error"
+                data-src="index.html?embed=1&amp;state=invalid&amp;scroll=mqtt-state-form"></iframe>
+        </figure>
+    </div>
+
+    <div class="app-container" id="app">
+        <!-- Sidebar / Navigation (same as data/www/index.html) -->
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="brand-icon">
+                    <img src="logo.png" alt="Logo">
+                </div>
+                <div class="brand-name">ESP32-NUT <span id="fw-version">v1.23.0</span></div>
+            </div>
+
+            <div class="bar-status" aria-hidden="true">
+                <span class="bar-dot"><span class="status-indicator success" id="bar-ind-wifi"></span>NET</span>
+                <span class="bar-dot"><span class="status-indicator success" id="bar-ind-ups"></span>UPS</span>
+            </div>
+
+            <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Menu" aria-expanded="false"
+                aria-controls="sidebar-menu">
+                <svg class="icon-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+                <svg class="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+            </button>
+
+            <div class="sidebar-menu" id="sidebar-menu">
+                <nav class="tabs">
+                    <button class="tab" data-target="ups">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+                        </svg>
+                        UPS Telemetry
+                    </button>
+                    <button class="tab" data-target="commands">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polyline points="4 17 10 11 4 5" />
+                            <line x1="12" y1="19" x2="20" y2="19" />
+                        </svg>
+                        UPS Commands
+                    </button>
+                    <button class="tab" data-target="settings">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <line x1="4" y1="21" x2="4" y2="14" />
+                            <line x1="4" y1="10" x2="4" y2="3" />
+                            <line x1="12" y1="21" x2="12" y2="12" />
+                            <line x1="12" y1="8" x2="12" y2="3" />
+                            <line x1="20" y1="21" x2="20" y2="16" />
+                            <line x1="20" y1="12" x2="20" y2="3" />
+                            <line x1="1" y1="14" x2="7" y2="14" />
+                            <line x1="9" y1="8" x2="15" y2="8" />
+                            <line x1="17" y1="16" x2="23" y2="16" />
+                        </svg>
+                        UPS Settings
+                    </button>
+                    <button class="tab" data-target="network">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="16" y="16" width="6" height="6" rx="1" />
+                            <rect x="2" y="16" width="6" height="6" rx="1" />
+                            <rect x="9" y="2" width="6" height="6" rx="1" />
+                            <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8" />
+                        </svg>
+                        Network
+                    </button>
+                    <button class="tab" data-target="nut">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+                            <path d="M8 21h8M12 17v4" />
+                        </svg>
+                        NUT Server
+                    </button>
+                    <button class="tab active" data-target="mqtt">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
+                            <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
+                            <circle cx="12" cy="12" r="2" />
+                            <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
+                            <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
+                        </svg>
+                        MQTT
+                    </button>
+                    <button class="tab" data-target="board">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="4" y="4" width="16" height="16" rx="2" />
+                            <rect x="9" y="9" width="6" height="6" />
+                            <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
+                        </svg>
+                        Board Settings
+                    </button>
+                    <button class="tab" data-target="weblogin">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
+                            <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
+                        </svg>
+                        Web Login
+                    </button>
+                    <button class="tab" data-target="logs">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M4 6h16M4 12h16M4 18h16" />
+                        </svg>
+                        System Logs
+                    </button>
+                    <button class="tab" data-target="ota">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" />
+                        </svg>
+                        Firmware OTA
+                    </button>
+                </nav>
+
+                <div class="system-status dual">
+                    <div class="status-item">
+                        <div class="status-indicator success" id="ind-wifi"></div>
+                        <span id="lbl-wifi">Wi-Fi: Connected</span>
+                    </div>
+                    <div class="status-item">
+                        <div class="status-indicator success" id="ind-ups"></div>
+                        <span id="lbl-ups">UPS: Online</span>
+                    </div>
+                    <div class="status-item status-link" id="status-time" role="button" tabindex="0">
+                        <div class="status-indicator success steady" id="ind-time"></div>
+                        <span id="lbl-time">Time: 14:32 CET</span>
+                    </div>
+                    <div class="status-item" id="status-uptime">
+                        <div class="status-indicator off"></div>
+                        <span id="lbl-uptime">Uptime: 3d 04h</span>
+                    </div>
+                </div>
+
+                <div class="sidebar-session" id="sidebar-session">
+                    <div class="session-user" id="session-user" title="Signed in user">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2" />
+                            <circle cx="12" cy="7" r="4" />
+                        </svg>
+                        <span id="session-username">admin</span>
+                    </div>
+                    <button type="button" class="btn btn-outline btn-logout" id="btn-logout">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" />
+                            <polyline points="16 17 21 12 16 7" />
+                            <line x1="21" y1="12" x2="9" y2="12" />
+                        </svg>
+                        Log out
+                    </button>
+                    <button type="button" class="btn btn-outline btn-logout btn-logout-all" id="btn-logout-all">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="2" y="3" width="20" height="14" rx="2" />
+                            <line x1="8" y1="21" x2="16" y2="21" />
+                            <line x1="12" y1="17" x2="12" y2="21" />
+                        </svg>
+                        Log out of all devices
+                    </button>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Main Content Area -->
+        <main class="content-area">
+            <header class="topbar">
+                <h1 class="page-title" tabindex="-1" id="page-title">MQTT</h1>
+                <div class="device-id">ID: <span>ESP32-S3-A1B2C3</span></div>
+            </header>
+
+            <!-- ===================== MQTT tab (US-168) + UPS state section (US-169) ===================== -->
+            <div class="tab-content active" id="content-mqtt">
+                <div class="panel config-panel board-panel" id="mqtt-panel">
+                    <div class="panel-header">
+                        <h2>MQTT broker</h2>
+                        <button type="button" class="btn btn-outline" id="btn-mqtt-refresh">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M23 4v6h-6M1 20v-6h6" />
+                                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+                            </svg>
+                            Refresh
+                        </button>
+                    </div>
+
+                    <!-- US-169: the lead now names both uses -->
+                    <p class="auth-lead board-lead">The board can send data to an MQTT broker you already run, such
+                        as Mosquitto or the Home Assistant add-on. What is published is chosen where it is used: the
+                        log lines in <button type="button" class="inline-link" data-goto="mqtt-log-section">System
+                        Logs → Remote logging</button>, the UPS state in <button type="button" class="inline-link"
+                        data-goto="mqtt-state-section">UPS state</button> below. Settings are saved on the device
+                        and applied without a restart.</p>
+
+                    <div class="board-body">
+
+                        <!-- ---------- Connection (US-168, unchanged except "Used by") ---------- -->
+                        <section class="board-section" aria-labelledby="mqtt-conn-title">
+                            <div class="cred-section" id="mqtt-conn-title">Connection</div>
+
+                            <div class="link-status" id="mqtt-status">
+                                <dl class="link-grid">
+                                    <div class="link-kv wide lead"><dt>State</dt>
+                                        <dd>
+                                            <span class="link-badge idle" id="mqtt-badge" role="status">
+                                                <span class="status-indicator off"></span><span class="badge-text">Idle</span>
+                                            </span>
+                                            <span class="sub" id="mqtt-badge-sub"></span>
+                                        </dd>
+                                    </div>
+                                    <div class="link-kv wide lead"><dt>Broker</dt><dd id="mqtt-broker" class="na">—</dd></div>
+                                    <div class="link-kv wide"><dt>Client ID</dt><dd id="mqtt-client-id">ESP32-S3-A1B2C3</dd></div>
+                                    <div class="link-kv"><dt>Published</dt><dd id="mqtt-published" class="na">—</dd></div>
+                                    <div class="link-kv"><dt>Failed</dt><dd id="mqtt-failed" class="na">—</dd></div>
+                                </dl>
+
+                                <div class="auth-alert" id="mqtt-problem" role="note" hidden>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <path d="M12 8v4M12 16h.01" />
+                                    </svg>
+                                    <span id="mqtt-problem-text"></span>
+                                </div>
+
+                                <!-- US-169: one entry per use that is on: Logs and/or UPS state -->
+                                <p class="mqtt-uses" id="mqtt-uses">
+                                    <span class="mqtt-uses-label">Used by</span>
+                                    <span id="mqtt-uses-list"><span class="none">none</span></span>
+                                </p>
+                            </div>
+
+                            <div class="auth-alert info" role="note">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <rect x="3" y="11" width="18" height="11" rx="2" />
+                                    <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+                                </svg>
+                                <span>MQTT runs without TLS: anyone on the LAN can read the broker password and the
+                                    published messages, including the usernames of failed logins. Use a dedicated broker
+                                    user limited to this topic, and do not expose the broker to the Internet.</span>
+                            </div>
+                        </section>
+
+                        <!-- ---------- Broker (US-168, unchanged) ---------- -->
+                        <section class="board-section" id="mqtt-broker-section" aria-labelledby="mqtt-broker-title"
+                            tabindex="-1">
+                            <div class="cred-section" id="mqtt-broker-title">Broker</div>
+
+                            <form class="rlog-form" id="mqtt-form" novalidate>
+                                <div class="rlog-fields">
+                                    <div class="form-group wide">
+                                        <label for="mqtt-host">Host</label>
+                                        <div class="set-field" id="f-mqtt-host">
+                                            <input type="text" id="mqtt-host" maxlength="63" autocomplete="off"
+                                                spellcheck="false" placeholder="192.168.1.10 or mqtt.lan">
+                                            <span class="set-counter" id="mqtt-host-count">0/63</span>
+                                        </div>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="mqtt-port">Port</label>
+                                        <div class="set-field" id="f-mqtt-port">
+                                            <input type="text" id="mqtt-port" inputmode="numeric" maxlength="5"
+                                                placeholder="1883" value="1883" title="1 to 65535">
+                                        </div>
+                                    </div>
+                                    <div class="form-group half">
+                                        <label for="mqtt-username">Username</label>
+                                        <div class="set-field" id="f-mqtt-username">
+                                            <input type="text" id="mqtt-username" maxlength="64" autocomplete="off"
+                                                spellcheck="false" placeholder="Optional">
+                                        </div>
+                                    </div>
+                                    <div class="form-group half">
+                                        <label for="mqtt-password">Password</label>
+                                        <div class="set-field has-eye" id="f-mqtt-password">
+                                            <input type="password" id="mqtt-password" maxlength="64"
+                                                autocomplete="new-password" placeholder="Password">
+                                            <button type="button" class="btn-icon" id="toggle-mqtt-password"
+                                                aria-label="Show password">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                                    <circle cx="12" cy="12" r="3" />
+                                                </svg>
+                                            </button>
+                                        </div>
+                                        <p class="nut-hint" id="mqtt-password-state">No password set.</p>
+                                    </div>
+                                    <div class="form-group full">
+                                        <label for="mqtt-base-topic">Base topic</label>
+                                        <div class="set-field" id="f-mqtt-base-topic">
+                                            <input type="text" id="mqtt-base-topic" maxlength="64" autocomplete="off"
+                                                spellcheck="false">
+                                            <span class="set-counter" id="mqtt-base-topic-count">0/64</span>
+                                        </div>
+                                        <!-- US-169: the hint points to the UPS state topics below -->
+                                        <p class="nut-hint">Topics are <code id="mqtt-topic-av"></code> and
+                                            <code id="mqtt-topic-log"></code>, plus the UPS state topics below. No
+                                            <code>+</code> or <code>#</code>.</p>
+                                    </div>
+                                </div>
+
+                                <div class="auth-alert" id="mqtt-error" role="alert" hidden>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <path d="M12 8v4M12 16h.01" />
+                                    </svg>
+                                    <span id="mqtt-error-text"></span>
+                                </div>
+
+                                <div class="form-actions">
+                                    <button type="submit" class="btn btn-primary" id="btn-save-mqtt">
+                                        <span class="glow"></span>
+                                        Save Broker
+                                    </button>
+                                    <span class="cmd-result" id="mqtt-result" aria-live="polite"></span>
+                                </div>
+                            </form>
+
+                            <p class="auth-fineprint">The client connects only while at least one use is on, and
+                                disconnects when all are off. Leave Password empty to keep the current one; clear
+                                Username to remove both. MQTT 3.1.1 over plain TCP; the board publishes
+                                <code>online</code> on the availability topic when it connects, and the broker publishes
+                                <code>offline</code> when the board goes away.</p>
+                        </section>
+
+                        <!-- ---------- US-169: UPS state ---------- -->
+                        <!-- Settings and stats in GET/POST /api/mqtt (shape decided by the plan) -->
+                        <section class="board-section" id="mqtt-state-section" aria-labelledby="mqtt-state-title"
+                            tabindex="-1">
+                            <div class="cred-section" id="mqtt-state-title">UPS state</div>
+
+                            <p class="board-hint">The board publishes the NUT status string and a JSON of all the
+                                NUT variables at every interval, and at once when <code>ups.status</code> changes.
+                                The messages are retained: Home Assistant, Node-RED, ioBroker or openHAB get the last
+                                state as soon as they subscribe, without a NUT client.</p>
+
+                            <!-- No broker configured: this note replaces the status grid, the form is disabled -->
+                            <div class="auth-alert info rlog-note" id="mqtt-state-nobroker" role="note" hidden>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="10" />
+                                    <path d="M12 16v-4M12 8h.01" />
+                                </svg>
+                                <span>Broker not configured — set it in the Broker form above.</span>
+                                <button type="button" class="btn btn-outline" data-goto="mqtt-broker-section">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M12 19V5M5 12l7-7 7 7" />
+                                    </svg>
+                                    Go to Broker
+                                </button>
+                            </div>
+
+                            <div class="link-status" id="mqtt-state-status">
+                                <dl class="link-grid">
+                                    <div class="link-kv wide lead"><dt>State</dt>
+                                        <dd>
+                                            <span class="link-badge idle" id="mqtt-state-badge" role="status">
+                                                <span class="status-indicator off"></span><span class="badge-text">Off</span>
+                                            </span>
+                                            <span class="sub" id="mqtt-state-badge-sub"></span>
+                                        </dd>
+                                    </div>
+                                    <div class="link-kv wide lead" id="mqtt-state-last-cell"><dt>Last published</dt>
+                                        <dd>
+                                            <span class="main" id="mqtt-state-last">never</span>
+                                            <span class="sub" id="mqtt-state-last-sub"></span>
+                                        </dd>
+                                    </div>
+                                    <div class="link-kv"><dt>UPS connected</dt><dd id="mqtt-state-connected" class="na">—</dd></div>
+                                    <div class="link-kv"><dt>Status</dt><dd id="mqtt-state-now" class="na">—</dd></div>
+                                    <div class="link-kv"><dt>Variables</dt><dd id="mqtt-state-vars" class="na">—</dd></div>
+                                    <div class="link-kv"><dt>Interval</dt><dd id="mqtt-state-every">30 s</dd></div>
+                                </dl>
+
+                                <!-- UPS disconnected / data stale (.warn), waiting for the broker (.warn) -->
+                                <div class="auth-alert" id="mqtt-state-problem" role="note" hidden>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <path d="M12 8v4M12 16h.01" />
+                                    </svg>
+                                    <span id="mqtt-state-problem-text"></span>
+                                </div>
+                            </div>
+
+                            <form class="rlog-form" id="mqtt-state-form" novalidate tabindex="-1">
+                                <div class="board-row" id="mqtt-state-row">
+                                    <div class="board-label">
+                                        <span class="board-name">Publish UPS state</span>
+                                        <span class="board-hint">Off by default. Independent of Send to MQTT in
+                                            System Logs → Remote logging: turning it on starts the MQTT client even
+                                            with the logs off.</span>
+                                    </div>
+                                    <div class="board-control led-toggle">
+                                        <label class="switch">
+                                            <input type="checkbox" id="mqtt-state-on" aria-label="Publish UPS state">
+                                            <span class="slider"></span>
+                                        </label>
+                                        <span class="led-state" id="mqtt-state-on-state">Off</span>
+                                    </div>
+                                </div>
+
+                                <div class="rlog-fields">
+                                    <div class="form-group half">
+                                        <label for="mqtt-state-interval">Publish interval (s)</label>
+                                        <div class="set-field" id="f-mqtt-state-interval">
+                                            <input type="text" id="mqtt-state-interval" inputmode="numeric"
+                                                maxlength="4" placeholder="30" value="30" title="10 to 3600">
+                                        </div>
+                                        <p class="nut-hint">10 to 3600 seconds, default 30. A change of
+                                            <code>ups.status</code> is published at once, without waiting for the
+                                            interval.</p>
+                                    </div>
+                                </div>
+
+                                <!-- Client-side check, or the 400 {"error","field"} of the API -->
+                                <div class="auth-alert" id="mqtt-state-error" role="alert" hidden>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <path d="M12 8v4M12 16h.01" />
+                                    </svg>
+                                    <span id="mqtt-state-error-text"></span>
+                                </div>
+
+                                <div class="form-actions">
+                                    <button type="submit" class="btn btn-primary" id="btn-save-mqtt-state">
+                                        <span class="glow"></span>
+                                        Save UPS state
+                                    </button>
+                                    <span class="cmd-result" id="mqtt-state-result" aria-live="polite"></span>
+                                </div>
+                            </form>
+
+                            <!-- Read-only topics, from the base topic of the Broker form -->
+                            <p class="mqtt-uses mqtt-topics-head">
+                                <span class="mqtt-uses-label">Topics</span>
+                                <span>read-only, from the base topic in the <button type="button" class="inline-link"
+                                    data-goto="mqtt-broker-section">Broker</button> form</span>
+                            </p>
+                            <dl class="link-grid topics">
+                                <div class="link-kv full"><dt>Status</dt>
+                                    <dd class="topic">
+                                        <span class="main" id="mqtt-state-topic-status">esp32-nut/ESP32-S3-A1B2C3/status</span>
+                                        <span class="sub">NUT status string, such as <code>OL</code> or
+                                            <code>OB DISCHRG LB</code><span class="mqtt-flags"><span
+                                            class="mqtt-flag">retained</span><span class="mqtt-flag">QoS 1</span></span></span>
+                                    </dd>
+                                </div>
+                                <div class="link-kv full"><dt>State</dt>
+                                    <dd class="topic">
+                                        <span class="main" id="mqtt-state-topic-state">esp32-nut/ESP32-S3-A1B2C3/state</span>
+                                        <span class="sub">Flat JSON of all the NUT variables, such as
+                                            <code>{"battery.charge":"100","ups.status":"OL CHRG",…}</code><span
+                                            class="mqtt-flags"><span class="mqtt-flag">retained</span><span
+                                            class="mqtt-flag">QoS 0</span></span></span>
+                                    </dd>
+                                </div>
+                                <div class="link-kv full"><dt>UPS connected</dt>
+                                    <dd class="topic">
+                                        <span class="main" id="mqtt-state-topic-connected">esp32-nut/ESP32-S3-A1B2C3/ups_connected</span>
+                                        <span class="sub"><code>true</code> or <code>false</code><span
+                                            class="mqtt-flags"><span class="mqtt-flag">retained</span></span></span>
+                                    </dd>
+                                </div>
+                            </dl>
+                        </section>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ===================== System Logs (reduced: only the MQTT section of Remote logging) ===================== -->
+            <div class="tab-content" id="content-logs">
+                <div class="panel config-panel board-panel" id="remote-log">
+                    <div class="panel-header">
+                        <h2>Remote logging</h2>
+                    </div>
+                    <p class="auth-lead board-lead">Unchanged from US-168. Reduced here to the switch, to try the
+                        independence of the two uses: Send to MQTT and Publish UPS state can be on alone or
+                        together.</p>
+                    <div class="board-body">
+                        <section class="board-section" id="mqtt-log-section" aria-labelledby="mqtt-log-title" tabindex="-1">
+                            <div class="cred-section" id="mqtt-log-title">MQTT</div>
+                            <form class="rlog-form" id="mqtt-log-form" novalidate>
+                                <div class="board-row" id="mqtt-log-row">
+                                    <div class="board-label">
+                                        <span class="board-name">Send to MQTT</span>
+                                        <span class="board-hint">Off by default. Turning it on starts the MQTT client;
+                                            turning it off publishes <code>offline</code> and stops it, unless another
+                                            use needs it.</span>
+                                    </div>
+                                    <div class="board-control led-toggle">
+                                        <label class="switch">
+                                            <input type="checkbox" id="mqtt-log-on" aria-label="Send to MQTT">
+                                            <span class="slider"></span>
+                                        </label>
+                                        <span class="led-state" id="mqtt-log-on-state">Off</span>
+                                    </div>
+                                </div>
+                                <div class="form-actions">
+                                    <button type="submit" class="btn btn-primary" id="btn-save-mqtt-log">
+                                        <span class="glow"></span>
+                                        Save MQTT
+                                    </button>
+                                    <span class="cmd-result" id="mqtt-log-result" aria-live="polite"></span>
+                                </div>
+                            </form>
+                        </section>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Placeholder for the tabs this mockup does not cover -->
+            <div class="tab-content" id="content-other">
+                <div class="panel">
+                    <p class="auth-lead">Not part of this mockup. Open <button type="button" class="inline-link"
+                            data-goto="mqtt">MQTT</button> or <button type="button" class="inline-link"
+                            data-goto="logs">System Logs</button>.</p>
+                </div>
+            </div>
+        </main>
+    </div>
+    <script src="app.js"></script>
+</body>
+
+</html>
