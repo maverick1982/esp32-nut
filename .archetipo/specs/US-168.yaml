@@ -1,0 +1,96 @@
+schema: archetipo/spec/v2
+code: US-168
+title: Log via MQTT, con la scheda MQTT per il broker e la sezione MQTT in Remote logging (#69)
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 5
+status: TODO
+body: |
+  #### US-168: Log via MQTT, con la scheda MQTT per il broker e la sezione MQTT in Remote logging (#69)
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 5 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente che ha già un broker MQTT (Mosquitto, add-on di Home Assistant) e monitora l'UPS con NUT,
+  voglio che la scheda mandi il System Log al broker senza pubblicare lo stato dell'UPS,
+  in modo da raccogliere i log con gli strumenti che uso già (Node-RED, Telegraf) e conservarli oltre il buffer della scheda.
+
+  **Dimostrazione**
+  L'utente apre la nuova scheda MQTT, subito dopo NUT Server. Inserisce il broker (`192.168.1.10`, porta 1883, utente e password) e salva, senza riavviare. Lo stato è "Idle: nothing to publish" e nessun client MQTT è attivo. In System Logs → Remote logging accende "Send to MQTT" nella sezione MQTT. Lo stato nella scheda MQTT passa a Connected, e `mosquitto_sub -t 'esp32-nut/#' -v` mostra `esp32-nut/<id>/availability online` e le righe del System Log in JSON su `esp32-nut/<id>/log`. Nella barra dei log, accanto a "Syslog:", compare il chip "MQTT:". Con il broker spento, l'UPS e i client NUT continuano a funzionare come prima e lo stato passa a errore. Alla riaccensione del broker la scheda si riconnette da sola. Spegnendo "Send to MQTT", il broker riceve `offline` e il client si ferma.
+
+  **Criteri di Accettazione**
+  - [ ] **Scheda "MQTT"** nel menu, subito dopo "NUT Server", con i dati del broker:
+    - host (IP o nome), porta (predefinita 1883), utente e password;
+    - topic base, predefinito `esp32-nut/<device id>`, dove l'id è il `device_id` di `/api/system-status` (es. `ESP32-S3-A1B2C3`);
+    - nessun interruttore generale.
+  - [ ] **Stato della connessione** nella stessa scheda:
+    - badge Connected, Connecting, Error o Idle, con broker in uso, messaggi pubblicati e falliti, ultimo errore;
+    - con nessun uso acceso: "Idle: nothing to publish";
+    - un avviso dice che la connessione non è cifrata: la password del broker e i log, compresi i nomi utente dei login falliti, sono leggibili da chiunque sia sulla LAN.
+  - [ ] **API** `GET`/`POST /api/mqtt`, registrate con `guarded()` e non pubbliche (ADR 0009).
+    - La password si salva e non torna mai nelle risposte dell'API, come le credenziali NUT.
+    - Le impostazioni stanno in NVS, in un namespace proprio: restano dopo un aggiornamento OTA e si applicano senza riavvio.
+  - [ ] **Validazione:** la Web UI e l'API rifiutano con un messaggio chiaro:
+    - host vuoto o troppo lungo;
+    - porta fuori da 1–65535;
+    - topic base vuoto, troppo lungo o con i caratteri jolly `+` e `#`.
+  - [ ] **Sezione "MQTT" in System Logs → Remote logging**, accanto a "Syslog":
+    - "Send to MQTT", livello minimo (INFO, WARN, ERROR), righe al secondo, e il topic `<base>/log` in sola lettura;
+    - statistiche delle sole righe di log: inviate, scartate dal limite, perse a broker non pronto;
+    - impostazioni in `/api/logging` e nel namespace `logout`, come il syslog (ADR 0012); predefiniti: spento, INFO, 10 righe al secondo;
+    - senza broker configurato i campi sono disattivati, con la nota "Broker not configured" e un link alla scheda MQTT;
+    - un testo di aiuto dice che il broker non conserva lo storico: per archiviare le righe serve un subscriber sempre attivo, e per la sola archiviazione il syslog è più diretto.
+  - [ ] **Chip "MQTT:"** nella barra del System Log, accanto a "Syslog:":
+    - visibile solo con "Send to MQTT" acceso; il clic porta alla sezione MQTT;
+    - su smartphone la barra resta usabile con il layout di US-167.
+  - [ ] **Connessione:**
+    - solo in chiaro, `mqtt://` su TCP, senza TLS, con MQTT 3.1.1;
+    - il client MQTT parte solo quando almeno un uso è acceso (in questa spec, l'invio dei log) e si ferma quando si spengono tutti: con tutto spento non c'è nessun task MQTT;
+    - Last Will su `<base>/availability`: `offline`, retained; alla connessione la scheda pubblica `online`, retained; prima di una disconnessione voluta pubblica `offline`;
+    - la riconnessione dopo la perdita del broker è automatica.
+  - [ ] **Righe di log:**
+    - ogni riga va su `<base>/log` come JSON `{id, time, level, msg}`, come l'export della Web UI, con QoS 0 e senza retained;
+    - la consegna avviene dal task `log_out` senza aspettare il broker (ADR 0012): il task USB e il server NUT non aspettano mai la rete;
+    - con il broker irraggiungibile la coda in uscita ha un limite: la heap non cresce oltre quel limite, e le righe perse si contano.
+  - [ ] **Righe `[MQTT]`** che la scheda scrive su se stessa (connessione persa, broker irraggiungibile, autenticazione rifiutata):
+    - restano nel System Log, una volta per periodo di errore;
+    - non vanno a MQTT ma vanno al syslog, secondo la regola di `tag()` dell'ADR 0012;
+    - i cambi delle impostazioni di MQTT si registrano come avvisi, come per il syslog.
+  - [ ] **Schede e modalità:**
+    - funziona con la connessione attiva della scheda, Wi-Fi o Ethernet, senza `#if` per scheda (ADR 0010);
+    - in modalità AP la scheda MQTT resta visibile, con lo stato "not connected".
+  - [ ] **Moduli e ADR:**
+    - il modulo `mqtt` previsto dalla mappa dell'ADR 0010 diventa effettivo, con il task MQTT come suo task;
+    - l'ADR 0012 descrive MQTT come seconda uscita, con il client condiviso con gli usi futuri;
+    - `docs/plans/mqtt-support.md` rimanda alla spec.
+  - [ ] **Test e build:**
+    - test nativi per validazione, costruzione di topic e payload, regola di avvio e arresto del client e statistiche;
+    - e2e per la scheda MQTT, la sezione in Remote logging e il chip;
+    - build di tutte le schede ok, con lo spazio flash del 4 MB (#93) controllato e riportato nella PR.
+  - [ ] **Prova sul campo** sull'Eaton, con Mosquitto in LAN (porta 1883, utente e password), riportata nella spec:
+    - connessione, righe ricevute, broker spento e riacceso, client fermo con "Send to MQTT" spento;
+    - minimo di heap (`heap_min_free`, righe `[DIAG] Heap`) durante la connessione e la pubblicazione dei log, confrontato con l'upload OTA;
+    - nessun riavvio.
+
+  **Assunzioni**
+  - **Decisioni del 2026-12-08** (`docs/plans/mqtt-support.md`, tracking di #69):
+    - solo MQTT in chiaro;
+    - scheda MQTT per il broker più sezione MQTT in Remote logging;
+    - log e stato dell'UPS con interruttori indipendenti: questa spec copre solo i log;
+    - log prima dello stato.
+  - **Heap per operazione:** US-156 rimandava a questa spec il minimo di heap per operazione. Si decide di misurarlo solo nella prova sul campo, senza una funzione permanente nelle diagnostiche.
+  - **Libreria:** il client è `esp-mqtt`, già incluso nel core precompilato (55.03.312-1). Non serve nessuna libreria esterna.
+  - **Identità:** il client id è il `device_id` della scheda.
+  - **Fuori ambito:**
+    - TLS e porta 8883;
+    - stato dell'UPS (US-169);
+    - autodiscovery di Home Assistant (US-170);
+    - comandi via MQTT;
+    - sessioni persistenti e QoS 1 per i log.
+  - **Prova sul campo:** sull'UPS reale solo dopo un sì esplicito.
+history:
+  - status: TODO
+    at: "2026-12-08T13:22:52Z"

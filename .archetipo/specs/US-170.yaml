@@ -1,0 +1,62 @@
+schema: archetipo/spec/v2
+code: US-170
+title: Autodiscovery di Home Assistant per i sensori dell'UPS pubblicati via MQTT
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 3
+status: TODO
+body: |
+  #### US-170: Autodiscovery di Home Assistant per i sensori dell'UPS pubblicati via MQTT
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** US-169
+
+  **User Story**
+  Come utente di Home Assistant che non usa l'integrazione NUT,
+  voglio che i sensori dell'UPS compaiano da soli in Home Assistant,
+  in modo da non dover scrivere a mano la configurazione YAML di ogni sensore MQTT.
+
+  **Dimostrazione**
+  Con "Publish UPS state" acceso, l'utente accende "Home Assistant discovery" nella scheda MQTT. In Home Assistant, con l'integrazione MQTT e il prefisso `homeassistant`, compare un dispositivo con il nome host della scheda, il produttore e il modello dell'UPS. Ha i sensori di carica, autonomia, carico e tensioni (quelli che l'UPS espone), un sensore con lo stato e due sensori binari "On battery" e "Low battery". Spegnendo la scheda, le entità diventano "unavailable". Spegnendo "Home Assistant discovery", il dispositivo sparisce da Home Assistant.
+
+  **Criteri di Accettazione**
+  - [ ] **Impostazioni** nella scheda MQTT, in `/api/mqtt`:
+    - "Home Assistant discovery" sì/no, predefinito spento;
+    - prefisso di discovery, predefinito `homeassistant`, validato come il topic base;
+    - con "Publish UPS state" spento, l'interruttore è disattivato.
+  - [ ] **Messaggi di configurazione** retained su `<prefix>/<component>/<node_id>/<object_id>/config`, solo per le variabili di una tabella fissa che l'UPS espone:
+    - `battery.charge`, `battery.runtime`, `battery.voltage`, `input.voltage`, `output.voltage`, `ups.load`, `ups.realpower`, `ups.temperature`;
+    - ognuna con unità, `device_class`, `state_class` e `value_template` sul JSON di `<base>/state`.
+  - [ ] **Stato e sensori binari:**
+    - un sensore testuale per `ups.status`;
+    - due sensori binari, "On battery" (`OB` nella stringa di stato) e "Low battery" (`LB`), da `<base>/status`.
+  - [ ] **Dispositivo:** uno per scheda.
+    - L'identificatore è il `device_id` e il nome è il nome host della pagina Network (US-113).
+    - Produttore e modello vengono da `device.mfr`/`device.model`, oppure da `ups.mfr`/`ups.model` se mancano.
+    - `sw_version` è la versione del firmware e `configuration_url` l'indirizzo della Web UI.
+    - Gli `unique_id` restano stabili dopo un riavvio e un aggiornamento OTA.
+  - [ ] **Disponibilità:** ogni entità usa sia `<base>/availability` sia `<base>/ups_connected` (US-169), quindi diventa "unavailable" con la scheda offline o con l'UPS scollegato.
+  - [ ] **Pubblicazione e rimozione:**
+    - le configurazioni si pubblicano alla connessione e quando cambia l'insieme delle variabili (per esempio con un altro UPS);
+    - spegnendo la discovery, o cambiando il prefisso o il topic base, quelle pubblicate prima si rimuovono con un payload vuoto retained, così in Home Assistant non restano entità orfane.
+  - [ ] **Test e build:**
+    - test nativi per la tabella delle variabili, il JSON delle configurazioni (escape, `unique_id`, disponibilità) e la rimozione;
+    - e2e per l'interruttore e il prefisso;
+    - build di tutte le schede ok, con lo spazio flash del 4 MB (#93) riportato nella PR.
+  - [ ] **Prova** con un'istanza di Home Assistant (anche in Docker sul PC) e Mosquitto, riportata nella spec:
+    - dispositivo ed entità creati;
+    - valori aggiornati;
+    - entità "unavailable" con la scheda spenta;
+    - rimozione allo spegnimento della discovery.
+
+  **Assunzioni**
+  - **Valore:** secondo `docs/plans/mqtt-support.md` è l'aggiunta principale per chi usa Home Assistant senza l'integrazione NUT.
+  - **Sensori:** la tabella fissa copre i sensori più usati. Altre variabili si aggiungono come righe della tabella, senza codice speciale (ADR 0010).
+  - **Fuori ambito:**
+    - comandi e pulsanti in Home Assistant (fase 4 del piano, da valutare per la sicurezza);
+    - iscrizione a `homeassistant/status` per ripubblicare le configurazioni al riavvio di Home Assistant, inutile con i messaggi retained.
+history:
+  - status: TODO
+    at: "2026-12-08T13:22:52Z"

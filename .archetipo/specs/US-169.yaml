@@ -1,0 +1,63 @@
+schema: archetipo/spec/v2
+code: US-169
+title: Stato dell'UPS via MQTT, con la stringa di stato e un JSON delle variabili, periodico e a ogni cambio di ups.status
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 3
+status: TODO
+body: |
+  #### US-169: Stato dell'UPS via MQTT, con la stringa di stato e un JSON delle variabili, periodico e a ogni cambio di ups.status
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** US-168
+
+  **User Story**
+  Come utente di Home Assistant senza l'integrazione NUT, di Node-RED, di ioBroker o di openHAB,
+  voglio che la scheda pubblichi lo stato dell'UPS sul broker MQTT,
+  in modo da usarlo nelle mie automazioni senza un client NUT.
+
+  **Dimostrazione**
+  Nella scheda MQTT l'utente accende "Publish UPS state" con l'intervallo di 30 s, senza toccare l'invio dei log. `mosquitto_sub -t 'esp32-nut/#' -v` mostra `<base>/status OL`, `<base>/ups_connected true` e, ogni 30 s, `<base>/state` con un JSON di tutte le variabili, per esempio `{"battery.charge":100,"ups.status":"OL",...}`. Quando l'Eaton passa a batteria, `status` diventa `OB DISCHRG` alla lettura USB successiva, senza aspettare l'intervallo. Staccando l'UPS dalla scheda, `ups_connected` passa a `false` e non arrivano più valori vecchi.
+
+  **Criteri di Accettazione**
+  - [ ] **Impostazioni** nella scheda MQTT, in `/api/mqtt`:
+    - "Publish UPS state" sì/no, predefinito spento;
+    - intervallo di pubblicazione da 10 a 3600 s, predefinito 30 s; i valori fuori intervallo sono rifiutati dalla Web UI e dall'API;
+    - è indipendente da "Send to MQTT": si può accendere uno solo dei due;
+    - con "Publish UPS state" acceso il client MQTT parte anche con i log spenti (regola di avvio di US-168).
+  - [ ] **`<base>/status`:** la stringa di stato NUT (`OL`, `OB DISCHRG LB`, …), retained, QoS 1.
+  - [ ] **`<base>/state`:**
+    - JSON piatto con i nomi NUT e le stesse variabili che vede un client NUT con `LIST VAR`, senza le chiavi interne `ups.status.*`;
+    - le variabili di tipo numerico (lo stesso tipo di `GET TYPE`) sono numeri JSON, le altre stringhe;
+    - retained, QoS 0.
+  - [ ] **Quando si pubblica:** a ogni intervallo e subito quando cambia `ups.status` (entrambi i topic), senza aspettare l'intervallo.
+  - [ ] **UPS scollegato o dati scaduti** (i casi in cui NUT risponde `DATA-STALE`):
+    - `<base>/ups_connected` passa a `false`, retained, e non si pubblicano `status` né `state` con valori vecchi;
+    - quando tornano i dati, `ups_connected` torna a `true` e i due topic si pubblicano subito.
+  - [ ] **Concorrenza:** i valori si leggono dalla stessa fonte del server NUT, tramite l'interfaccia lato consumatore (ADR 0010) e sotto il lock dei dati (ADR 0002). Il task USB e il server NUT non aspettano mai il broker.
+  - [ ] **Dimensione del JSON:**
+    - il JSON dell'UPS con più variabili tra le fixture native entra nel buffer di uscita;
+    - se un payload non entra, la scheda scrive una riga `[MQTT]` nel System Log e non pubblica un JSON troncato.
+  - [ ] **Statistiche:** la scheda MQTT mostra quando è stato pubblicato lo stato l'ultima volta.
+  - [ ] **Test e build:**
+    - test nativi per la costruzione del JSON (tipi, esclusione di `ups.status.*`, escape), il rilevamento del cambio di stato e la regola di `ups_connected`;
+    - e2e per l'interruttore e l'intervallo;
+    - build di tutte le schede ok, con lo spazio flash del 4 MB (#93) riportato nella PR.
+  - [ ] **Prova sul campo** sull'Eaton, riportata nella spec:
+    - pubblicazione periodica;
+    - passaggio OL → OB → OL, con il distacco della rete fatto dal maintainer;
+    - UPS staccato e riattaccato.
+
+  **Assunzioni**
+  - **Forma del payload, decisa il 2026-12-08:** JSON unico più `status` separato.
+    - Chi usa Node-RED legge i valori con `msg.payload["battery.charge"]`, oppure in JSONata con ``payload.`battery.charge` ``, e si collega a `status` per i cambi di stato.
+    - I topic per variabile si aggiungeranno come opzione solo se qualcuno li chiede.
+  - **`ups_connected`:** è un topic distinto da `availability`. `availability` dice se la scheda è viva, `ups_connected` se l'UPS risponde. US-170 li usa entrambi.
+  - **Retained:** `status` e `state` sono retained, così un subscriber che si riavvia (Home Assistant) ha subito l'ultimo valore. Con la scheda offline vale `availability`.
+  - **Prova OB:** durante un blackout di prova il PC e il router possono restare senza rete. Il broker e il subscriber che registrano il passaggio vanno organizzati nel piano (per esempio su un dispositivo alimentato a batteria, oppure leggendo le righe dopo il ritorno della rete).
+  - **Fuori ambito:** autodiscovery di Home Assistant (US-170), topic per variabile, comandi via MQTT.
+history:
+  - status: TODO
+    at: "2026-12-08T13:22:52Z"
