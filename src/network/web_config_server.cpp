@@ -12,6 +12,7 @@
 #include "core/mem_diag.h"
 #include "core/task_stack_probe.h"
 #include "core/log_dispatcher.h"
+#include "DeviceId.h"
 #include "LogSince.h"
 #include "core/chip_temp_sampler.h"
 #include "network/web_assets.h"
@@ -942,11 +943,7 @@ void WebConfigServer::handleSystemStatus() {
     doc["version"] = FIRMWARE_VERSION;
     uint8_t mac[6] = {0};
     if (network) network->macAddress(mac);
-    char dev_id[32];
-    // Lo standard convenzionale per i dispositivi ESP è usare la seconda metà del MAC (gli ultimi 3 byte)
-    // poiché i primi 3 byte rappresentano l'OUI di Espressif.
-    snprintf(dev_id, sizeof(dev_id), "%s-%02X%02X%02X", ESP.getChipModel(), mac[3], mac[4], mac[5]);
-    doc["device_id"] = String(dev_id);
+    doc["device_id"] = formatDeviceId(ESP.getChipModel(), mac);
     
     // Status of the active link: "AP Mode Active", the SSID or "Connecting" on Wi-Fi
     doc["wifi"]["status"] = network ? network->statusText() : String("Disconnected");

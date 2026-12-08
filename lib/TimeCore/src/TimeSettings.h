@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include "TimeZones.h"
+#include "ServerHost.h"
 
 /**
  * @brief Network time settings of Board Settings (US-117). Pure logic, native tests.
@@ -19,7 +20,7 @@ struct TimeSettings {
     bool dhcp;
 };
 
-static const size_t NTP_SERVER_MAX = 63;
+static const size_t NTP_SERVER_MAX = SERVER_HOST_MAX;
 static const char* const NTP_DEFAULT_SERVER = "pool.ntp.org";
 
 inline TimeSettings timeDefaults() {
@@ -27,16 +28,9 @@ inline TimeSettings timeDefaults() {
     return s;
 }
 
-// A host name (letters, digits, '-', '.') or an IPv4 address, 1-63 characters: the rules
-// of validSyslogHost (SyslogSettings.h)
+// A host name (letters, digits, '-', '.') or an IPv4 address, 1-63 characters (ServerHost.h)
 inline bool validNtpServer(const String& host) {
-    if (host.length() == 0 || host.length() > NTP_SERVER_MAX) return false;
-    for (size_t i = 0; i < host.length(); i++) {
-        char c = host[i];
-        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
-        if (!ok) return false;
-    }
-    return host[0] != '.' && host[0] != '-' && host[host.length() - 1] != '.';
+    return validServerHost(host);
 }
 
 // Values a corrupted NVS entry could hold: an unknown zone goes back to UTC, an invalid
