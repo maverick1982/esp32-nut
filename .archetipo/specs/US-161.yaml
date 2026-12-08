@@ -6,7 +6,7 @@ epic:
   title: Gestione USB Host
 priority: HIGH
 points: 3
-status: REVIEW
+status: DONE
 body: |-
   #### US-161: Risposte di controllo più lunghe del richiesto senza crash dello stack USB, lunghezza delle richieste di NUT per le Back-UPS CS ed ES 525 (#188)
 
@@ -55,3 +55,5 @@ history:
     at: "2026-12-05T18:24:50Z"
   - status: REVIEW
     at: "2026-12-05T19:05:36Z"
+  - status: DONE
+    at: "2026-12-08T08:12:56Z"
