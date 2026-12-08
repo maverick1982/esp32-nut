@@ -6,7 +6,7 @@ epic:
   title: Connettività di Rete e Configurazione
 priority: MEDIUM
 points: 3
-status: REVIEW
+status: DONE
 body: |-
   #### US-167: Menu a scomparsa (hamburger) nella Web UI su smartphone, con barra fissa in alto
 
@@ -53,3 +53,5 @@ history:
     at: "2026-12-08T09:12:18Z"
   - status: REVIEW
     at: "2026-12-08T09:36:02Z"
+  - status: DONE
+    at: "2026-12-08T10:07:51Z"
