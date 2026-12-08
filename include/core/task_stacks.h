@@ -19,11 +19,12 @@
  * Pure logic, no FreeRTOS, no heap: covered by the native tests (test_task_stacks).
  */
 
-#define TASK_STACKS_COUNT 5
+#define TASK_STACKS_COUNT 6
 
-// Order of the spec. "USB HID Host" is the task of lib/usb_host_hid/hid_host.c
+// Order of the spec. "USB HID Host" is the task of lib/usb_host_hid/hid_host.c; "mqtt_task"
+// is the task of esp-mqtt, present only while an MQTT use is on (US-168)
 static const char* const TASK_STACKS_WATCHED[TASK_STACKS_COUNT] = {
-    "loopTask", "ups_poll", "USB HID Host", "usb_host_events", "log_out",
+    "loopTask", "ups_poll", "USB HID Host", "usb_host_events", "log_out", "mqtt_task",
 };
 
 // One task of the snapshot

@@ -68,6 +68,9 @@ public:
     const char* typeName() const;
     String localIP() const;
     void macAddress(uint8_t mac[6]) const;
+    // Chip model and the last three bytes of the board MAC from eFuse, the same on every link
+    // (DeviceId.h): the device_id of /api/system-status and the MQTT client id (US-168)
+    String deviceId() const;
     // Status of the active link for the Network page; type "none" without a link (US-112)
     void linkInfo(NetLinkInfo& out) const;
     // Name in use on the active link (US-113). The access point has none: then the name

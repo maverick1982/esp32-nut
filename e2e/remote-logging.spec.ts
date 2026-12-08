@@ -1,5 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
-import { serveIndex, serveLogin } from './support/webui';
+import { serveIndex, serveLogin, clickTab } from './support/webui';
 
 // US-116: Remote logging panel and syslog indicator of the System Logs page (ADR 0012).
 // GET/POST /api/logging are mocked; the options of the selects come from the GET.
@@ -16,9 +16,34 @@ interface Syslog {
   rate: number;
 }
 
+// US-168: MQTT output of Remote logging (the broker is in the MQTT tab)
+type MqttState = 'idle' | 'connecting' | 'connected' | 'error';
+
+interface MqttLog {
+  enabled: boolean;
+  min_level: string;
+  rate: number;
+}
+
+interface MqttLogStatus {
+  state: MqttState;
+  error: string;
+  broker_configured: boolean;
+  topic: string;
+  sent: number;
+  failed: number;
+  rate_limited: number;
+  not_ready: number;
+}
+
 interface Mock {
   syslog: Syslog;
   status: { state: State; target: string; error: string; sent: number; failed: number; rate_limited: number; not_ready: number };
+  /** MQTT part of the GET; absent = a firmware without it */
+  mqtt?: MqttLog;
+  mqttStatus?: MqttLogStatus;
+  /** MQTT state the device reaches once a POST turns the output on */
+  mqttAfterPost?: MqttState;
   /** POST bodies received */
   posts: any[];
   /** GET requests received */
@@ -59,10 +84,12 @@ async function routeLogging(page: Page, mock: Mock): Promise<void> {
     const req = route.request();
     if (req.method() === 'GET') {
       mock.gets++;
-      return route.fulfill({
-        json: { syslog: mock.syslog, status: { syslog: mock.status }, options: OPTIONS },
-        headers: { 'Cache-Control': 'no-store' },
-      });
+      const json: any = { syslog: mock.syslog, status: { syslog: mock.status }, options: OPTIONS };
+      if (mock.mqtt && mock.mqttStatus) {
+        json.mqtt = mock.mqtt;
+        json.status.mqtt = mock.mqttStatus;
+      }
+      return route.fulfill({ json, headers: { 'Cache-Control': 'no-store' } });
     }
     if (req.method() === 'POST') {
       const body = JSON.parse(req.postData() || '{}');
@@ -70,6 +97,14 @@ async function routeLogging(page: Page, mock: Mock): Promise<void> {
       if (mock.postStatus !== 200) {
         return route.fulfill({ status: mock.postStatus, json: { error: mock.postError } });
       }
+      if (body.mqtt && mock.mqtt && mock.mqttStatus) {
+        mock.mqtt = { ...mock.mqtt, ...body.mqtt };
+        mock.mqttStatus = {
+          ...mock.mqttStatus,
+          state: mock.mqtt.enabled ? (mock.mqttAfterPost ?? 'connecting') : 'idle',
+        };
+      }
+      if (!body.syslog) return route.fulfill({ json: { success: true } });
       mock.syslog = { ...mock.syslog, ...body.syslog };
       if (mock.afterPost) {
         mock.status = {
@@ -309,6 +344,148 @@ test.describe('Remote logging (US-116): phone', () => {
     await page.locator('[data-target="logs"]').dispatchEvent('click');
     await expect(page.locator('#syslog-chip-text')).toContainText('Error');
     await expect(page.locator('#remote-log')).toBeVisible();
+    const sizes = await page.evaluate(() => ({
+      scroll: document.documentElement.scrollWidth,
+      client: document.documentElement.clientWidth,
+    }));
+    expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
+  });
+});
+
+// --- US-168: MQTT output of Remote logging and its chip ---
+
+const MQTT_TOPIC = 'esp32-nut/ESP32-S3-A1B2C3/log';
+
+function withMqtt(mock: Mock, enabled: boolean, state: MqttState, broker = true): void {
+  mock.mqtt = { enabled, min_level: 'INFO', rate: 10 };
+  mock.mqttStatus = {
+    state, error: '', broker_configured: broker, topic: MQTT_TOPIC,
+    sent: enabled ? 1184 : 0, failed: 0, rate_limited: enabled ? 3 : 0, not_ready: 0,
+  };
+}
+
+test.describe('Remote logging, MQTT (US-168)', () => {
+  let mock: Mock;
+
+  test.beforeEach(async ({ page }) => {
+    await serveIndex(page);
+    mock = newMock();
+    await routeLogging(page, mock);
+  });
+
+  test('turns on log sending to MQTT; the chip appears next to Syslog', async ({ page }) => {
+    withMqtt(mock, false, 'idle');
+    mock.mqttAfterPost = 'connected';
+    await openLogs(page);
+
+    // Section after Syslog, defaults, read-only topic, no chip while off
+    const syslogBox = await page.locator('#syslog-section').boundingBox();
+    const mqttBox = await page.locator('#mqtt-log-section').boundingBox();
+    expect(mqttBox!.y).toBeGreaterThan(syslogBox!.y);
+    await expect(page.locator('#mqtt-log-title')).toHaveText('MQTT');
+    await expect(page.locator('#mqtt-log-section')).toContainText('always connected');
+    await expect(page.locator('#mqtt-log-on')).not.toBeChecked();
+    await expect(page.locator('#mqtt-log-level')).toHaveValue('INFO');
+    await expect(page.locator('#mqtt-log-rate')).toHaveValue('10');
+    await expect(page.locator('#mqtt-log-topic')).toHaveText(MQTT_TOPIC);
+    await expect(page.locator('#mqtt-log-nobroker')).toBeHidden();
+    await expect(page.locator('#mqtt-chip')).toBeHidden();
+    await expect(page.locator('#mqtt-log-sent')).toHaveText('—');
+
+    // Counters the device reports once sending is on
+    mock.mqttStatus = { ...mock.mqttStatus!, sent: 1184, rate_limited: 3 };
+    await page.locator('#mqtt-log-form .switch').click();
+    await expect(page.locator('#mqtt-log-on-state')).toHaveText('On');
+    await page.click('#btn-save-mqtt-log');
+
+    await expect(page.locator('#mqtt-log-result')).toContainText('Saved');
+    // Only the MQTT part is sent
+    expect(mock.posts).toEqual([{ mqtt: { enabled: true, min_level: 'INFO', rate: 10 } }]);
+    await expect(page.locator('#mqtt-chip')).toBeVisible();
+    await expect(page.locator('#mqtt-chip-text')).toHaveText('Connected');
+    await expect(page.locator('#mqtt-chip-dot')).toHaveClass(/success/);
+    await expect(page.locator('#mqtt-log-badge')).toHaveClass(/link-badge connected/);
+    await expect(page.locator('#mqtt-log-sent')).toHaveText('1,184');
+    await expect(page.locator('#mqtt-log-limited')).toHaveText('3');
+    await expect(page.locator('#mqtt-log-dropped')).toHaveText('0');
+    // The syslog chip is still there, unchanged
+    await expect(page.locator('#syslog-chip-text')).toHaveText('Off');
+  });
+
+  test('without a broker the fields are disabled and a note leads to the MQTT tab', async ({ page }) => {
+    withMqtt(mock, false, 'idle', false);
+    await openLogs(page);
+
+    await expect(page.locator('#mqtt-log-nobroker')).toBeVisible();
+    await expect(page.locator('#mqtt-log-nobroker')).toContainText('Broker not configured');
+    await expect(page.locator('#mqtt-log-status')).toBeHidden();
+    await expect(page.locator('#mqtt-log-on')).toBeDisabled();
+    await expect(page.locator('#mqtt-log-level')).toBeDisabled();
+    await expect(page.locator('#mqtt-log-rate')).toBeDisabled();
+    await expect(page.locator('#btn-save-mqtt-log')).toBeDisabled();
+
+    await page.locator('#mqtt-log-nobroker [data-goto="mqtt"]').click();
+    await expect(page.locator('#content-mqtt')).toHaveClass(/active/);
+  });
+
+  test('the chip shows only the state, with the last error in its title, and leads to the section', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    withMqtt(mock, true, 'error');
+    mock.mqttStatus!.error = 'Connection refused: bad username or password';
+    await openLogs(page);
+
+    const chip = page.locator('#mqtt-chip');
+    await expect(chip).toBeVisible();
+    await expect(page.locator('#mqtt-chip-text')).toHaveText('Error');
+    await expect(page.locator('#mqtt-chip-dot')).toHaveClass(/danger/);
+    await expect(chip).toHaveAttribute('title', 'Last error: Connection refused: bad username or password');
+    await expect(page.locator('#mqtt-log-problem')).toContainText('bad username or password');
+
+    await expect(page.locator('#btn-save-mqtt-log')).not.toBeInViewport();
+    await chip.click();
+    await expect(page.locator('#mqtt-log-title')).toBeInViewport();
+
+    // Turning sending off hides the chip
+    await page.locator('#mqtt-log-form .switch').click();
+    await page.click('#btn-save-mqtt-log');
+    await expect(chip).toBeHidden();
+    expect(mock.posts[0]).toEqual({ mqtt: { enabled: false, min_level: 'INFO', rate: 10 } });
+  });
+
+  test('client-side validation of the lines per second blocks the POST', async ({ page }) => {
+    withMqtt(mock, false, 'idle');
+    await openLogs(page);
+    await page.fill('#mqtt-log-rate', '0');
+    await page.click('#btn-save-mqtt-log');
+    await expect(page.locator('#mqtt-log-error')).toContainText('Invalid lines per second');
+    await expect(page.locator('#f-mqtt-log-rate')).toHaveClass(/invalid/);
+    expect(mock.posts).toHaveLength(0);
+  });
+
+  test('without the MQTT part the section shows the defaults, with no broker and no chip', async ({ page }) => {
+    await openLogs(page);
+    await expect(page.locator('#syslog-chip-text')).toHaveText('Off');
+    await expect(page.locator('#mqtt-log-section')).toBeVisible();
+    await expect(page.locator('#mqtt-log-nobroker')).toBeVisible();
+    await expect(page.locator('#mqtt-log-rate')).toHaveValue('10');
+    await expect(page.locator('#mqtt-chip')).toBeHidden();
+  });
+});
+
+test.describe('Remote logging, MQTT (US-168): phone', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('the log bar with both chips causes no horizontal scroll', async ({ page }) => {
+    await serveIndex(page);
+    const mock = newMock();
+    mock.syslog = { ...defaults(), enabled: true, host: 'a-very-long-syslog-server-name.example.lan' };
+    mock.status = { ...mock.status, state: 'active', target: 'a-very-long-syslog-server-name.example.lan:514' };
+    withMqtt(mock, true, 'connecting');
+    await routeLogging(page, mock);
+    await page.goto('http://esp32.local/');
+    await clickTab(page, 'logs');
+    await expect(page.locator('#mqtt-chip')).toBeVisible();
+    await expect(page.locator('#syslog-chip')).toBeVisible();
     const sizes = await page.evaluate(() => ({
       scroll: document.documentElement.scrollWidth,
       client: document.documentElement.clientWidth,

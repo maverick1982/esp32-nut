@@ -3,6 +3,7 @@
 #include "network/eth_link.h"
 #include "core/app_logger.h"
 #include "NetHostname.h"
+#include "DeviceId.h"
 #include <esp_task_wdt.h>
 #include <esp_mac.h>
 
@@ -202,6 +203,15 @@ void AppNetworkManager::macAddress(uint8_t mac[6]) const {
     } else {
         memset(mac, 0, 6);
     }
+}
+
+String AppNetworkManager::deviceId() const {
+    // From eFuse, not from the active link: no link or the AP would give another id (DeviceId.h)
+    uint8_t sta[6], eth[6], mac[6];
+    bool sta_ok = esp_read_mac(sta, ESP_MAC_WIFI_STA) == ESP_OK;
+    bool eth_ok = esp_read_mac(eth, ESP_MAC_ETH) == ESP_OK;
+    deviceIdMac(m_hasWifi, sta_ok, sta, eth_ok, eth, mac);
+    return formatDeviceId(ESP.getChipModel(), mac);
 }
 
 void AppNetworkManager::linkInfo(NetLinkInfo& out) const {

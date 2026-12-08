@@ -15,6 +15,9 @@
 #include "NUTServer.h"
 #include "SyslogSettings.h"
 #include "SyslogStatus.h"
+#include "MqttLogSettings.h"
+#include "MqttSettings.h"
+#include "MqttStatus.h"
 #include "TimeSettings.h"
 #include "TimeStatus.h"
 #include "NtpSource.h"
@@ -36,6 +39,18 @@ struct TimeStatusView {
     NtpOrigin origin;
     DhcpNtpState dhcp;
     String dhcp_server;
+};
+
+// MQTT output of Remote logging for GET /api/logging (US-168): its settings, whether the
+// broker of the MQTT tab is set, the log topic, the connection state and the line counters
+struct MqttLogView {
+    MqttLogSettings settings;
+    bool broker_configured;
+    String topic;
+    MqttState state;
+    // Last connection error ("" when there is none), from MqttStatus
+    String error;
+    LogOutputStats stats;
 };
 
 // The bound Q* driver for GET /api/board (US-138): detected is the claimed protocol
@@ -271,13 +286,35 @@ public:
     // the message of the 409. A firmware upload in progress blocks it
     static const char* restartBlockedReason(bool upload_running);
 
-    static String remoteLogJson(const SyslogSettings& syslog, const SyslogStatus& status);
+    // With mqtt (US-168) it adds "mqtt":{enabled,min_level,rate} and "status":{"mqtt":{state,
+    // broker_configured,topic,sent,failed,rate_limited,not_ready}}
+    static String remoteLogJson(const SyslogSettings& syslog, const SyslogStatus& status,
+                                const MqttLogView* mqtt = nullptr);
     // POST /api/logging: {"syslog":{...}} with any of the fields above; the others keep
     // their value. 0 with next filled, otherwise 400 {"error"}: "Invalid request",
     // "Invalid server", "Invalid port", "Invalid protocol", "Invalid facility",
     // "Invalid level", "Invalid rate", "Server required to enable syslog"
     static int checkRemoteLogBody(JsonVariantConst body, const SyslogSettings& current, SyslogSettings& next,
                                   String& response);
+    // The "mqtt" object of POST /api/logging (US-168): {enabled,min_level,rate}, any of them;
+    // the others keep their value. 0 with next filled, otherwise 400 {"error"}: "Invalid
+    // request", "Invalid level", "Invalid rate", "MQTT broker not configured" (turned on
+    // without a broker in the MQTT tab)
+    static int checkMqttLogBody(JsonVariantConst mqtt, const MqttLogSettings& current, bool broker_configured,
+                                MqttLogSettings& next, String& response);
+
+    // GET /api/mqtt (US-168): {"mqtt":{host,port,username,has_password,base_topic,
+    // default_base_topic},"status":{state,idle_reason,broker,client_id,published,failed,error,
+    // uses:["log"]},"limits":{host_max,topic_max,user_max,password_max}}. Never the password
+    static String mqttJson(const MqttSettings& settings, const String& default_base, const MqttStatus& status);
+    // POST /api/mqtt {"mqtt":{host,port,username,password,base_topic,remove_password}}, any of
+    // them, merged into current: an empty or absent password keeps the saved one,
+    // "remove_password": true empties it (400 "Invalid request" with a non-empty password in
+    // the same body). 0 with next valid, otherwise 400 {"error","field"}: "Invalid host",
+    // "Invalid port", "Invalid base topic", "Username too long", "Password too long"; or
+    // {"error":"Invalid request"} for a malformed body
+    static int checkMqttBody(JsonVariantConst body, const MqttSettings& current, MqttSettings& next,
+                             String& response);
 
     // POST e GET /api/usb/dump/read (US-119): stato della lettura su richiesta dell'export,
     // {"state":"idle|reading|done|interrupted","total","done","read","empty","failed"}

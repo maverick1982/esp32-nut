@@ -5,6 +5,7 @@
 #include "AuthService.h"
 #include "UpsCommands.h"
 #include "BoardTime.h"
+#include "DeviceId.h"
 #include "network/web_config_server.h"
 #include <ArduinoJson.h>
 #include "core/app_logger.h"
@@ -12,7 +13,12 @@
 #include "core/mem_diag.h"
 #include "core/task_stack_probe.h"
 #include "core/log_dispatcher.h"
-#include "DeviceId.h"
+#include "core/mqtt_settings_store.h"
+#include "mqtt/mqtt_connection.h"
+#include "mqtt/mqtt_log_output.h"
+#include "MqttSettingsChange.h"
+#include "MqttTopics.h"
+#include "MqttRunRule.h"
 #include "LogSince.h"
 #include "core/chip_temp_sampler.h"
 #include "network/web_assets.h"
@@ -147,6 +153,10 @@ void WebConfigServer::begin(bool isAPMode) {
     server.on("/api/update/settings", HTTP_POST, guarded([this]() { handleUpdateSettings(); }));
     server.on("/api/logging", HTTP_GET, guarded([this]() { handleGetLogging(); }));
     server.on("/api/logging", HTTP_POST, guarded([this]() { handleSetLogging(); }));
+    // MQTT broker of the MQTT tab (US-168): not public in AuthPolicy (ADR 0009), it carries
+    // the broker password
+    server.on("/api/mqtt", HTTP_GET, guarded([this]() { handleGetMqtt(); }));
+    server.on("/api/mqtt", HTTP_POST, guarded([this]() { handleSetMqtt(); }));
     server.on("/api/time", HTTP_GET, guarded([this]() { handleGetTime(); }));
     server.on("/api/time", HTTP_POST, guarded([this]() { handleSetTime(); }));
     server.on("/api/logs", HTTP_GET, guarded([this]() { handleLogs(); }));
@@ -274,6 +284,8 @@ void WebConfigServer::loop() {
         // US-152: the high water marks start again at every boot, and saving the settings,
         // an OTA upload or a restore end here: their peak is only in this line
         TaskStackProbe::log("before restart");
+        // A wanted disconnection: offline on the broker now, not the Last Will later
+        if (mqtt_connection) mqtt_connection->announceRestart(MQTT_RESTART_WAIT_MS);
         if (ups_source) {
             ups_source->end();
             vTaskDelay(pdMS_TO_TICKS(100));
@@ -667,14 +679,29 @@ void WebConfigServer::setRemoteLog(LogSettingsStore* store, SyslogOutput* syslog
     log_dispatcher = dispatcher;
 }
 
+bool WebConfigServer::mqttLogView(MqttLogView& view) {
+    if (!log_store || !mqtt_store || !mqtt_connection || !mqtt_log) return false;
+    const MqttSettings broker = mqtt_store->load(mqttDefaultBase());
+    view.settings = log_store->loadMqttLog();
+    view.broker_configured = mqttConfigured(broker);
+    view.topic = mqttLogTopic(broker.base_topic);
+    const MqttStatus status = mqtt_connection->status();
+    view.state = status.state;
+    view.error = status.error;
+    view.stats = mqtt_log->statsCopy();
+    return true;
+}
+
 void WebConfigServer::handleGetLogging() {
     if (!log_store || !syslog_output) {
         server.send(503, "application/json", "{\"error\":\"Remote logging not available\"}");
         return;
     }
+    MqttLogView mqtt;
+    const bool has_mqtt = mqttLogView(mqtt);
     server.sendHeader("Cache-Control", "no-store");
     server.send(200, "application/json",
-                WebApiJson::remoteLogJson(log_store->loadSyslog(), syslog_output->status()));
+                WebApiJson::remoteLogJson(log_store->loadSyslog(), syslog_output->status(), has_mqtt ? &mqtt : nullptr));
 }
 
 void WebConfigServer::handleSetLogging() {
@@ -688,24 +715,114 @@ void WebConfigServer::handleSetLogging() {
         server.send(400, "application/json", "{\"error\":\"Invalid request\"}");
         return;
     }
-    SyslogSettings next;
-    String rejected;
-    if (int status = WebApiJson::checkRemoteLogBody(doc, log_store->loadSyslog(), next, rejected)) {
-        server.send(status, "application/json", rejected);
+    // {"syslog":{...}}, {"mqtt":{...}} (US-168) or both: everything is checked before saving
+    const bool has_syslog = !doc["syslog"].isUnbound();
+    const bool has_mqtt = !doc["mqtt"].isUnbound() && mqtt_log && mqtt_store;
+    if (!has_syslog && !has_mqtt) {
+        server.send(400, "application/json", "{\"error\":\"Invalid request\"}");
         return;
     }
-    if (!log_store->saveSyslog(next)) {
+    SyslogSettings next;
+    MqttLogSettings next_mqtt;
+    String rejected;
+    if (has_syslog) {
+        if (int status = WebApiJson::checkRemoteLogBody(doc, log_store->loadSyslog(), next, rejected)) {
+            server.send(status, "application/json", rejected);
+            return;
+        }
+    }
+    if (has_mqtt) {
+        const bool broker = mqttConfigured(mqtt_store->load(mqttDefaultBase()));
+        if (int status = WebApiJson::checkMqttLogBody(doc["mqtt"], log_store->loadMqttLog(), broker, next_mqtt, rejected)) {
+            server.send(status, "application/json", rejected);
+            return;
+        }
+    }
+    if ((has_syslog && !log_store->saveSyslog(next)) || (has_mqtt && !log_store->saveMqttLog(next_mqtt))) {
         server.send(500, "application/json", "{\"error\":\"Failed to save settings\"}");
         return;
     }
     // Applied by the log task within a second, no restart; the log task logs the change
-    // and tells the syslog server (SyslogChange.h)
+    // and tells the previous receiver (SyslogChange.h, MqttLogChange.h)
     String who = webUiUser();
-    syslog_output->configure(next, who.length() > 0 ? who : String("Web UI"));
-    // Syslog on: queue and log task, if they do not exist yet. After configure(), so the
-    // first poll() of a new task finds the settings to apply. Syslog off: the log task
-    // applies it, tells the previous server and frees itself (US-151)
-    if (next.enabled && log_dispatcher && !log_dispatcher->start()) {
+    if (who.length() == 0) who = "Web UI";
+    if (has_syslog) syslog_output->configure(next, who);
+    if (has_mqtt) mqtt_log->configure(next_mqtt, who);
+    // An output on: queue and log task, if they do not exist yet. After configure(), so the
+    // first poll() of a new task finds the settings to apply. Off: the log task applies it,
+    // tells the previous receiver and frees itself (US-151)
+    const bool turned_on = (has_syslog && next.enabled) || (has_mqtt && next_mqtt.enabled);
+    if (turned_on && log_dispatcher && !log_dispatcher->start()) {
+        server.send(503, "application/json", "{\"error\":\"Not enough memory to start remote logging\"}");
+        return;
+    }
+    server.send(200, "application/json", "{\"success\":true}");
+}
+
+// --- MQTT broker of the MQTT tab (US-168) ---
+
+String WebConfigServer::deviceId() const {
+    if (network) return network->deviceId();
+    const uint8_t none[6] = {0};
+    return formatDeviceId(ESP.getChipModel(), none);
+}
+
+String WebConfigServer::mqttDefaultBase() const {
+    return mqttDefaultBaseTopic(deviceId());
+}
+
+void WebConfigServer::setMqtt(MqttSettingsStore* store, MqttConnection* connection, MqttLogOutput* log_output) {
+    mqtt_store = store;
+    mqtt_connection = connection;
+    mqtt_log = log_output;
+}
+
+void WebConfigServer::handleGetMqtt() {
+    if (!mqtt_store || !mqtt_connection) {
+        server.send(503, "application/json", "{\"error\":\"MQTT not available\"}");
+        return;
+    }
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "application/json",
+                WebApiJson::mqttJson(mqtt_store->load(mqttDefaultBase()), mqttDefaultBase(), mqtt_connection->status()));
+}
+
+void WebConfigServer::handleSetMqtt() {
+    if (!requireJson()) return;
+    if (!mqtt_store || !mqtt_connection) {
+        server.send(503, "application/json", "{\"error\":\"MQTT not available\"}");
+        return;
+    }
+    JsonDocument doc;
+    if (!server.hasArg("plain") || deserializeJson(doc, server.arg("plain"))) {
+        server.send(400, "application/json", "{\"error\":\"Invalid request\"}");
+        return;
+    }
+    const String default_base = mqttDefaultBase();
+    const MqttSettings current = mqtt_store->load(default_base);
+    MqttSettings next;
+    String rejected;
+    if (int status = WebApiJson::checkMqttBody(doc, current, next, rejected)) {
+        server.send(status, "application/json", rejected);
+        return;
+    }
+    if (!mqtt_store->save(next, default_base)) {
+        server.send(500, "application/json", "{\"error\":\"Failed to save settings\"}");
+        return;
+    }
+    String who = webUiUser();
+    String line = mqttBrokerChangeLine(current, next, who.length() > 0 ? who : String("Web UI"));
+    if (line.length() > 0) {
+        AppLogger::logNotice("INFO", "%s", line.c_str());
+        // Applied without a restart by the task that owns the client (the log task): it is
+        // started if the log output is on, so a change reaches a running client too. Nothing
+        // changed: no reconnection. Default base topic as at boot: empty, resolved by the
+        // connection from the device id
+        MqttSettings applied = next;
+        applied.base_topic = storedBaseTopic(next.base_topic, default_base);
+        mqtt_connection->configure(applied);
+    }
+    if (log_store && log_store->loadMqttLog().enabled && log_dispatcher && !log_dispatcher->start()) {
         server.send(503, "application/json", "{\"error\":\"Not enough memory to start remote logging\"}");
         return;
     }
@@ -941,9 +1058,7 @@ void WebConfigServer::handleSystemStatus() {
     JsonDocument doc;
     
     doc["version"] = FIRMWARE_VERSION;
-    uint8_t mac[6] = {0};
-    if (network) network->macAddress(mac);
-    doc["device_id"] = formatDeviceId(ESP.getChipModel(), mac);
+    doc["device_id"] = deviceId();
     
     // Status of the active link: "AP Mode Active", the SSID or "Connecting" on Wi-Fi
     doc["wifi"]["status"] = network ? network->statusText() : String("Disconnected");

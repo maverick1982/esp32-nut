@@ -10,6 +10,9 @@ static const char* kKeyProto = "sl_proto";
 static const char* kKeyFacility = "sl_fac";
 static const char* kKeyLevel = "sl_lvl";
 static const char* kKeyRate = "sl_rate";
+static const char* kKeyMqttOn = "mq_on";
+static const char* kKeyMqttLevel = "mq_lvl";
+static const char* kKeyMqttRate = "mq_rate";
 
 SyslogSettings LogSettingsStore::loadSyslog() {
     SyslogSettings s = syslogDefaults();
@@ -39,6 +42,27 @@ bool LogSettingsStore::saveSyslog(const SyslogSettings& s) {
               prefs.putUChar(kKeyFacility, s.facility) > 0 &&
               prefs.putUChar(kKeyLevel, (uint8_t)s.min_level) > 0 &&
               prefs.putUShort(kKeyRate, s.rate) > 0;
+    prefs.end();
+    return ok;
+}
+
+MqttLogSettings LogSettingsStore::loadMqttLog() {
+    MqttLogSettings s = mqttLogDefaults();
+    Preferences prefs;
+    if (!NvsNamespace::beginRead(prefs, kNamespace)) return s;
+    s.enabled = prefs.getBool(kKeyMqttOn, s.enabled);
+    s.min_level = (LogLevel)prefs.getUChar(kKeyMqttLevel, (uint8_t)s.min_level);
+    s.rate = prefs.getUShort(kKeyMqttRate, s.rate);
+    prefs.end();
+    return sanitize(s);
+}
+
+bool LogSettingsStore::saveMqttLog(const MqttLogSettings& s) {
+    Preferences prefs;
+    if (!prefs.begin(kNamespace, false)) return false;
+    bool ok = prefs.putBool(kKeyMqttOn, s.enabled) > 0 &&
+              prefs.putUChar(kKeyMqttLevel, (uint8_t)s.min_level) > 0 &&
+              prefs.putUShort(kKeyMqttRate, s.rate) > 0;
     prefs.end();
     return ok;
 }

@@ -1,0 +1,6 @@
+{
+  "name": "MqttCore",
+  "version": "1.0.0",
+  "description": "MQTT core of esp32-nut (US-168, issue #69): broker settings, topics, client run rule, connection status and error lines. Pure logic, no platform calls.",
+  "platforms": ["espressif32", "native"]
+}

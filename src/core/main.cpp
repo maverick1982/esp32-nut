@@ -28,6 +28,10 @@
 #include "core/log_settings_store.h"
 #include "network/syslog_output.h"
 #include "network/ntp_clock.h"
+#include "core/mqtt_settings_store.h"
+#include "mqtt/mqtt_connection.h"
+#include "mqtt/mqtt_log_output.h"
+#include "MqttRunRule.h"
 #include "core/time_settings_store.h"
 
 USBHostUPS usb_ups;
@@ -62,6 +66,12 @@ static LogDispatcher log_dispatcher;
 static UpdateSettings update_settings;
 static SyslogOutput syslog_output;
 static LogSettingsStore log_settings_store;
+
+// MQTT (US-168): broker of the MQTT tab in NVS "mqtt", the shared connection and the MQTT
+// output of Remote logging. No client and no MQTT task while every use is off
+static MqttSettingsStore mqtt_settings_store;
+static MqttConnection mqtt_connection;
+static MqttLogOutput mqtt_log_output;
 
 // Network time and time zone of Board Settings (US-117, ADR 0009), NVS "time"
 static TimeSettingsStore time_settings_store;
@@ -253,10 +263,12 @@ void setup() {
 
     // Log queue before the first line: the boot log reaches the remote outputs once the
     // network is up (US-116). The task starts later, when the outputs are configured.
-    // Only with syslog on: off (the default) there is no queue and no task, about 14 KB
-    // of heap; the Web UI creates them when it turns syslog on (US-151)
+    // Only with an output on (syslog, MQTT since US-168): with both off (the default) there
+    // is no queue and no task, about 14 KB of heap; the Web UI creates them when it turns
+    // an output on (US-151)
     const SyslogSettings boot_syslog = log_settings_store.loadSyslog();
-    if (boot_syslog.enabled) log_dispatcher.open();
+    const MqttLogSettings boot_mqtt_log = log_settings_store.loadMqttLog();
+    if (boot_syslog.enabled || boot_mqtt_log.enabled) log_dispatcher.open();
 
     // Inizializzazione della porta seriale per il debug diagnostico
     Serial.begin(MONITOR_BAUD_RATE);
@@ -411,8 +423,18 @@ void setup() {
     syslog_output.setClock(&ntp_clock);
     syslog_output.configure(boot_syslog);
     log_dispatcher.addOutput(&syslog_output);
-    if (boot_syslog.enabled) log_dispatcher.start();
+
+    // MQTT (US-168): the log task owns the client, started only with a use on. Base topic
+    // not saved: empty, the connection uses esp32-nut/<device id> once the link is up
+    mqtt_connection.begin(&network_mgr);
+    mqtt_connection.configure(mqtt_settings_store.load(String("")));
+    mqtt_log_output.begin(&mqtt_connection, &ntp_clock);
+    mqtt_log_output.configure(boot_mqtt_log);
+    log_dispatcher.addOutput(&mqtt_log_output);
+
+    if (boot_syslog.enabled || boot_mqtt_log.enabled) log_dispatcher.start();
     web_server.setRemoteLog(&log_settings_store, &syslog_output, &log_dispatcher);
+    web_server.setMqtt(&mqtt_settings_store, &mqtt_connection, &mqtt_log_output);
     update_settings.begin();
     web_server.setUpdateSettings(&update_settings);
     web_server.setTime(&time_settings_store, &ntp_clock);
@@ -550,6 +572,8 @@ void loop() {
     if (decision == RestartPolicy::Decision::RESTART) {
         AppLogger::log("ERROR", "[MAIN] Controlled restart: %s", usb_ups.getRestartReason());
         CrashDiag::recordControlledRestart(usb_ups.getRestartReason());
+        // A wanted disconnection: offline on the broker, within a limit that never holds the recovery
+        mqtt_connection.announceRestart(MQTT_RESTART_WAIT_MS);
         delay(200); // lascia uscire il log sulla seriale
         esp_restart();
     }
