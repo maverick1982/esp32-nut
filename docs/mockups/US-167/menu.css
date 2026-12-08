@@ -1,0 +1,135 @@
+/* US-167 mockup: the new classes, as they would be added to data/www/bundle.css.
+   Loaded after the local copy of bundle.css, so the mobile rules below replace the
+   US-042 ones for .sidebar and .brand (same selectors, later in the cascade). */
+
+/* Desktop: the wrapper adds no box (its children stay flex items of .sidebar, US-083
+   geometry unchanged); the toggle and the bar dots exist only on mobile */
+.sidebar-menu { display: contents; }
+.menu-toggle,
+.bar-status { display: none; }
+
+@media (max-width: 768px) {
+    :root { --mobile-bar-height: 56px; }
+
+    /* The sidebar becomes a 56 px bar. Only .content-area scrolls (body is 100vh,
+       overflow hidden), so the bar stays at the top without position: fixed */
+    .sidebar {
+        flex-direction: row;
+        align-items: center;
+        gap: 0.75rem;
+        height: var(--mobile-bar-height);
+        flex-shrink: 0;
+        padding: 0 0.6rem 0 1rem;
+        position: relative;
+    }
+
+    .brand {
+        flex: 1;
+        min-width: 0;
+        justify-content: flex-start;
+        gap: 0.6rem;
+        padding: 0;
+    }
+    .brand-icon {
+        width: 34px;
+        height: 34px;
+        flex-shrink: 0;
+    }
+    /* The version goes under the name, as on desktop: on one line it was cut at 390 px */
+    .brand-name {
+        font-size: 1rem;
+        line-height: 1.15;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .brand-name span {
+        display: block;
+        font-size: 0.62rem;
+        vertical-align: baseline;
+    }
+
+    /* Wi-Fi (or Ethernet) and UPS dots: copies of #ind-wifi / #ind-ups */
+    .bar-status {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        padding: 0.3rem 0.6rem;
+        border: 1px solid var(--bg-panel-border);
+        border-radius: 999px;
+        font-family: var(--font-mono);
+        font-size: 0.62rem;
+        letter-spacing: 0.5px;
+        color: var(--text-secondary);
+        flex-shrink: 0;
+    }
+    .bar-status .bar-dot {
+        display: flex;
+        align-items: center;
+        gap: 0.3rem;
+    }
+    .bar-status .status-indicator { width: 7px; height: 7px; }
+
+    .menu-toggle {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 44px;
+        flex-shrink: 0;
+        background: transparent;
+        border: 1px solid var(--bg-panel-border);
+        border-radius: var(--border-radius);
+        color: var(--text-secondary);
+        cursor: pointer;
+        transition: var(--transition);
+    }
+    .menu-toggle svg { width: 22px; height: 22px; }
+    .menu-toggle .icon-close { display: none; }
+    .menu-toggle:focus-visible {
+        outline: 2px solid rgba(0, 240, 255, 0.55);
+        outline-offset: 2px;
+    }
+    .sidebar.menu-open .menu-toggle {
+        color: var(--accent);
+        border-color: rgba(0, 240, 255, 0.45);
+        box-shadow: 0 0 12px var(--accent-glow);
+    }
+    .sidebar.menu-open .menu-toggle .icon-open { display: none; }
+    .sidebar.menu-open .menu-toggle .icon-close { display: block; }
+
+    /* The panel drops under the bar and covers the content; it scrolls when taller
+       than the screen. The shadow, moved down by its own spread, dims the content
+       below the panel and leaves the bar untouched */
+    .sidebar-menu {
+        display: none;
+        position: absolute;
+        top: 100%;
+        left: 0;
+        right: 0;
+        max-height: calc(100vh - var(--mobile-bar-height));
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        flex-direction: column;
+        padding: 1rem 0 1.25rem;
+        background: #080c12; /* opaque: at 0.97 the big page title still showed through */
+        border-top: 1px solid var(--bg-panel-border);
+        border-bottom: 1px solid rgba(0, 240, 255, 0.25);
+        box-shadow: 0 100vmax 0 100vmax rgba(2, 4, 8, 0.55);
+        z-index: 20;
+    }
+    .sidebar.menu-open .sidebar-menu {
+        display: flex;
+        animation: menu-drop 0.18s ease-out;
+    }
+    .sidebar-menu .tabs { flex-grow: 0; }
+
+    @keyframes menu-drop {
+        from { opacity: 0; transform: translateY(-6px); }
+        to { opacity: 1; transform: none; }
+    }
+}
+
+@media (max-width: 768px) and (prefers-reduced-motion: reduce) {
+    .sidebar.menu-open .sidebar-menu { animation: none; }
+}

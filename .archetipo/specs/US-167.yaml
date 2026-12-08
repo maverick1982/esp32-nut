@@ -1,0 +1,51 @@
+schema: archetipo/spec/v2
+code: US-167
+title: Menu a scomparsa (hamburger) nella Web UI su smartphone, con barra fissa in alto
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 3
+status: PLANNED
+body: |-
+  #### US-167: Menu a scomparsa (hamburger) nella Web UI su smartphone, con barra fissa in alto
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente che controlla l'UPS dal telefono,
+  voglio che il menu della Web UI stia in un pulsante hamburger su una barra compatta fissa in alto, invece di occupare la parte alta della pagina,
+  in modo da vedere subito i dati e le impostazioni della pagina aperta e raggiungere il menu da qualsiasi punto della pagina.
+
+  **Dimostrazione**
+  - **Telefono (390×844):** in alto c'è una barra compatta con logo, "ESP32-NUT" e versione, i pallini Wi-Fi e UPS e il pulsante hamburger. Il contenuto della pagina inizia subito sotto, oltre un terzo dello schermo più in alto di oggi (ora la sidebar occupa 356 px su 844, il 42%).
+  - **Scroll:** scorrendo una pagina lunga (UPS Telemetry, Board Settings) la barra resta visibile in alto, e da lì si apre il menu.
+  - **Menu aperto:** il pulsante apre un pannello con i tab, la riga di stato completa (Wi-Fi, UPS, Time, Uptime, Chip quando presente) e la sessione (nome utente, Log out). Scegliendo un tab il pannello si chiude e si apre la pagina scelta.
+  - **Desktop (1280 px):** la sidebar è identica a oggi.
+
+  **Criteri di Accettazione**
+  - [ ] Fino a 768 px, a menu chiuso, la barra in alto è alta al massimo 64 px e mostra logo, nome con versione, i pallini Wi-Fi e UPS e il pulsante hamburger.
+  - [ ] La barra resta fissa in alto durante lo scroll della pagina, sopra il contenuto, e non lo copre all'apertura della pagina: il primo elemento del contenuto è visibile sotto la barra.
+  - [ ] I salti a una sezione della pagina (es. la riga Time che apre le impostazioni dell'ora, i link `data-goto`, il riquadro del log remoto) lasciano la sezione visibile sotto la barra, non nascosta dietro.
+  - [ ] I pallini della barra hanno lo stesso colore degli indicatori Wi-Fi e UPS del menu e si aggiornano con loro.
+  - [ ] Il pulsante apre e chiude il pannello con tab, riga di stato e sessione. Il pannello si chiude anche alla scelta di un tab, toccando la riga Time, con Esc e toccando fuori dal pannello.
+  - [ ] Un menu più alto dello schermo si può scorrere fino all'ultima voce (Log out of all devices) anche su schermi bassi (375×667).
+  - [ ] Il pulsante ha un nome accessibile, `aria-expanded` segue lo stato del pannello, `aria-controls` lo collega al pannello; chiudendo con Esc o con il pulsante il focus torna al pulsante.
+  - [ ] Log out, Log out of all devices e il relativo messaggio di errore funzionano come oggi dal menu aperto.
+  - [ ] La navigazione tra i tab non cambia: cronologia del browser, tab predefinito, titolo della pagina, link interni `data-goto`.
+  - [ ] Nessuno scroll orizzontale a 375 px, né a menu chiuso né a menu aperto.
+  - [ ] Sopra 768 px non cambia niente: l'hamburger e i pallini della barra non sono visibili ed `e2e/sidebar-layout.spec.ts` (US-083) passa senza modifiche.
+  - [ ] Test scritti prima del codice: `e2e/responsive.spec.ts` esteso con altezza della barra, barra visibile in alto dopo lo scroll, apertura e chiusura (pulsante, tab, Esc, tocco fuori), `aria-expanded`, pallini allineati agli indicatori, menu scorrevole a 375×667 e assenza dell'hamburger a 1280 px.
+  - [ ] Pagine incluse nel firmware rigenerate con `python scripts/embed_web.py`; e2e e build della scheda verdi.
+
+  **Assunzioni**
+  - **Misura di partenza:** a 390×844 senza sessione la sidebar occupa 356 px: 64 px logo e nome, 228 px i 9 tab su 5 righe a due colonne, 31 px la riga di stato. Con una sessione aperta si aggiunge la riga di Log out.
+  - **Breakpoint:** resta quello di oggi, 768 px (`@media (max-width: 768px)`, US-042).
+  - **Fuori ambito:** `login.html` e `update.html`, che non hanno la sidebar.
+  - **ADR:** nessuna ADR toccata; la modifica riguarda solo la Web UI (`index.html`, `bundle.css`, `bundle.js`).
+history:
+  - status: TODO
+    at: "2026-12-08T08:51:45Z"
+  - status: PLANNED
+    at: "2026-12-08T08:56:15Z"

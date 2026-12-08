@@ -1,0 +1,77 @@
+/* US-167 mockup: mockup-only chrome (title, notes, device frames). Not part of the product. */
+body.mock-page {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+}
+
+.mock-bar {
+    flex-shrink: 0;
+    padding: 10px 16px 8px;
+    background: rgba(4, 6, 10, 0.92);
+    border-bottom: 1px dashed rgba(255, 184, 0, 0.45);
+    text-align: center;
+}
+.mock-title {
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    color: var(--text-primary);
+}
+.mock-title span {
+    color: var(--warning);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-right: 0.5rem;
+}
+.mock-note {
+    max-width: 1100px;
+    margin: 0.4rem auto 0;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    line-height: 1.5;
+}
+.mock-note b { color: var(--warning); font-weight: 400; }
+.mock-note code { color: var(--accent); }
+
+.stage {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 2.5rem;
+    padding: 1.5rem 16px 2.5rem;
+}
+.frame {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.6rem;
+}
+.frame figcaption {
+    color: var(--warning);
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+}
+.frame iframe {
+    border: 1px solid var(--bg-panel-border);
+    border-radius: 18px;
+    background: var(--bg-base);
+    box-shadow: 0 0 0 6px rgba(8, 12, 18, 0.9), 0 0 0 7px rgba(45, 60, 90, 0.6), 0 20px 60px rgba(0, 0, 0, 0.6);
+}
+.frame.desktop .desktop-box {
+    width: 640px;
+    height: 400px;
+    overflow: hidden;
+}
+.frame.desktop iframe {
+    border-radius: 8px;
+    transform: scale(0.5);
+    transform-origin: 0 0;
+}

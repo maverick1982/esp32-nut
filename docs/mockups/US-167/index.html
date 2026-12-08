@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>US-167 mockup | Mobile menu</title>
+    <link rel="icon" type="image/x-icon" href="favicon.ico">
+    <link rel="stylesheet" href="bundle.css">
+    <link rel="stylesheet" href="mock.css">
+</head>
+
+<body class="mock-page">
+    <header class="mock-bar">
+        <div class="mock-title"><span>US-167</span> Mobile menu: 56 px bar, hamburger, panel</div>
+        <p class="mock-note">
+            The phones are live: tap <b>☰</b>, choose a tab, press <b>Esc</b> or tap outside the panel.
+            Today at 390&times;844 the sidebar takes <b>356 px</b> (42%), more with the session row; the bar takes
+            <b>56 px</b>. Only <code>.content-area</code> scrolls, so the bar stays at the top.
+            New classes in <code>menu.css</code>, behaviour in <code>app.js</code>.
+        </p>
+    </header>
+
+    <main class="stage">
+        <figure class="frame">
+            <figcaption>390 &times; 844 &middot; menu closed</figcaption>
+            <iframe title="Menu closed" src="screen.html" style="width: 390px; height: 844px;"></iframe>
+        </figure>
+        <figure class="frame">
+            <figcaption>390 &times; 844 &middot; menu open</figcaption>
+            <iframe title="Menu open" src="screen.html?menu=open" style="width: 390px; height: 844px;"></iframe>
+        </figure>
+        <figure class="frame">
+            <figcaption>390 &times; 844 &middot; content scrolled, UPS offline</figcaption>
+            <iframe title="Content scrolled" src="screen.html?scroll=content&amp;status=offline" style="width: 390px; height: 844px;"></iframe>
+        </figure>
+        <figure class="frame">
+            <figcaption>375 &times; 667 &middot; menu open, small screen</figcaption>
+            <iframe title="Small screen, menu scrolled" src="screen.html?menu=open&amp;scroll=menu-end" style="width: 375px; height: 667px;"></iframe>
+        </figure>
+        <figure class="frame desktop">
+            <figcaption>1280 &times; 800 &middot; desktop unchanged (50%)</figcaption>
+            <div class="desktop-box">
+                <iframe title="Desktop" src="screen.html" style="width: 1280px; height: 800px;"></iframe>
+            </div>
+        </figure>
+    </main>
+</body>
+
+</html>
