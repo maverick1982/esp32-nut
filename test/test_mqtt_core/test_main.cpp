@@ -6,6 +6,12 @@
 #include "MqttRunRule.h"
 #include "MqttStatus.h"
 #include "MqttConnLog.h"
+#include "MqttStateSettings.h"
+#include "MqttStateJson.h"
+#include "MqttStatePlan.h"
+#include "MqttRetainedSlots.h"
+#include <string.h>
+#include <vector>
 
 // MQTT core (US-168, issue #69): broker settings, topics, notice of a change, run rule of
 // the client, connection status and error lines
@@ -286,8 +292,313 @@ void test_conn_log_error_polled_before_the_disconnection(void) {
     TEST_ASSERT_EQUAL_STRING("", log.onError("Broker unreachable (errno 111)", false).c_str());
 }
 
+// ---- UPS state (US-169): settings, topics, JSON of the variables, publish rule ----
+
+void test_state_settings_defaults_and_interval(void) {
+    MqttStateSettings d = mqttStateDefaults();
+    TEST_ASSERT_FALSE(d.enabled);
+    TEST_ASSERT_EQUAL(30, d.interval_s);
+    TEST_ASSERT_FALSE(validStateInterval(9));
+    TEST_ASSERT_TRUE(validStateInterval(10));
+    TEST_ASSERT_TRUE(validStateInterval(3600));
+    TEST_ASSERT_FALSE(validStateInterval(3601));
+    TEST_ASSERT_FALSE(validStateInterval(0));
+}
+
+void test_state_settings_sanitize(void) {
+    MqttStateSettings s = { true, 5 };
+    s = sanitize(s);
+    TEST_ASSERT_TRUE(s.enabled);  // kept: without a broker nothing starts
+    TEST_ASSERT_EQUAL(30, s.interval_s);
+    s = { false, 3601 };
+    TEST_ASSERT_EQUAL(30, sanitize(s).interval_s);
+    s = { true, 60 };
+    TEST_ASSERT_EQUAL(60, sanitize(s).interval_s);
+}
+
+void test_state_change_line(void) {
+    const MqttStateSettings off = { false, 30 };
+    const MqttStateSettings on = { true, 30 };
+    const MqttStateSettings on60 = { true, 60 };
+    TEST_ASSERT_EQUAL_STRING("[MQTT] UPS state publishing enabled by 'admin': every 30 s",
+                             mqttStateChangeLine(off, on, "admin").c_str());
+    TEST_ASSERT_EQUAL_STRING("[MQTT] UPS state publishing disabled by 'admin'",
+                             mqttStateChangeLine(on, off, "admin").c_str());
+    TEST_ASSERT_EQUAL_STRING("[MQTT] UPS state interval changed by 'admin': 30 -> 60 s",
+                             mqttStateChangeLine(on, on60, "admin").c_str());
+    TEST_ASSERT_EQUAL_STRING("[MQTT] UPS state publishing enabled by 'admin': every 60 s",
+                             mqttStateChangeLine(off, on60, "admin").c_str());
+    TEST_ASSERT_EQUAL_STRING("", mqttStateChangeLine(on, on, "admin").c_str());
+}
+
+void test_state_topics(void) {
+    TEST_ASSERT_EQUAL_STRING("esp32-nut/ESP32-S3-A1B2C3/status", mqttStatusTopic(BASE).c_str());
+    TEST_ASSERT_EQUAL_STRING("esp32-nut/ESP32-S3-A1B2C3/state", mqttStateTopic(BASE).c_str());
+    TEST_ASSERT_EQUAL_STRING("esp32-nut/ESP32-S3-A1B2C3/ups_connected", mqttUpsConnectedTopic(BASE).c_str());
+    TEST_ASSERT_NOT_EQUAL(MQTT_USE_LOG, MQTT_USE_STATE);
+    TEST_ASSERT_EQUAL(0, MQTT_USE_LOG & MQTT_USE_STATE);
+}
+
+void test_json_number_grammar(void) {
+    const char* numbers[] = { "0", "100", "13.6", "-5", "1e3", "2.5E-2", "-0.5" };
+    for (const char* n : numbers) TEST_ASSERT_TRUE_MESSAGE(mqttJsonNumber(n), n);
+    const char* texts[] = { "", "Eaton", "05", "1.", ".5", "-", "+1", "1e", "0x10", "1 ", " 1", "NaN", "inf", "1,5" };
+    for (const char* t : texts) TEST_ASSERT_FALSE_MESSAGE(mqttJsonNumber(t), t);
+}
+
+static std::string stateJson(const std::vector<MqttStateValue>& vars, size_t cap = 1024) {
+    std::vector<char> buf(cap);
+    size_t n = formatMqttStateJson(vars.data(), vars.size(), buf.data(), cap);
+    if (n == 0) return std::string("<none>");
+    TEST_ASSERT_EQUAL(n, strlen(buf.data()));
+    return std::string(buf.data(), n);
+}
+
+void test_state_json_types_and_order(void) {
+    std::vector<MqttStateValue> vars = {
+        { "battery.charge", "100", true },
+        { "battery.voltage", "13.6", true },
+        { "device.type", "ups", false },
+        { "driver.flag.ignorelb", "enabled", true },  // NUMBER with text: a string
+        { "ups.mfr", "EATON", false },
+        { "ups.serial", "05", false },
+        { "ups.status", "OL", false },
+    };
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"battery.charge\":100,\"battery.voltage\":13.6,\"device.type\":\"ups\","
+        "\"driver.flag.ignorelb\":\"enabled\",\"ups.mfr\":\"EATON\",\"ups.serial\":\"05\",\"ups.status\":\"OL\"}",
+        stateJson(vars).c_str());
+}
+
+void test_state_json_escapes_and_exclusions(void) {
+    std::vector<MqttStateValue> vars = {
+        { "ups.model", "Eaton \"3S\" \\ 700", false },
+        { "ups.status.on_battery", "1", true },
+        { "ups.text", "a\tb\x01", false },
+    };
+    TEST_ASSERT_EQUAL_STRING("{\"ups.model\":\"Eaton \\\"3S\\\" \\\\ 700\",\"ups.text\":\"a\\tb\\u0001\"}",
+                             stateJson(vars).c_str());
+    std::vector<MqttStateValue> none;
+    TEST_ASSERT_EQUAL_STRING("{}", stateJson(none).c_str());
+}
+
+void test_state_json_never_truncated(void) {
+    std::vector<MqttStateValue> vars = { { "battery.charge", "100", true }, { "ups.status", "OL", false } };
+    const std::string full = stateJson(vars);
+    // Exactly the room it needs (with the terminator), then one byte less
+    TEST_ASSERT_EQUAL_STRING(full.c_str(), stateJson(vars, full.size() + 1).c_str());
+    TEST_ASSERT_EQUAL_STRING("<none>", stateJson(vars, full.size()).c_str());
+    TEST_ASSERT_EQUAL_STRING("<none>", stateJson(vars, 5).c_str());
+    char tiny[1] = { 'x' };
+    TEST_ASSERT_EQUAL(0, (int)formatMqttStateJson(vars.data(), vars.size(), tiny, 1));
+    TEST_ASSERT_EQUAL('\0', tiny[0]);
+}
+
+static void assertPublish(MqttStatePublish p, bool ups_connected, bool values) {
+    TEST_ASSERT_EQUAL(ups_connected, p.ups_connected);
+    TEST_ASSERT_EQUAL(values, p.values);
+}
+
+void test_state_plan_first_round_publishes_everything(void) {
+    MqttStatePlanner plan;
+    assertPublish(plan.next(true, "OL", 1000, 30000), true, true);
+    MqttStatePlanner lost;
+    assertPublish(lost.next(false, "", 1000, 30000), true, false);  // only ups_connected false
+}
+
+void test_state_plan_interval_and_status_change(void) {
+    MqttStatePlanner plan;
+    plan.next(true, "OL", 1000, 30000);
+    assertPublish(plan.next(true, "OL", 30999, 30000), false, false);
+    assertPublish(plan.next(true, "OL", 31000, 30000), false, true);
+    // A change of ups.status goes out at once, and the interval starts again from there
+    assertPublish(plan.next(true, "OB DISCHRG", 32000, 30000), false, true);
+    assertPublish(plan.next(true, "OB DISCHRG", 61999, 30000), false, false);
+    assertPublish(plan.next(true, "OB DISCHRG", 62000, 30000), false, true);
+}
+
+void test_state_plan_ups_lost_and_found(void) {
+    MqttStatePlanner plan;
+    plan.next(true, "OL", 1000, 30000);
+    assertPublish(plan.next(false, "", 2000, 30000), true, false);
+    // While it is missing nothing at all, the interval included
+    assertPublish(plan.next(false, "", 40000, 30000), false, false);
+    assertPublish(plan.next(false, "", 90000, 30000), false, false);
+    // Back: ups_connected true and the values at once
+    assertPublish(plan.next(true, "OL", 91000, 30000), true, true);
+    assertPublish(plan.next(true, "OL", 92000, 30000), false, false);
+}
+
+void test_state_plan_reset_and_millis_wrap(void) {
+    MqttStatePlanner plan;
+    plan.next(true, "OL", 0xFFFFF000u, 30000);
+    assertPublish(plan.next(true, "OL", 0xFFFFF000u + 29999u, 30000), false, false);
+    assertPublish(plan.next(true, "OL", 0xFFFFF000u + 30000u, 30000), false, true);  // wrapped
+    plan.reset();
+    assertPublish(plan.next(true, "OL", 100, 30000), true, true);
+}
+
+// ---- Retained slots (US-169): the last payload of each UPS state topic ----
+
+static bool due(const MqttRetainedSlots& slots, uint32_t now, MqttSlot expected) {
+    MqttSlot slot;
+    uint32_t gen;
+    return slots.nextDue(now, slot, gen) && slot == expected;
+}
+
+static bool noneDue(const MqttRetainedSlots& slots, uint32_t now) {
+    MqttSlot slot;
+    uint32_t gen;
+    return !slots.nextDue(now, slot, gen);
+}
+
+static void sendNext(MqttRetainedSlots& slots, uint32_t now) {
+    MqttSlot slot;
+    uint32_t gen;
+    TEST_ASSERT_TRUE(slots.nextDue(now, slot, gen));
+    slots.sent(slot, gen);
+}
+
+void test_slots_post_then_send_in_order(void) {
+    MqttRetainedSlots slots;
+    TEST_ASSERT_TRUE(noneDue(slots, 0));
+    slots.post(MqttSlot::State, "{}");
+    slots.post(MqttSlot::Status, "OL");
+    slots.post(MqttSlot::UpsConnected, "true");
+    // ups_connected first, then status, then state
+    TEST_ASSERT_TRUE(due(slots, 0, MqttSlot::UpsConnected));
+    TEST_ASSERT_EQUAL_STRING("true", slots.payload(MqttSlot::UpsConnected).c_str());
+    sendNext(slots, 0);
+    TEST_ASSERT_TRUE(due(slots, 0, MqttSlot::Status));
+    sendNext(slots, 0);
+    TEST_ASSERT_TRUE(due(slots, 0, MqttSlot::State));
+    sendNext(slots, 0);
+    TEST_ASSERT_TRUE(noneDue(slots, 0));
+}
+
+void test_slots_newer_payload_survives_an_older_send(void) {
+    MqttRetainedSlots slots;
+    slots.post(MqttSlot::Status, "OL");
+    MqttSlot slot;
+    uint32_t gen;
+    TEST_ASSERT_TRUE(slots.nextDue(0, slot, gen));
+    // A new value arrives while the old one is being sent: it is still due afterwards
+    slots.post(MqttSlot::Status, "OB DISCHRG");
+    slots.sent(slot, gen);
+    TEST_ASSERT_TRUE(due(slots, 0, MqttSlot::Status));
+    TEST_ASSERT_EQUAL_STRING("OB DISCHRG", slots.payload(MqttSlot::Status).c_str());
+}
+
+// Review: a send in flight across clear() + post() must not mark the new payload as sent
+// (ups_connected false would stay unsent while the broker keeps true)
+void test_slots_send_in_flight_across_clear(void) {
+    MqttRetainedSlots slots;
+    slots.post(MqttSlot::UpsConnected, "true");
+    MqttSlot slot;
+    uint32_t gen;
+    TEST_ASSERT_TRUE(slots.nextDue(0, slot, gen));
+    slots.clear();
+    slots.post(MqttSlot::UpsConnected, "false");
+    slots.sent(slot, gen);
+    TEST_ASSERT_TRUE(due(slots, 0, MqttSlot::UpsConnected));
+    TEST_ASSERT_EQUAL_STRING("false", slots.payload(MqttSlot::UpsConnected).c_str());
+}
+
+// Review: a state JSON too large drops the previous one, not sent again after a reconnection
+// next to a newer status
+void test_slots_drop_one(void) {
+    MqttRetainedSlots slots;
+    slots.post(MqttSlot::Status, "OL");
+    slots.post(MqttSlot::State, "{\"ups.status\":\"OL\"}");
+    MqttSlot slot;
+    uint32_t gen;
+    while (slots.nextDue(0, slot, gen)) slots.sent(slot, gen);
+    slots.post(MqttSlot::State, "{\"ups.status\":\"OL\",\"x\":1}");
+    TEST_ASSERT_TRUE(slots.nextDue(0, slot, gen));
+    TEST_ASSERT_TRUE(slot == MqttSlot::State);
+    slots.drop(MqttSlot::State);
+    slots.sent(slot, gen);  // the send in flight before the drop
+    TEST_ASSERT_TRUE(noneDue(slots, 0));
+    TEST_ASSERT_EQUAL_STRING("", slots.payload(MqttSlot::State).c_str());
+    slots.reconnected();
+    TEST_ASSERT_TRUE(due(slots, 0, MqttSlot::Status));
+    slots.nextDue(0, slot, gen);
+    slots.sent(slot, gen);
+    TEST_ASSERT_TRUE(noneDue(slots, 0));
+}
+
+void test_slots_refused_waits_a_second(void) {
+    MqttRetainedSlots slots;
+    slots.post(MqttSlot::State, "{}");
+    MqttSlot slot;
+    uint32_t gen;
+    TEST_ASSERT_TRUE(slots.nextDue(5000, slot, gen));
+    slots.refused(slot, 5000);
+    TEST_ASSERT_TRUE(noneDue(slots, 5999));
+    TEST_ASSERT_TRUE(due(slots, 6000, MqttSlot::State));
+    // A new payload goes out at once
+    slots.refused(MqttSlot::State, 6000);
+    slots.post(MqttSlot::State, "{\"a\":1}");
+    TEST_ASSERT_TRUE(due(slots, 6001, MqttSlot::State));
+}
+
+void test_slots_reconnected_sends_everything_again(void) {
+    MqttRetainedSlots slots;
+    slots.post(MqttSlot::UpsConnected, "true");
+    slots.post(MqttSlot::Status, "OL");
+    sendNext(slots, 0);
+    sendNext(slots, 0);
+    TEST_ASSERT_TRUE(noneDue(slots, 0));
+    slots.reconnected();
+    TEST_ASSERT_TRUE(due(slots, 0, MqttSlot::UpsConnected));
+    sendNext(slots, 0);
+    TEST_ASSERT_TRUE(due(slots, 0, MqttSlot::Status));
+    sendNext(slots, 0);
+    // state never had a payload: nothing to send again
+    TEST_ASSERT_TRUE(noneDue(slots, 0));
+}
+
+void test_slots_clear(void) {
+    MqttRetainedSlots slots;
+    slots.post(MqttSlot::Status, "OL");
+    slots.clear();
+    TEST_ASSERT_TRUE(noneDue(slots, 0));
+    slots.reconnected();
+    TEST_ASSERT_TRUE(noneDue(slots, 0));
+    TEST_ASSERT_EQUAL_STRING("", slots.payload(MqttSlot::Status).c_str());
+}
+
+void test_slot_topics_and_qos(void) {
+    TEST_ASSERT_EQUAL_STRING("esp32-nut/ESP32-S3-A1B2C3/ups_connected", mqttSlotTopic(BASE, MqttSlot::UpsConnected).c_str());
+    TEST_ASSERT_EQUAL_STRING("esp32-nut/ESP32-S3-A1B2C3/status", mqttSlotTopic(BASE, MqttSlot::Status).c_str());
+    TEST_ASSERT_EQUAL_STRING("esp32-nut/ESP32-S3-A1B2C3/state", mqttSlotTopic(BASE, MqttSlot::State).c_str());
+    TEST_ASSERT_EQUAL(1, mqttSlotQos(MqttSlot::UpsConnected));
+    TEST_ASSERT_EQUAL(1, mqttSlotQos(MqttSlot::Status));
+    TEST_ASSERT_EQUAL(0, mqttSlotQos(MqttSlot::State));
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
+    RUN_TEST(test_slots_post_then_send_in_order);
+    RUN_TEST(test_slots_newer_payload_survives_an_older_send);
+    RUN_TEST(test_slots_send_in_flight_across_clear);
+    RUN_TEST(test_slots_drop_one);
+    RUN_TEST(test_slots_refused_waits_a_second);
+    RUN_TEST(test_slots_reconnected_sends_everything_again);
+    RUN_TEST(test_slots_clear);
+    RUN_TEST(test_slot_topics_and_qos);
+    RUN_TEST(test_state_settings_defaults_and_interval);
+    RUN_TEST(test_state_settings_sanitize);
+    RUN_TEST(test_state_change_line);
+    RUN_TEST(test_state_topics);
+    RUN_TEST(test_json_number_grammar);
+    RUN_TEST(test_state_json_types_and_order);
+    RUN_TEST(test_state_json_escapes_and_exclusions);
+    RUN_TEST(test_state_json_never_truncated);
+    RUN_TEST(test_state_plan_first_round_publishes_everything);
+    RUN_TEST(test_state_plan_interval_and_status_change);
+    RUN_TEST(test_state_plan_ups_lost_and_found);
+    RUN_TEST(test_state_plan_reset_and_millis_wrap);
     RUN_TEST(test_run_rule_starts_only_with_broker_use_and_network);
     RUN_TEST(test_run_rule_stops_without_uses_or_broker);
     RUN_TEST(test_run_rule_keeps_the_client_when_the_network_drops);

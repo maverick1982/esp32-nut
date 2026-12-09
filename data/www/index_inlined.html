@@ -3515,6 +3515,41 @@ body.auth-page {
     .rlog-note .btn { width: 100%; margin-left: 0; justify-content: center; }
 }
 
+/* --- US-169: UPS state section of the MQTT tab (docs/mockups/US-169/ups-state.css) --- */
+/* Status grid cell spanning the whole row (the three read-only topics) */
+.link-kv.full { grid-column: 1 / -1; }
+/* "Topics" caption above the topic grid: same look as the "Used by" line */
+.mqtt-topics-head { margin-top: 0.15rem; }
+/* Retain / QoS flags after the description of a topic */
+.mqtt-flags {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-left: 0.4rem;
+    vertical-align: 1px;
+}
+.mqtt-flag {
+    padding: 0.05rem 0.4rem;
+    border: 1px solid rgba(0, 240, 255, 0.3);
+    border-radius: 2px;
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: 0.62rem;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    white-space: nowrap;
+}
+.link-kv dd .sub code { color: var(--text-primary); font-family: var(--font-mono); }
+/* ups_connected false: the value reads as a warning */
+.link-kv dd.bad { color: var(--warning); }
+@media (max-width: 768px) {
+    .link-kv.full { grid-column: auto; }
+    /* Phone: a topic is long, so label above value instead of label left, value right */
+    .link-grid.topics .link-kv { flex-direction: column; align-items: stretch; gap: 0.35rem; }
+    .link-grid.topics .link-kv dd { justify-content: flex-start; text-align: left; }
+    .mqtt-flags { display: flex; margin: 0.35rem 0 0; }
+}
+
 /* --- Network page: Ethernet module (W5500) section (US-126, docs/mockups/US-126/w5500.css) --- */
 /* Wire colours: the usual jumper colours of a breadboard, one per signal. They make the six
    fields readable at a glance and match what the user sees on the module's header. */
@@ -4959,8 +4994,9 @@ body.auth-page {
                     <p class="auth-lead board-lead">The board can send data to an MQTT broker you already run, such
                         as Mosquitto or the Home Assistant add-on. What is published is chosen where it is used: the
                         log lines in <button type="button" class="inline-link" data-goto="mqtt-log-section">System
-                        Logs → Remote logging</button>. Settings are saved on the device and applied without a
-                        restart.</p>
+                        Logs → Remote logging</button>, the UPS state in <button type="button" class="inline-link"
+                        data-goto="mqtt-state-section">UPS state</button> below. Settings are saved on the device
+                        and applied without a restart.</p>
 
                     <div class="auth-alert" id="mqtt-load-error" role="alert" hidden>
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -5017,7 +5053,8 @@ body.auth-page {
                             </div>
                         </section>
 
-                        <section class="board-section" aria-labelledby="mqtt-broker-title">
+                        <section class="board-section" id="mqtt-broker-section" aria-labelledby="mqtt-broker-title"
+                            tabindex="-1">
                             <div class="cred-section" id="mqtt-broker-title">Broker</div>
 
                             <form class="rlog-form" id="mqtt-form" novalidate>
@@ -5067,7 +5104,8 @@ body.auth-page {
                                             <span class="set-counter" id="mqtt-base-topic-count">0/64</span>
                                         </div>
                                         <p class="nut-hint">Topics are <code id="mqtt-topic-av"></code> and
-                                            <code id="mqtt-topic-log"></code>. No <code>+</code> or <code>#</code>.</p>
+                                            <code id="mqtt-topic-log"></code>, plus the UPS state topics below. No
+                                            <code>+</code> or <code>#</code>.</p>
                                     </div>
                                 </div>
 
@@ -5094,6 +5132,146 @@ body.auth-page {
                                 Username to remove both. MQTT 3.1.1 over plain TCP; the board publishes
                                 <code>online</code> on the availability topic when it connects, and the broker publishes
                                 <code>offline</code> when the board goes away.</p>
+                        </section>
+
+                        <!-- US-169: UPS state, settings and stats in GET/POST /api/mqtt -->
+                        <section class="board-section" id="mqtt-state-section" aria-labelledby="mqtt-state-title"
+                            tabindex="-1">
+                            <div class="cred-section" id="mqtt-state-title">UPS state</div>
+
+                            <p class="board-hint">The board publishes the NUT status string and a JSON of all the
+                                NUT variables at every interval, and at once when <code>ups.status</code> changes.
+                                The messages are retained: Home Assistant, Node-RED, ioBroker or openHAB get the last
+                                state as soon as they subscribe, without a NUT client.</p>
+
+                            <!-- No broker configured: this note replaces the status grid, the form is disabled -->
+                            <div class="auth-alert info rlog-note" id="mqtt-state-nobroker" role="note" hidden>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="10" />
+                                    <path d="M12 16v-4M12 8h.01" />
+                                </svg>
+                                <span>Broker not configured — set it in the Broker form above.</span>
+                                <button type="button" class="btn btn-outline" data-goto="mqtt-broker-section">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M12 19V5M5 12l7-7 7 7" />
+                                    </svg>
+                                    Go to Broker
+                                </button>
+                            </div>
+
+                            <div class="link-status" id="mqtt-state-status">
+                                <dl class="link-grid">
+                                    <div class="link-kv wide lead"><dt>State</dt>
+                                        <dd>
+                                            <span class="link-badge idle" id="mqtt-state-badge" role="status">
+                                                <span class="status-indicator off"></span><span class="badge-text">Off</span>
+                                            </span>
+                                            <span class="sub" id="mqtt-state-badge-sub"></span>
+                                        </dd>
+                                    </div>
+                                    <div class="link-kv wide lead" id="mqtt-state-last-cell"><dt>Last published</dt>
+                                        <dd class="na">
+                                            <span class="main" id="mqtt-state-last">never</span>
+                                            <span class="sub" id="mqtt-state-last-sub"></span>
+                                        </dd>
+                                    </div>
+                                    <div class="link-kv"><dt>UPS connected</dt><dd id="mqtt-state-connected" class="na">—</dd></div>
+                                    <div class="link-kv"><dt>Status</dt><dd id="mqtt-state-now" class="na">—</dd></div>
+                                    <div class="link-kv"><dt>Variables</dt><dd id="mqtt-state-vars" class="na">—</dd></div>
+                                    <div class="link-kv"><dt>Interval</dt><dd id="mqtt-state-every" class="na">—</dd></div>
+                                </dl>
+
+                                <!-- UPS not available, or waiting for the broker -->
+                                <div class="auth-alert warn" id="mqtt-state-problem" role="note" hidden>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <path d="M12 8v4M12 16h.01" />
+                                    </svg>
+                                    <span id="mqtt-state-problem-text"></span>
+                                </div>
+                            </div>
+
+                            <form class="rlog-form" id="mqtt-state-form" novalidate tabindex="-1">
+                                <div class="board-row" id="mqtt-state-row">
+                                    <div class="board-label">
+                                        <span class="board-name">Publish UPS state</span>
+                                        <span class="board-hint">Off by default. Independent of Send to MQTT in
+                                            System Logs → Remote logging: turning it on starts the MQTT client even
+                                            with the logs off.</span>
+                                    </div>
+                                    <div class="board-control led-toggle">
+                                        <label class="switch">
+                                            <input type="checkbox" id="mqtt-state-on" aria-label="Publish UPS state">
+                                            <span class="slider"></span>
+                                        </label>
+                                        <span class="led-state" id="mqtt-state-on-state">Off</span>
+                                    </div>
+                                </div>
+
+                                <div class="rlog-fields">
+                                    <div class="form-group half">
+                                        <label for="mqtt-state-interval">Publish interval (s)</label>
+                                        <div class="set-field" id="f-mqtt-state-interval">
+                                            <input type="text" id="mqtt-state-interval" inputmode="numeric"
+                                                maxlength="4" placeholder="30" title="10 to 3600">
+                                        </div>
+                                        <p class="nut-hint">10 to 3600 seconds, default 30. A change of
+                                            <code>ups.status</code> is published at once, without waiting for the
+                                            interval.</p>
+                                    </div>
+                                </div>
+
+                                <!-- Client-side check, or the 400 {"error","field"} of the API -->
+                                <div class="auth-alert" id="mqtt-state-error" role="alert" hidden>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <path d="M12 8v4M12 16h.01" />
+                                    </svg>
+                                    <span id="mqtt-state-error-text"></span>
+                                </div>
+
+                                <div class="form-actions">
+                                    <button type="submit" class="btn btn-primary" id="btn-save-mqtt-state">
+                                        <span class="glow"></span>
+                                        Save UPS state
+                                    </button>
+                                    <span class="cmd-result" id="mqtt-state-result" aria-live="polite"></span>
+                                </div>
+                            </form>
+
+                            <!-- Read-only topics, from the base topic of the Broker form -->
+                            <p class="mqtt-uses mqtt-topics-head">
+                                <span class="mqtt-uses-label">Topics</span>
+                                <span>read-only, from the base topic in the <button type="button" class="inline-link"
+                                    data-goto="mqtt-broker-section">Broker</button> form</span>
+                            </p>
+                            <dl class="link-grid topics" id="mqtt-state-topics">
+                                <div class="link-kv full"><dt>Status</dt>
+                                    <dd class="topic">
+                                        <span class="main" id="mqtt-topic-status"></span>
+                                        <span class="sub">NUT status string, such as <code>OL</code> or
+                                            <code>OB DISCHRG LB</code><span class="mqtt-flags"><span
+                                            class="mqtt-flag">retained</span><span class="mqtt-flag">QoS 1</span></span></span>
+                                    </dd>
+                                </div>
+                                <div class="link-kv full"><dt>State</dt>
+                                    <dd class="topic">
+                                        <span class="main" id="mqtt-topic-state"></span>
+                                        <span class="sub">Flat JSON of all the NUT variables, such as
+                                            <code>{"battery.charge":100,"ups.status":"OL CHRG",…}</code><span
+                                            class="mqtt-flags"><span class="mqtt-flag">retained</span><span
+                                            class="mqtt-flag">QoS 0</span></span></span>
+                                    </dd>
+                                </div>
+                                <div class="link-kv full"><dt>UPS connected</dt>
+                                    <dd class="topic">
+                                        <span class="main" id="mqtt-topic-upsconn"></span>
+                                        <span class="sub"><code>true</code> or <code>false</code><span
+                                            class="mqtt-flags"><span class="mqtt-flag">retained</span><span
+                                            class="mqtt-flag">QoS 1</span></span></span>
+                                    </dd>
+                                </div>
+                            </dl>
                         </section>
                     </div>
                 </div>
@@ -7670,6 +7848,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const base = topic.trim() || (mqtt && mqtt.mqtt ? mqtt.mqtt.default_base_topic : '') || '';
             M('mqtt-topic-av').textContent = `${base}/availability`;
             M('mqtt-topic-log').textContent = `${base}/log`;
+            // US-169: the UPS state topics of the base topic in the form
+            M('mqtt-topic-status').textContent = `${base}/status`;
+            M('mqtt-topic-state').textContent = `${base}/state`;
+            M('mqtt-topic-upsconn').textContent = `${base}/ups_connected`;
         }
 
         function hideError() {
@@ -7751,28 +7933,225 @@ document.addEventListener('DOMContentLoaded', () => {
             const list = M('mqtt-uses-list');
             list.textContent = '';
             const uses = Array.isArray(st.uses) ? st.uses : [];
-            if (uses.includes('log')) {
+            // One entry per use that is on: name, and a link to where it is switched
+            const addUse = (name, target, where) => {
                 const use = document.createElement('span');
                 use.className = 'mqtt-use';
                 const dot = document.createElement('span');
                 dot.className = `status-indicator ${look.dot} steady`;
                 const label = document.createElement('span');
-                label.appendChild(document.createTextNode('Logs ('));
+                label.appendChild(document.createTextNode(`${name} (`));
                 const link = document.createElement('button');
                 link.type = 'button';
                 link.className = 'inline-link';
-                link.dataset.goto = 'mqtt-log-section';
-                link.textContent = 'System Logs → Remote logging';
+                link.dataset.goto = target;
+                link.textContent = where;
                 label.appendChild(link);
                 label.appendChild(document.createTextNode(')'));
                 use.append(dot, label);
                 list.appendChild(use);
-            } else {
+            };
+            if (uses.includes('log')) addUse('Logs', 'mqtt-log-section', 'System Logs → Remote logging');
+            if (uses.includes('state')) addUse('UPS state', 'mqtt-state-section', 'below');
+            if (!uses.includes('log') && !uses.includes('state')) {
                 const none = document.createElement('span');
                 none.className = 'none';
                 none.textContent = 'none';
                 list.appendChild(none);
             }
+        }
+
+        // --- US-169: UPS state section. Its own form, saved with only its two fields; the
+        // status grid from the "status" of the same GET ---
+        const STATE_LOOK = {
+            off: { badge: 'idle', dot: 'off', text: 'Off' },
+            waiting: { badge: 'connecting', dot: 'warning', text: 'Waiting for broker' },
+            noups: { badge: 'connecting', dot: 'warning', text: 'No UPS' },
+            publishing: { badge: 'connected', dot: 'success', text: 'Publishing' }
+        };
+        const btnSaveState = M('btn-save-mqtt-state');
+        const stateResult = M('mqtt-state-result');
+        let stateDirty = false;
+        let stateSaving = false;
+        let stateTimers = [];
+
+        function stateLimits() {
+            const l = (mqtt && mqtt.limits) || {};
+            return {
+                min: Number.isInteger(l.state_interval_min) ? l.state_interval_min : 10,
+                max: Number.isInteger(l.state_interval_max) ? l.state_interval_max : 3600
+            };
+        }
+
+        function brokerSet() {
+            const b = (mqtt && mqtt.mqtt) || {};
+            return typeof b.host === 'string' && b.host !== '';
+        }
+
+        function agoText(s) {
+            if (s < 3) return 'just now';
+            if (s < 60) return `${s} s ago`;
+            if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+            return `${Math.floor(s / 3600)} h ago`;
+        }
+
+        function setStateOnLabel(on) {
+            M('mqtt-state-on-state').textContent = on ? 'On' : 'Off';
+            M('mqtt-state-on-state').classList.toggle('on', on);
+        }
+
+        function hideStateError() {
+            M('mqtt-state-error').hidden = true;
+            M('f-mqtt-state-interval').classList.remove('invalid');
+            M('mqtt-state-interval').removeAttribute('aria-invalid');
+        }
+
+        function showStateError(onField, text) {
+            hideStateError();
+            M('mqtt-state-error-text').textContent = text;
+            M('mqtt-state-error').hidden = false;
+            if (onField) {
+                M('f-mqtt-state-interval').classList.add('invalid');
+                M('mqtt-state-interval').setAttribute('aria-invalid', 'true');
+            }
+        }
+
+        function renderStateForm() {
+            const b = mqtt.mqtt || {};
+            const on = b.publish_state === true;
+            M('mqtt-state-on').checked = on;
+            setStateOnLabel(on);
+            M('mqtt-state-interval').value = Number.isInteger(b.state_interval) ? String(b.state_interval) : '30';
+            hideStateError();
+        }
+
+        function renderState() {
+            const b = mqtt.mqtt || {};
+            const st = mqtt.status || {};
+            const broker = brokerSet();
+            M('mqtt-state-nobroker').hidden = broker;
+            M('mqtt-state-status').hidden = !broker;
+            const form = M('mqtt-state-form');
+            form.classList.toggle('is-disabled', !broker);
+            M('mqtt-state-row').classList.toggle('is-disabled', !broker);
+            form.querySelectorAll('input, button').forEach(el => { el.disabled = !broker || stateSaving; });
+
+            const on = b.publish_state === true;
+            const connected = st.state === 'connected';
+            const available = st.ups_available !== false;
+            let key = 'off';
+            let sub = 'not publishing';
+            if (on && !connected) {
+                key = 'waiting';
+                sub = typeof st.broker === 'string' ? st.broker : '';
+            } else if (on && !available) {
+                key = 'noups';
+                sub = 'nothing to publish';
+            } else if (on) {
+                key = 'publishing';
+                sub = `every ${b.state_interval} s and on each status change`;
+            }
+            setLinkBadge(M('mqtt-state-badge'), STATE_LOOK[key]);
+            M('mqtt-state-badge-sub').textContent = sub;
+
+            const last = Number.isInteger(st.state_last_s) ? st.state_last_s : null;
+            M('mqtt-state-last').textContent = last === null ? 'never' : agoText(last);
+            M('mqtt-state-last').parentElement.className = last === null ? 'na' : '';
+            const vars = Number.isInteger(st.state_vars) ? st.state_vars : 0;
+            const status = typeof st.state_status === 'string' ? st.state_status : '';
+            M('mqtt-state-last-sub').textContent = last !== null && status && vars > 0 ? `${status} · ${vars} variables` : '';
+
+            const live = on && connected;
+            setKV('mqtt-state-connected', live ? String(available) : null);
+            if (live && !available) M('mqtt-state-connected').className = 'bad';
+            setKV('mqtt-state-now', live && available && status ? status : null);
+            setKV('mqtt-state-vars', live && available && vars > 0 ? String(vars) : null);
+            setKV('mqtt-state-every', Number.isInteger(b.state_interval) ? `${b.state_interval} s` : null);
+
+            let text = '';
+            if (on && broker && !available) {
+                text = 'UPS not connected or its data are stale: ups_connected is false, no state published.';
+            } else if (on && broker && !connected) {
+                text = `Waiting for the broker at ${st.broker || b.host}. The state is published as soon as it connects.`;
+            }
+            M('mqtt-state-problem').hidden = !text;
+            M('mqtt-state-problem-text').textContent = text;
+        }
+
+        function clearStateResult() {
+            stateTimers.forEach(clearTimeout);
+            stateTimers = [];
+            stateResult.textContent = '';
+            stateResult.className = 'cmd-result';
+        }
+
+        function setStateSaveButton(spinner) {
+            btnSaveState.innerHTML = '<span class="glow"></span>' + (spinner ? '<span class="cmd-spinner"></span>' : '');
+            btnSaveState.appendChild(document.createTextNode(spinner ? ' Saving...' : ' Save UPS state'));
+        }
+
+        function stateEdited() {
+            stateDirty = true;
+            hideStateError();
+            clearStateResult();
+        }
+
+        // Same rule as validStateInterval() of the firmware
+        async function saveState(e) {
+            e.preventDefault();
+            if (stateSaving || !mqtt) return;
+            clearStateResult();
+            const raw = M('mqtt-state-interval').value.trim();
+            M('mqtt-state-interval').value = raw;
+            const lim = stateLimits();
+            const interval = Number(raw);
+            if (!/^\d+$/.test(raw) || interval < lim.min || interval > lim.max) {
+                showStateError(true, `Publish interval must be ${lim.min} to ${lim.max} seconds`);
+                M('mqtt-state-interval').focus();
+                return;
+            }
+            hideStateError();
+            const body = { publish_state: M('mqtt-state-on').checked, state_interval: interval };
+            stateSaving = true;
+            btnSaveState.disabled = true;
+            setStateSaveButton(true);
+            let ok = false;
+            let message = null;
+            let onField = false;
+            try {
+                const res = await apiFetch('/api/mqtt', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mqtt: body })
+                });
+                let json = null;
+                try { json = await res.json(); } catch (x) { json = null; }
+                ok = res.status === 200 && !!json && json.success === true;
+                if (!ok) {
+                    message = json && typeof json.error === 'string' && json.error !== ''
+                        ? json.error : `Failed (HTTP ${res.status})`;
+                    onField = !!json && json.field === 'state_interval';
+                }
+            } catch (x) {
+                console.error('MQTT UPS state save error:', x);
+                message = 'Network error';
+            }
+            stateSaving = false;
+            btnSaveState.disabled = false;
+            setStateSaveButton(false);
+            if (sessionExpired) return;
+            if (!ok) {
+                // A poll during the save may have disabled the inputs: enabled again
+                renderState();
+                showStateError(onField, message);
+                return;
+            }
+            stateDirty = false;
+            stateResult.className = 'cmd-result success';
+            stateResult.textContent = '✓ Saved, applied without a restart';
+            stateTimers.push(setTimeout(() => stateResult.classList.add('fade'), MQTT_RESULT_MS));
+            loadMqtt(false);
+            stateTimers.push(setTimeout(() => loadMqtt(true), MQTT_APPLY_MS));
         }
 
         // statusOnly: the 10 s refresh, which shows no load error
@@ -7800,6 +8179,8 @@ document.addEventListener('DOMContentLoaded', () => {
             mqtt = data;
             if (!mqttDirty && !mqttSaving) renderForm();
             renderStatus();
+            if (!stateDirty && !stateSaving) renderStateForm();
+            renderState();
         }
 
         function clearResult() {
@@ -7910,6 +8291,9 @@ document.addEventListener('DOMContentLoaded', () => {
         ['mqtt-host', 'mqtt-base-topic'].forEach(id => M(id).addEventListener('input', () => { updateCounters(); edited(); }));
         ['mqtt-port', 'mqtt-username', 'mqtt-password'].forEach(id => M(id).addEventListener('input', edited));
         M('mqtt-form').addEventListener('submit', saveMqtt);
+        M('mqtt-state-on').addEventListener('change', () => { setStateOnLabel(M('mqtt-state-on').checked); stateEdited(); });
+        M('mqtt-state-interval').addEventListener('input', stateEdited);
+        M('mqtt-state-form').addEventListener('submit', saveState);
 
         M('toggle-mqtt-password').addEventListener('click', () => {
             const input = M('mqtt-password');

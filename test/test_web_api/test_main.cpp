@@ -2756,11 +2756,24 @@ static MqttStatus mqttStatus(MqttState state) {
 static int checkMqtt(const char* json, const MqttSettings& cur, MqttSettings& next, String& out) {
     JsonDocument doc;
     deserializeJson(doc, json);
-    return WebApiJson::checkMqttBody(doc, cur, next, out);
+    MqttStateSettings next_state;
+    return WebApiJson::checkMqttBody(doc, cur, mqttStateDefaults(), next, next_state, out);
+}
+
+// US-169: the UPS state of GET /api/mqtt, off and never published
+static MqttStateView mqttStateOff() {
+    MqttStateView v;
+    v.settings = mqttStateDefaults();
+    v.ups_available = true;
+    v.status = "";
+    v.vars = 0;
+    v.has_last = false;
+    v.last_s = 0;
+    return v;
 }
 
 void test_mqtt_json_never_returns_the_password(void) {
-    String json = WebApiJson::mqttJson(mqttSaved(), MQTT_BASE, mqttStatus(MqttState::Connected));
+    String json = WebApiJson::mqttJson(mqttSaved(), MQTT_BASE, mqttStatus(MqttState::Connected), mqttStateOff());
     TEST_ASSERT_TRUE(json.indexOf("secret") < 0);
     JsonDocument doc;
     deserializeJson(doc, json.c_str());
@@ -2794,7 +2807,7 @@ void test_mqtt_json_idle_without_uses(void) {
     MqttSettings s = mqttSaved();
     s.password = "";
     JsonDocument doc;
-    deserializeJson(doc, WebApiJson::mqttJson(s, MQTT_BASE, st).c_str());
+    deserializeJson(doc, WebApiJson::mqttJson(s, MQTT_BASE, st, mqttStateOff()).c_str());
     TEST_ASSERT_FALSE(doc["mqtt"]["has_password"].as<bool>());
     TEST_ASSERT_EQUAL_STRING("idle", doc["status"]["state"].as<const char*>());
     TEST_ASSERT_EQUAL_STRING("nothing_to_publish", doc["status"]["idle_reason"].as<const char*>());
@@ -2846,6 +2859,111 @@ static void assertMqttError(const char* body, const MqttSettings& cur, const cha
     } else {
         TEST_ASSERT_TRUE_MESSAGE(doc["field"].isNull(), body);
     }
+}
+
+// ---- UPS state of the MQTT tab (US-169) ----
+
+void test_mqtt_json_ups_state_off(void) {
+    JsonDocument doc;
+    deserializeJson(doc, WebApiJson::mqttJson(mqttSaved(), MQTT_BASE, mqttStatus(MqttState::Connected), mqttStateOff()).c_str());
+    TEST_ASSERT_FALSE(doc["mqtt"]["publish_state"].as<bool>());
+    TEST_ASSERT_EQUAL(30, doc["mqtt"]["state_interval"].as<int>());
+    TEST_ASSERT_EQUAL(10, doc["limits"]["state_interval_min"].as<int>());
+    TEST_ASSERT_EQUAL(3600, doc["limits"]["state_interval_max"].as<int>());
+    JsonObject st = doc["status"];
+    TEST_ASSERT_TRUE(st["state_last_s"].isNull());
+    TEST_ASSERT_FALSE(st["state_last_s"].isUnbound());
+    TEST_ASSERT_TRUE(st["ups_available"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("", st["state_status"].as<const char*>());
+    TEST_ASSERT_EQUAL(0, st["state_vars"].as<int>());
+}
+
+void test_mqtt_json_ups_state_on(void) {
+    MqttStatus status = mqttStatus(MqttState::Connected);
+    status.uses = MQTT_USE_LOG | MQTT_USE_STATE;
+    MqttStateView v = mqttStateOff();
+    v.settings = { true, 60 };
+    v.ups_available = false;
+    v.status = "OB DISCHRG";
+    v.vars = 44;
+    v.has_last = true;
+    v.last_s = 12;
+    JsonDocument doc;
+    deserializeJson(doc, WebApiJson::mqttJson(mqttSaved(), MQTT_BASE, status, v).c_str());
+    TEST_ASSERT_TRUE(doc["mqtt"]["publish_state"].as<bool>());
+    TEST_ASSERT_EQUAL(60, doc["mqtt"]["state_interval"].as<int>());
+    JsonObject st = doc["status"];
+    TEST_ASSERT_EQUAL(12, st["state_last_s"].as<int>());
+    TEST_ASSERT_FALSE(st["ups_available"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("OB DISCHRG", st["state_status"].as<const char*>());
+    TEST_ASSERT_EQUAL(44, st["state_vars"].as<int>());
+    TEST_ASSERT_EQUAL(2, st["uses"].size());
+    TEST_ASSERT_EQUAL_STRING("log", st["uses"][0].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("state", st["uses"][1].as<const char*>());
+}
+
+static int checkMqttState(const char* json, const MqttSettings& cur, const MqttStateSettings& cur_state,
+                          MqttSettings& next, MqttStateSettings& next_state, String& out) {
+    JsonDocument doc;
+    deserializeJson(doc, json);
+    return WebApiJson::checkMqttBody(doc, cur, cur_state, next, next_state, out);
+}
+
+void test_mqtt_body_ups_state_alone(void) {
+    MqttSettings next;
+    MqttStateSettings next_state;
+    String out;
+    TEST_ASSERT_EQUAL(0, checkMqttState("{\"mqtt\":{\"publish_state\":true,\"state_interval\":60}}", mqttSaved(),
+                                        mqttStateDefaults(), next, next_state, out));
+    TEST_ASSERT_TRUE(next_state.enabled);
+    TEST_ASSERT_EQUAL(60, next_state.interval_s);
+    // The broker fields are untouched, the password included
+    TEST_ASSERT_EQUAL_STRING("192.168.1.10", next.host.c_str());
+    TEST_ASSERT_EQUAL_STRING("secret", next.password.c_str());
+    // One field only: the other keeps its value
+    const MqttStateSettings on60 = { true, 60 };
+    TEST_ASSERT_EQUAL(0, checkMqttState("{\"mqtt\":{\"state_interval\":3600}}", mqttSaved(), on60, next, next_state, out));
+    TEST_ASSERT_TRUE(next_state.enabled);
+    TEST_ASSERT_EQUAL(3600, next_state.interval_s);
+    TEST_ASSERT_EQUAL(0, checkMqttState("{\"mqtt\":{\"publish_state\":false}}", mqttSaved(), on60, next, next_state, out));
+    TEST_ASSERT_FALSE(next_state.enabled);
+    TEST_ASSERT_EQUAL(60, next_state.interval_s);
+    // The broker form keeps the UPS state as it is
+    TEST_ASSERT_EQUAL(0, checkMqttState("{\"mqtt\":{\"port\":1884}}", mqttSaved(), on60, next, next_state, out));
+    TEST_ASSERT_TRUE(next_state.enabled);
+    TEST_ASSERT_EQUAL(60, next_state.interval_s);
+}
+
+static void assertMqttStateError(const char* body, const MqttSettings& cur, const char* error, const char* field) {
+    MqttSettings next;
+    MqttStateSettings next_state;
+    String out;
+    TEST_ASSERT_EQUAL_MESSAGE(400, checkMqttState(body, cur, mqttStateDefaults(), next, next_state, out), body);
+    JsonDocument doc;
+    deserializeJson(doc, out.c_str());
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(error, doc["error"].as<const char*>(), body);
+    if (field) {
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(field, doc["field"].as<const char*>(), body);
+    } else {
+        TEST_ASSERT_TRUE_MESSAGE(doc["field"].isNull(), body);
+    }
+}
+
+void test_mqtt_body_ups_state_errors(void) {
+    assertMqttStateError("{\"mqtt\":{\"state_interval\":9}}", mqttSaved(), "Invalid interval", "state_interval");
+    assertMqttStateError("{\"mqtt\":{\"state_interval\":3601}}", mqttSaved(), "Invalid interval", "state_interval");
+    assertMqttStateError("{\"mqtt\":{\"state_interval\":\"30\"}}", mqttSaved(), "Invalid interval", "state_interval");
+    assertMqttStateError("{\"mqtt\":{\"state_interval\":30.5}}", mqttSaved(), "Invalid interval", "state_interval");
+    assertMqttStateError("{\"mqtt\":{\"publish_state\":\"yes\"}}", mqttSaved(), "Invalid request", nullptr);
+    // Switched on without a broker; off is accepted
+    assertMqttStateError("{\"mqtt\":{\"publish_state\":true}}", mqttDefaults(MQTT_BASE), "MQTT broker not configured",
+                         "publish_state");
+    MqttSettings next;
+    MqttStateSettings next_state;
+    String out;
+    TEST_ASSERT_EQUAL(0, checkMqttState("{\"mqtt\":{\"publish_state\":false,\"state_interval\":45}}",
+                                        mqttDefaults(MQTT_BASE), mqttStateDefaults(), next, next_state, out));
+    TEST_ASSERT_EQUAL(45, next_state.interval_s);
 }
 
 void test_mqtt_body_error_messages(void) {
@@ -3524,6 +3642,10 @@ int main(int argc, char **argv) {
     RUN_TEST(test_mqtt_body_keeps_the_saved_password);
     RUN_TEST(test_mqtt_body_removes_the_password);
     RUN_TEST(test_mqtt_body_error_messages);
+    RUN_TEST(test_mqtt_json_ups_state_off);
+    RUN_TEST(test_mqtt_json_ups_state_on);
+    RUN_TEST(test_mqtt_body_ups_state_alone);
+    RUN_TEST(test_mqtt_body_ups_state_errors);
     RUN_TEST(test_remote_log_json_with_mqtt);
     RUN_TEST(test_mqtt_log_body);
     RUN_TEST(test_mqtt_log_body_errors);

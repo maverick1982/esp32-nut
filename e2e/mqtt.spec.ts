@@ -14,6 +14,9 @@ interface Broker {
   has_password: boolean;
   base_topic: string;
   default_base_topic: string;
+  // US-169
+  publish_state?: boolean;
+  state_interval?: number;
 }
 
 interface Status {
@@ -25,6 +28,11 @@ interface Status {
   failed: number;
   error: string;
   uses: string[];
+  // US-169: the last UPS state publish
+  state_last_s?: number | null;
+  ups_available?: boolean;
+  state_status?: string;
+  state_vars?: number;
 }
 
 interface Mock {
@@ -41,10 +49,14 @@ const DEFAULT_BASE = 'esp32-nut/ESP32-S3-A1B2C3';
 
 function newMock(): Mock {
   return {
-    mqtt: { host: '', port: 1883, username: '', has_password: false, base_topic: DEFAULT_BASE, default_base_topic: DEFAULT_BASE },
+    mqtt: {
+      host: '', port: 1883, username: '', has_password: false, base_topic: DEFAULT_BASE, default_base_topic: DEFAULT_BASE,
+      publish_state: false, state_interval: 30,
+    },
     status: {
       state: 'idle', idle_reason: 'not_configured', broker: '', client_id: 'ESP32-S3-A1B2C3',
       published: 0, failed: 0, error: '', uses: [],
+      state_last_s: null, ups_available: true, state_status: '', state_vars: 0,
     },
     posts: [],
     answers: [],
@@ -57,7 +69,10 @@ async function routeMqtt(page: Page, mock: Mock): Promise<void> {
   await page.route('**/api/mqtt', async route => {
     const req = route.request();
     if (req.method() === 'GET') {
-      const json = { mqtt: mock.mqtt, status: mock.status, limits: { host_max: 63, topic_max: 64, user_max: 64, password_max: 64 } };
+      const json = {
+        mqtt: mock.mqtt, status: mock.status,
+        limits: { host_max: 63, topic_max: 64, user_max: 64, password_max: 64, state_interval_min: 10, state_interval_max: 3600 },
+      };
       mock.answers.push(json);
       return route.fulfill({ json, headers: { 'Cache-Control': 'no-store' } });
     }
@@ -74,10 +89,17 @@ async function routeMqtt(page: Page, mock: Mock): Promise<void> {
         username: m.username ?? mock.mqtt.username,
         base_topic: m.base_topic ?? mock.mqtt.base_topic,
         has_password: m.remove_password === true ? false : (hadPassword || (typeof m.password === 'string' && m.password !== '')),
+        publish_state: m.publish_state ?? mock.mqtt.publish_state,
+        state_interval: m.state_interval ?? mock.mqtt.state_interval,
       };
+      // US-169: switching the UPS state on starts the client, which connects
+      const uses = mock.status.uses.filter(u => u !== 'state').concat(mock.mqtt.publish_state ? ['state'] : []);
+      const running = uses.length > 0;
       mock.status = {
         ...mock.status,
-        idle_reason: mock.status.state === 'idle' ? 'nothing_to_publish' : mock.status.idle_reason,
+        uses,
+        state: running && mock.status.state === 'idle' ? 'connected' : mock.status.state,
+        idle_reason: running ? '' : (mock.status.state === 'idle' ? 'nothing_to_publish' : mock.status.idle_reason),
         broker: `${mock.mqtt.host}:${mock.mqtt.port}`,
       };
       return route.fulfill({ json: { success: true } });
@@ -126,8 +148,8 @@ test.describe('MQTT tab (US-168)', () => {
     await expect(page.locator('#mqtt-password-state')).toHaveText('No password set.');
     await expect(page.locator('#mqtt-client-id')).toHaveText('ESP32-S3-A1B2C3');
     await expect(page.locator('#mqtt-broker')).toHaveText('—');
-    // No general on/off switch in the tab
-    await expect(page.locator('#content-mqtt input[type="checkbox"]')).toHaveCount(0);
+    // No general on/off switch in the tab: the only switch is the UPS state use (US-169)
+    await expect(page.locator('#content-mqtt input[type="checkbox"]:not(#mqtt-state-on)')).toHaveCount(0);
 
     await page.fill('#mqtt-host', '192.168.1.10');
     await expect(page.locator('#mqtt-host-count')).toHaveText('12/63');
@@ -269,5 +291,166 @@ test.describe('MQTT tab (US-168)', () => {
     await expect(page.locator('#mqtt-badge .badge-text')).toHaveText('Connected');
     await expect(page.locator('#mqtt-published')).toHaveText('7');
     await expect(page.locator('#mqtt-host')).toHaveValue('mqtt.lan');
+  });
+});
+
+// US-169: UPS state section of the MQTT tab. Same GET/POST /api/mqtt, with publish_state,
+// state_interval and the stats of the last publish in "status"
+test.describe('MQTT tab, UPS state (US-169)', () => {
+  let mock: Mock;
+
+  test.beforeEach(async ({ page }) => {
+    await serveIndex(page);
+    mock = newMock();
+    await routeMqtt(page, mock);
+  });
+
+  test('turns the UPS state on: the POST carries only its two fields, "Used by" names it', async ({ page }) => {
+    configured(mock);
+    mock.status = { ...mock.status, state: 'idle', idle_reason: 'nothing_to_publish', uses: [] };
+    await openMqtt(page);
+
+    await expect(page.locator('#mqtt-state-on')).not.toBeChecked();
+    await expect(page.locator('#mqtt-state-on-state')).toHaveText('Off');
+    await expect(page.locator('#mqtt-state-interval')).toHaveValue('30');
+    await expect(page.locator('#mqtt-state-badge .badge-text')).toHaveText('Off');
+    await expect(page.locator('#mqtt-state-last')).toHaveText('never');
+    await expect(page.locator('#mqtt-topic-status')).toHaveText(`${DEFAULT_BASE}/status`);
+    await expect(page.locator('#mqtt-topic-state')).toHaveText(`${DEFAULT_BASE}/state`);
+    await expect(page.locator('#mqtt-topic-upsconn')).toHaveText(`${DEFAULT_BASE}/ups_connected`);
+
+    await page.locator('#mqtt-state-row .switch').click();
+    await expect(page.locator('#mqtt-state-on-state')).toHaveText('On');
+    await page.click('#btn-save-mqtt-state');
+
+    await expect(page.locator('#mqtt-state-result')).toContainText('Saved');
+    expect(mock.posts).toEqual([{ mqtt: { publish_state: true, state_interval: 30 } }]);
+    await expect(page.locator('#mqtt-state-badge .badge-text')).toHaveText('Publishing');
+    await expect(page.locator('#mqtt-uses-list')).toContainText('UPS state (below)');
+    await expect(page.locator('#mqtt-uses-list')).not.toContainText('Logs');
+    // The broker form is not touched
+    await expect(page.locator('#mqtt-host')).toHaveValue('192.168.1.10');
+    await expect(page.locator('#mqtt-result')).toHaveText('');
+  });
+
+  test('independent of the logs: both uses listed, each with its own link', async ({ page }) => {
+    configured(mock);
+    mock.mqtt = { ...mock.mqtt, publish_state: true };
+    mock.status = { ...mock.status, state: 'connected', idle_reason: '', uses: ['log', 'state'], state_last_s: 5 };
+    await openMqtt(page);
+    await expect(page.locator('#mqtt-uses-list [data-goto="mqtt-log-section"]')).toBeVisible();
+    await page.locator('#mqtt-uses-list [data-goto="mqtt-state-section"]').click();
+    await expect(page.locator('#mqtt-state-section')).toBeInViewport();
+  });
+
+  for (const bad of ['9', '3601', '', 'abc']) {
+    test(`interval "${bad}" is refused in the browser, no POST`, async ({ page }) => {
+      configured(mock);
+      await openMqtt(page);
+      await page.fill('#mqtt-state-interval', bad);
+      await page.click('#btn-save-mqtt-state');
+      await expect(page.locator('#mqtt-state-error-text')).toHaveText('Publish interval must be 10 to 3600 seconds');
+      await expect(page.locator('#f-mqtt-state-interval')).toHaveClass(/invalid/);
+      await expect(page.locator('#mqtt-state-interval')).toBeFocused();
+      expect(mock.posts).toEqual([]);
+      // Typing clears the error
+      await page.fill('#mqtt-state-interval', '60');
+      await expect(page.locator('#mqtt-state-error')).toBeHidden();
+    });
+  }
+
+  test('a 400 of the firmware is shown on the interval field', async ({ page }) => {
+    configured(mock);
+    await openMqtt(page);
+    mock.postStatus = 400;
+    mock.postBody = { error: 'Invalid interval', field: 'state_interval' };
+    await page.fill('#mqtt-state-interval', '45');
+    await page.click('#btn-save-mqtt-state');
+    await expect(page.locator('#mqtt-state-error-text')).toHaveText('Invalid interval');
+    await expect(page.locator('#f-mqtt-state-interval')).toHaveClass(/invalid/);
+    await expect(page.locator('#mqtt-state-result')).toHaveText('');
+  });
+
+  test('without a broker: switch and interval disabled, the note leads to the Broker form', async ({ page }) => {
+    await openMqtt(page);
+    await expect(page.locator('#mqtt-state-nobroker')).toBeVisible();
+    await expect(page.locator('#mqtt-state-status')).toBeHidden();
+    await expect(page.locator('#mqtt-state-on')).toBeDisabled();
+    await expect(page.locator('#mqtt-state-interval')).toBeDisabled();
+    await expect(page.locator('#btn-save-mqtt-state')).toBeDisabled();
+    await page.locator('#mqtt-state-nobroker [data-goto="mqtt-broker-section"]').click();
+    await expect(page.locator('#mqtt-broker-section')).toBeInViewport();
+  });
+
+  test('last publish, status and variables from the stats; never before the first', async ({ page }) => {
+    configured(mock);
+    mock.mqtt = { ...mock.mqtt, publish_state: true, state_interval: 60 };
+    mock.status = {
+      ...mock.status, state: 'connected', idle_reason: '', uses: ['state'],
+      state_last_s: 12, ups_available: true, state_status: 'OL CHRG', state_vars: 44,
+    };
+    await openMqtt(page);
+    await expect(page.locator('#mqtt-state-last')).toHaveText('12 s ago');
+    await expect(page.locator('#mqtt-state-last-sub')).toHaveText('OL CHRG · 44 variables');
+    await expect(page.locator('#mqtt-state-connected')).toHaveText('true');
+    await expect(page.locator('#mqtt-state-now')).toHaveText('OL CHRG');
+    await expect(page.locator('#mqtt-state-vars')).toHaveText('44');
+    await expect(page.locator('#mqtt-state-every')).toHaveText('60 s');
+    await expect(page.locator('#mqtt-state-badge-sub')).toHaveText('every 60 s and on each status change');
+    await expect(page.locator('#mqtt-state-problem')).toBeHidden();
+
+    mock.status = { ...mock.status, state_last_s: null, state_status: '', state_vars: 0 };
+    await page.click('#btn-mqtt-refresh');
+    await expect(page.locator('#mqtt-state-last')).toHaveText('never');
+    await expect(page.locator('#mqtt-state-last-sub')).toHaveText('');
+  });
+
+  test('UPS not available: ups_connected false and the note, no values', async ({ page }) => {
+    configured(mock);
+    mock.mqtt = { ...mock.mqtt, publish_state: true };
+    mock.status = {
+      ...mock.status, state: 'connected', idle_reason: '', uses: ['state'],
+      state_last_s: 300, ups_available: false, state_status: '', state_vars: 0,
+    };
+    await openMqtt(page);
+    await expect(page.locator('#mqtt-state-badge .badge-text')).toHaveText('No UPS');
+    await expect(page.locator('#mqtt-state-connected')).toHaveText('false');
+    await expect(page.locator('#mqtt-state-connected')).toHaveClass('bad');
+    await expect(page.locator('#mqtt-state-now')).toHaveText('—');
+    await expect(page.locator('#mqtt-state-problem-text')).toHaveText(
+      'UPS not connected or its data are stale: ups_connected is false, no state published.');
+  });
+
+  test('waiting for the broker: badge and note', async ({ page }) => {
+    configured(mock);
+    mock.mqtt = { ...mock.mqtt, publish_state: true };
+    mock.status = { ...mock.status, state: 'connecting', idle_reason: '', uses: ['state'] };
+    await openMqtt(page);
+    await expect(page.locator('#mqtt-state-badge .badge-text')).toHaveText('Waiting for broker');
+    await expect(page.locator('#mqtt-state-problem-text')).toContainText('Waiting for the broker at 192.168.1.10:1883');
+  });
+
+  test('the 10 s refresh leaves the UPS state form as typed', async ({ page }) => {
+    await page.clock.install();
+    configured(mock);
+    await openMqtt(page);
+    await page.fill('#mqtt-state-interval', '120');
+    mock.status = { ...mock.status, state: 'connected', idle_reason: '', uses: ['log'] };
+    await page.clock.runFor(10_000);
+    await expect(page.locator('#mqtt-badge .badge-text')).toHaveText('Connected');
+    await expect(page.locator('#mqtt-state-interval')).toHaveValue('120');
+  });
+
+  test('usable at 390 px: no horizontal scroll', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    configured(mock);
+    mock.mqtt = { ...mock.mqtt, publish_state: true };
+    mock.status = { ...mock.status, state: 'connected', idle_reason: '', uses: ['log', 'state'], state_last_s: 4,
+      ups_available: true, state_status: 'OL', state_vars: 30 };
+    await openMqtt(page);
+    await page.locator('#mqtt-state-section').scrollIntoViewIfNeeded();
+    await expect(page.locator('#btn-save-mqtt-state')).toBeVisible();
+    const spill = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(spill).toBeLessThanOrEqual(0);
   });
 });

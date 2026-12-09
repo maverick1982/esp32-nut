@@ -7,7 +7,7 @@ tags: [piano, analisi, mqtt, home-assistant, log]
 # Supporto MQTT (stato UPS e log)
 
 **Data:** 2026-10-20 (aggiornato il 2026-12-08: solo MQTT in chiaro, §5; pagine della Web UI e usi indipendenti, §4; fasi, §7)  
-**Stato:** Fasi 1-3 nel backlog come US-168, US-169 e US-170 (§7); fase 1 implementata in US-168  
+**Stato:** Fasi 1-3 nel backlog come US-168, US-169 e US-170 (§7); fase 1 implementata in US-168, fase 2 in US-169  
 **Obiettivo:** Valutare l'aggiunta di un client MQTT che pubblichi lo stato dell'UPS e i log del firmware, per chi usa Home Assistant senza l'integrazione NUT o altre piattaforme (ioBroker, Node-RED, openHAB).
 
 ---
@@ -29,7 +29,7 @@ tags: [piano, analisi, mqtt, home-assistant, log]
 - **Quando:** a intervalli regolari (configurabile, per esempio 30 s) e **subito** quando cambia `ups.status` (OL → OB, comparsa di LB).
 - **Topic proposti:**
   - `esp32-nut/<id>/status`: la stringa di stato (`OL`, `OB DISCHRG LB`, …);
-  - `esp32-nut/<id>/state`: un JSON con tutte le variabili, oppure un topic per variabile (da decidere: il JSON è più leggero, i topic singoli sono più comodi per Node-RED);
+  - `esp32-nut/<id>/state`: un JSON con tutte le variabili, oppure un topic per variabile (da decidere: il JSON è più leggero, i topic singoli sono più comodi per Node-RED). Deciso in US-169: un JSON piatto con le variabili di `LIST VAR` e i numeri come numeri JSON, più `esp32-nut/<id>/ups_connected` (`false` con l'UPS scollegato o i dati scaduti, senza valori vecchi);
   - `esp32-nut/<id>/availability`: Last Will con `online`/`offline`, per sapere se la scheda è viva. Fa parte della connessione, non dello stato: c'è anche con i soli log.
 - `<id>` può riusare l'ID dispositivo già calcolato dal modello della scheda e dal MAC (vedi #50).
 - **Autodiscovery di Home Assistant** (fase successiva): topic `homeassistant/sensor/<id>/…/config` per creare i sensori in automatico. È il valore aggiunto principale per chi non usa l'integrazione NUT. Si disattiva quando "Publish UPS state" è spento.

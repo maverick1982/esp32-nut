@@ -31,6 +31,8 @@
 #include "core/mqtt_settings_store.h"
 #include "mqtt/mqtt_connection.h"
 #include "mqtt/mqtt_log_output.h"
+#include "mqtt/mqtt_state_publisher.h"
+#include "core/ups_state_view.h"
 #include "MqttRunRule.h"
 #include "core/time_settings_store.h"
 
@@ -72,6 +74,9 @@ static LogSettingsStore log_settings_store;
 static MqttSettingsStore mqtt_settings_store;
 static MqttConnection mqtt_connection;
 static MqttLogOutput mqtt_log_output;
+// UPS state on MQTT (US-169): sampled by loop(), sent by the log task
+static UpsStateView ups_state_view;
+static MqttStatePublisher mqtt_state_publisher;
 
 // Network time and time zone of Board Settings (US-117, ADR 0009), NVS "time"
 static TimeSettingsStore time_settings_store;
@@ -263,12 +268,15 @@ void setup() {
 
     // Log queue before the first line: the boot log reaches the remote outputs once the
     // network is up (US-116). The task starts later, when the outputs are configured.
-    // Only with an output on (syslog, MQTT since US-168): with both off (the default) there
-    // is no queue and no task, about 14 KB of heap; the Web UI creates them when it turns
-    // an output on (US-151)
+    // Only with an output on (syslog, MQTT since US-168) or the UPS state on MQTT (US-169:
+    // the log task owns the MQTT client): with all of them off (the default) there is no
+    // queue and no task, about 14 KB of heap; the Web UI creates them when it turns one on
+    // (US-151)
     const SyslogSettings boot_syslog = log_settings_store.loadSyslog();
     const MqttLogSettings boot_mqtt_log = log_settings_store.loadMqttLog();
-    if (boot_syslog.enabled || boot_mqtt_log.enabled) log_dispatcher.open();
+    const MqttStateSettings boot_mqtt_state = mqtt_settings_store.loadState();
+    const bool boot_log_task = boot_syslog.enabled || boot_mqtt_log.enabled || boot_mqtt_state.enabled;
+    if (boot_log_task) log_dispatcher.open();
 
     // Inizializzazione della porta seriale per il debug diagnostico
     Serial.begin(MONITOR_BAUD_RATE);
@@ -431,10 +439,14 @@ void setup() {
     mqtt_log_output.begin(&mqtt_connection, &ntp_clock);
     mqtt_log_output.configure(boot_mqtt_log);
     log_dispatcher.addOutput(&mqtt_log_output);
+    // US-169: the UPS as a NUT client sees it, published by loop()
+    ups_state_view.begin(&usb_ups, &nut_server);
+    mqtt_state_publisher.begin(&ups_state_view, &mqtt_connection);
+    mqtt_state_publisher.configure(boot_mqtt_state);
 
-    if (boot_syslog.enabled || boot_mqtt_log.enabled) log_dispatcher.start();
+    if (boot_log_task) log_dispatcher.start();
     web_server.setRemoteLog(&log_settings_store, &syslog_output, &log_dispatcher);
-    web_server.setMqtt(&mqtt_settings_store, &mqtt_connection, &mqtt_log_output);
+    web_server.setMqtt(&mqtt_settings_store, &mqtt_connection, &mqtt_log_output, &mqtt_state_publisher);
     update_settings.begin();
     web_server.setUpdateSettings(&update_settings);
     web_server.setTime(&time_settings_store, &ntp_clock);
@@ -608,6 +620,8 @@ void loop() {
     }
 
     nut_server.loop();
+    // US-169: same task as the NUT server, whose variables it publishes
+    mqtt_state_publisher.loop(now);
 
     static uint32_t last_status_check = 0;
     if (now - last_status_check >= UPS_STATUS_CHECK_MS) {

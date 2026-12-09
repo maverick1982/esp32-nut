@@ -16,6 +16,7 @@
 #include "core/mqtt_settings_store.h"
 #include "mqtt/mqtt_connection.h"
 #include "mqtt/mqtt_log_output.h"
+#include "mqtt/mqtt_state_publisher.h"
 #include "MqttSettingsChange.h"
 #include "MqttTopics.h"
 #include "MqttRunRule.h"
@@ -771,25 +772,37 @@ String WebConfigServer::mqttDefaultBase() const {
     return mqttDefaultBaseTopic(deviceId());
 }
 
-void WebConfigServer::setMqtt(MqttSettingsStore* store, MqttConnection* connection, MqttLogOutput* log_output) {
+void WebConfigServer::setMqtt(MqttSettingsStore* store, MqttConnection* connection, MqttLogOutput* log_output,
+                              MqttStatePublisher* state_publisher) {
     mqtt_store = store;
     mqtt_connection = connection;
     mqtt_log = log_output;
+    mqtt_state = state_publisher;
 }
 
 void WebConfigServer::handleGetMqtt() {
-    if (!mqtt_store || !mqtt_connection) {
+    if (!mqtt_store || !mqtt_connection || !mqtt_state) {
         server.send(503, "application/json", "{\"error\":\"MQTT not available\"}");
         return;
     }
+    const MqttStatus status = mqtt_connection->status();
+    // US-169: the publisher runs in this task, its snapshot needs no lock
+    const MqttStatePublisher::Snapshot snap = mqtt_state->snapshot();
+    MqttStateView state;
+    state.settings = mqtt_state->settings();
+    state.ups_available = snap.ups_available;
+    state.status = snap.status;
+    state.vars = snap.vars;
+    state.has_last = status.state_published_ms != 0;
+    state.last_s = state.has_last ? (uint32_t)(millis() - status.state_published_ms) / 1000UL : 0;
     server.sendHeader("Cache-Control", "no-store");
     server.send(200, "application/json",
-                WebApiJson::mqttJson(mqtt_store->load(mqttDefaultBase()), mqttDefaultBase(), mqtt_connection->status()));
+                WebApiJson::mqttJson(mqtt_store->load(mqttDefaultBase()), mqttDefaultBase(), status, state));
 }
 
 void WebConfigServer::handleSetMqtt() {
     if (!requireJson()) return;
-    if (!mqtt_store || !mqtt_connection) {
+    if (!mqtt_store || !mqtt_connection || !mqtt_state) {
         server.send(503, "application/json", "{\"error\":\"MQTT not available\"}");
         return;
     }
@@ -800,18 +813,25 @@ void WebConfigServer::handleSetMqtt() {
     }
     const String default_base = mqttDefaultBase();
     const MqttSettings current = mqtt_store->load(default_base);
+    const MqttStateSettings current_state = mqtt_state->settings();
     MqttSettings next;
+    MqttStateSettings next_state;
     String rejected;
-    if (int status = WebApiJson::checkMqttBody(doc, current, next, rejected)) {
+    if (int status = WebApiJson::checkMqttBody(doc, current, current_state, next, next_state, rejected)) {
         server.send(status, "application/json", rejected);
         return;
     }
-    if (!mqtt_store->save(next, default_base)) {
+    if (!mqtt_store->save(next, default_base) || !mqtt_store->saveState(next_state)) {
         server.send(500, "application/json", "{\"error\":\"Failed to save settings\"}");
         return;
     }
     String who = webUiUser();
-    String line = mqttBrokerChangeLine(current, next, who.length() > 0 ? who : String("Web UI"));
+    if (who.length() == 0) who = "Web UI";
+    // US-169: applied at once by the publisher, in this task; the log task starts the client
+    const String state_line = mqttStateChangeLine(current_state, next_state, who);
+    if (state_line.length() > 0) AppLogger::logNotice("INFO", "%s", state_line.c_str());
+    mqtt_state->configure(next_state);
+    String line = mqttBrokerChangeLine(current, next, who);
     if (line.length() > 0) {
         AppLogger::logNotice("INFO", "%s", line.c_str());
         // Applied without a restart by the task that owns the client (the log task): it is
@@ -822,8 +842,10 @@ void WebConfigServer::handleSetMqtt() {
         applied.base_topic = storedBaseTopic(next.base_topic, default_base);
         mqtt_connection->configure(applied);
     }
-    if (log_store && log_store->loadMqttLog().enabled && log_dispatcher && !log_dispatcher->start()) {
-        server.send(503, "application/json", "{\"error\":\"Not enough memory to start remote logging\"}");
+    // The log task owns the client: started for either use (the UPS state may be the only one)
+    const bool used = next_state.enabled || (log_store && log_store->loadMqttLog().enabled);
+    if (used && log_dispatcher && !log_dispatcher->start()) {
+        server.send(503, "application/json", "{\"error\":\"Not enough memory to start the MQTT client\"}");
         return;
     }
     server.send(200, "application/json", "{\"success\":true}");

@@ -51,6 +51,7 @@ struct MqttStatus {
     uint32_t failed;             // messages esp-mqtt refused (outbox full, client error)
     String error;                // last connection problem, empty when none
     uint8_t uses;                // MqttUse bits switched on
+    uint32_t state_published_ms; // millis() of the last <base>/state handed to esp-mqtt, 0 = never (US-169)
 };
 
 #endif  // MQTT_STATUS_H
