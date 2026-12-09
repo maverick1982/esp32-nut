@@ -8,6 +8,8 @@ static const char* kKeyPort = "port";
 static const char* kKeyUser = "user";
 static const char* kKeyPass = "pass";
 static const char* kKeyBase = "base";
+static const char* kKeyStateOn = "st_on";
+static const char* kKeyStateInterval = "st_int";
 
 MqttSettings MqttSettingsStore::load(const String& default_base) {
     MqttSettings s = mqttDefaults(default_base);
@@ -44,6 +46,26 @@ bool MqttSettingsStore::save(const MqttSettings& s, const String& default_base) 
     } else if (ok && prefs.isKey(kKeyBase)) {
         ok = prefs.remove(kKeyBase);
     }
+    prefs.end();
+    return ok;
+}
+
+MqttStateSettings MqttSettingsStore::loadState() {
+    MqttStateSettings s = mqttStateDefaults();
+    Preferences prefs;
+    if (!NvsNamespace::beginRead(prefs, kNamespace)) return s;
+    // isKey() first: a missing key would log an error
+    if (prefs.isKey(kKeyStateOn)) s.enabled = prefs.getBool(kKeyStateOn, s.enabled);
+    if (prefs.isKey(kKeyStateInterval)) s.interval_s = prefs.getUShort(kKeyStateInterval, s.interval_s);
+    prefs.end();
+    return sanitize(s);
+}
+
+bool MqttSettingsStore::saveState(const MqttStateSettings& s) {
+    Preferences prefs;
+    if (!prefs.begin(kNamespace, false)) return false;
+    // putBool() returns 1 byte written, also for false
+    const bool ok = prefs.putBool(kKeyStateOn, s.enabled) > 0 && prefs.putUShort(kKeyStateInterval, s.interval_s) > 0;
     prefs.end();
     return ok;
 }

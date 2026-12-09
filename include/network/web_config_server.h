@@ -33,6 +33,7 @@ class LogDispatcher;
 class MqttSettingsStore;
 class MqttConnection;
 class MqttLogOutput;
+class MqttStatePublisher;
 struct MqttLogView;
 struct ChipTemperatureReading;
 
@@ -70,8 +71,11 @@ public:
     // the syslog output. Turning it on starts the log queue and task (US-151)
     void setRemoteLog(LogSettingsStore* store, SyslogOutput* syslog, LogDispatcher* dispatcher);
     // MQTT tab and MQTT output of Remote logging (US-168): broker in NVS "mqtt", applied live
-    // to the connection; the output settings go through setRemoteLog's store
-    void setMqtt(MqttSettingsStore* store, MqttConnection* connection, MqttLogOutput* log_output);
+    // to the connection; the output settings go through setRemoteLog's store. The UPS state of
+    // the MQTT tab (US-169): settings in the same namespace, applied live to the publisher,
+    // which runs in the same task
+    void setMqtt(MqttSettingsStore* store, MqttConnection* connection, MqttLogOutput* log_output,
+                 MqttStatePublisher* state_publisher);
     // "Check for updates when the Web UI opens" of Board Settings (US-155): the board only
     // stores it, the browser does the check
     void setUpdateSettings(UpdateSettings* settings);
@@ -129,6 +133,7 @@ private:
     MqttSettingsStore* mqtt_store = nullptr;
     MqttConnection* mqtt_connection = nullptr;
     MqttLogOutput* mqtt_log = nullptr;
+    MqttStatePublisher* mqtt_state = nullptr;
     // device_id of /api/system-status, from the board MAC (AppNetworkManager::deviceId)
     String deviceId() const;
     // esp32-nut/<device id>: the base topic until the user saves another one

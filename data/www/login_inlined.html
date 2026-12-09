@@ -3511,6 +3511,41 @@ body.auth-page {
     .rlog-note .btn { width: 100%; margin-left: 0; justify-content: center; }
 }
 
+/* --- US-169: UPS state section of the MQTT tab (docs/mockups/US-169/ups-state.css) --- */
+/* Status grid cell spanning the whole row (the three read-only topics) */
+.link-kv.full { grid-column: 1 / -1; }
+/* "Topics" caption above the topic grid: same look as the "Used by" line */
+.mqtt-topics-head { margin-top: 0.15rem; }
+/* Retain / QoS flags after the description of a topic */
+.mqtt-flags {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-left: 0.4rem;
+    vertical-align: 1px;
+}
+.mqtt-flag {
+    padding: 0.05rem 0.4rem;
+    border: 1px solid rgba(0, 240, 255, 0.3);
+    border-radius: 2px;
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: 0.62rem;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    white-space: nowrap;
+}
+.link-kv dd .sub code { color: var(--text-primary); font-family: var(--font-mono); }
+/* ups_connected false: the value reads as a warning */
+.link-kv dd.bad { color: var(--warning); }
+@media (max-width: 768px) {
+    .link-kv.full { grid-column: auto; }
+    /* Phone: a topic is long, so label above value instead of label left, value right */
+    .link-grid.topics .link-kv { flex-direction: column; align-items: stretch; gap: 0.35rem; }
+    .link-grid.topics .link-kv dd { justify-content: flex-start; text-align: left; }
+    .mqtt-flags { display: flex; margin: 0.35rem 0 0; }
+}
+
 /* --- Network page: Ethernet module (W5500) section (US-126, docs/mockups/US-126/w5500.css) --- */
 /* Wire colours: the usual jumper colours of a breadboard, one per signal. They make the six
    fields readable at a glance and match what the user sees on the module's header. */

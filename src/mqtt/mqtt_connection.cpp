@@ -3,6 +3,7 @@
 #include "core/app_logger.h"
 #include "MqttRunRule.h"
 #include "MqttTopics.h"
+#include "MqttStateJson.h"
 
 static const char* kOnline = "online";
 static const char* kOffline = "offline";
@@ -53,8 +54,63 @@ bool MqttConnection::networkUp() const {
 }
 
 void MqttConnection::setUse(uint8_t use, bool on) {
-    uint8_t uses = _uses.load();
-    _uses.store(on ? (uint8_t)(uses | use) : (uint8_t)(uses & ~use));
+    // One atomic step: the log task and the loopTask switch their own bit
+    if (on) {
+        _uses.fetch_or(use);
+    } else {
+        _uses.fetch_and((uint8_t)~use);
+    }
+}
+
+void MqttConnection::post(MqttSlot slot, const String& payload) {
+    std::lock_guard<std::mutex> lock(_slot_mutex);
+    _slots.post(slot, payload);
+}
+
+void MqttConnection::clearSlots() {
+    std::lock_guard<std::mutex> lock(_slot_mutex);
+    _slots.clear();
+}
+
+void MqttConnection::dropSlot(MqttSlot slot) {
+    std::lock_guard<std::mutex> lock(_slot_mutex);
+    _slots.drop(slot);
+}
+
+void MqttConnection::forgetStatePublished() {
+    // Also in the status, for when the owner task no longer polls (client stopped). Lock
+    // order _slot_mutex then _mutex, as in poll()
+    std::lock_guard<std::mutex> slot_lock(_slot_mutex);
+    _state_published_ms = 0;
+    std::lock_guard<std::mutex> lock(_mutex);
+    _status.state_published_ms = 0;
+}
+
+void MqttConnection::sendSlots(uint32_t now) {
+    MqttSlot slot;
+    uint32_t gen;
+    String payload;
+    // At most one message per slot in a poll
+    for (uint8_t i = 0; i < MQTT_SLOT_COUNT; i++) {
+        {
+            std::lock_guard<std::mutex> lock(_slot_mutex);
+            if (!_slots.nextDue(now, slot, gen)) return;
+            payload = _slots.payload(slot);
+        }
+        // Outside the mutex: the publisher (loopTask) never waits for esp-mqtt
+        const String topic = mqttSlotTopic(_base_topic, slot);
+        const bool ok = esp_mqtt_client_enqueue(_client, topic.c_str(), payload.c_str(), (int)payload.length(),
+                                                mqttSlotQos(slot), 1, true) >= 0;
+        std::lock_guard<std::mutex> lock(_slot_mutex);
+        if (ok) {
+            _slots.sent(slot, gen);
+            _published++;
+            if (slot == MqttSlot::State) _state_published_ms = now != 0 ? now : 1;
+        } else {
+            _slots.refused(slot, now);
+            _failed++;
+        }
+    }
 }
 
 bool MqttConnection::announceRestart(uint32_t wait_ms) {
@@ -72,8 +128,11 @@ bool MqttConnection::announceRestart(uint32_t wait_ms) {
 
 bool MqttConnection::needsPoll() const {
     if (_client) return true;
+    const bool used = _uses.load() != 0;
     std::lock_guard<std::mutex> lock(_mutex);
-    return _has_pending;
+    // A use waiting for the network keeps the owner task alive (US-169: the UPS state may be
+    // the only use, with no log output to keep it)
+    return _has_pending || (used && mqttConfigured(_latest));
 }
 
 String MqttConnection::logTopic() const {
@@ -116,9 +175,12 @@ void MqttConnection::poll(uint32_t now) {
         break;
     }
     if (_client) handleEvents();
+    if (_client && _connected.load()) sendSlots(now);
+    std::lock_guard<std::mutex> slot_lock(_slot_mutex);
     std::lock_guard<std::mutex> lock(_mutex);
     _status.published = _published;
     _status.failed = _failed;
+    _status.state_published_ms = _state_published_ms;
 }
 
 void MqttConnection::start(uint32_t now) {
@@ -146,8 +208,9 @@ void MqttConnection::start(uint32_t now) {
     // the esp-mqtt default is 5
     cfg.task.priority = 1;
     cfg.task.stack_size = 6144;
+    // Receive buffer: the board subscribes to nothing. Output: a whole UPS state message (US-169)
     cfg.buffer.size = 1024;
-    cfg.buffer.out_size = 1024;
+    cfg.buffer.out_size = MQTT_OUT_BUFFER_SIZE;
     // The heap of the messages waiting to be sent stops growing here
     cfg.outbox.limit = MQTT_OUTBOX_LIMIT;
 
@@ -227,6 +290,9 @@ void MqttConnection::handleEvents() {
             String line = _log.onConnected();
             if (line.length() > 0) AppLogger::log("INFO", "%s", line.c_str());
             setState(MqttState::Connected, "");
+            // A new session: the retained values go out again (US-169)
+            std::lock_guard<std::mutex> lock(_slot_mutex);
+            _slots.reconnected();
         }
     }
 }

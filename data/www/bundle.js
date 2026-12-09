@@ -1312,6 +1312,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const base = topic.trim() || (mqtt && mqtt.mqtt ? mqtt.mqtt.default_base_topic : '') || '';
             M('mqtt-topic-av').textContent = `${base}/availability`;
             M('mqtt-topic-log').textContent = `${base}/log`;
+            // US-169: the UPS state topics of the base topic in the form
+            M('mqtt-topic-status').textContent = `${base}/status`;
+            M('mqtt-topic-state').textContent = `${base}/state`;
+            M('mqtt-topic-upsconn').textContent = `${base}/ups_connected`;
         }
 
         function hideError() {
@@ -1393,28 +1397,225 @@ document.addEventListener('DOMContentLoaded', () => {
             const list = M('mqtt-uses-list');
             list.textContent = '';
             const uses = Array.isArray(st.uses) ? st.uses : [];
-            if (uses.includes('log')) {
+            // One entry per use that is on: name, and a link to where it is switched
+            const addUse = (name, target, where) => {
                 const use = document.createElement('span');
                 use.className = 'mqtt-use';
                 const dot = document.createElement('span');
                 dot.className = `status-indicator ${look.dot} steady`;
                 const label = document.createElement('span');
-                label.appendChild(document.createTextNode('Logs ('));
+                label.appendChild(document.createTextNode(`${name} (`));
                 const link = document.createElement('button');
                 link.type = 'button';
                 link.className = 'inline-link';
-                link.dataset.goto = 'mqtt-log-section';
-                link.textContent = 'System Logs → Remote logging';
+                link.dataset.goto = target;
+                link.textContent = where;
                 label.appendChild(link);
                 label.appendChild(document.createTextNode(')'));
                 use.append(dot, label);
                 list.appendChild(use);
-            } else {
+            };
+            if (uses.includes('log')) addUse('Logs', 'mqtt-log-section', 'System Logs → Remote logging');
+            if (uses.includes('state')) addUse('UPS state', 'mqtt-state-section', 'below');
+            if (!uses.includes('log') && !uses.includes('state')) {
                 const none = document.createElement('span');
                 none.className = 'none';
                 none.textContent = 'none';
                 list.appendChild(none);
             }
+        }
+
+        // --- US-169: UPS state section. Its own form, saved with only its two fields; the
+        // status grid from the "status" of the same GET ---
+        const STATE_LOOK = {
+            off: { badge: 'idle', dot: 'off', text: 'Off' },
+            waiting: { badge: 'connecting', dot: 'warning', text: 'Waiting for broker' },
+            noups: { badge: 'connecting', dot: 'warning', text: 'No UPS' },
+            publishing: { badge: 'connected', dot: 'success', text: 'Publishing' }
+        };
+        const btnSaveState = M('btn-save-mqtt-state');
+        const stateResult = M('mqtt-state-result');
+        let stateDirty = false;
+        let stateSaving = false;
+        let stateTimers = [];
+
+        function stateLimits() {
+            const l = (mqtt && mqtt.limits) || {};
+            return {
+                min: Number.isInteger(l.state_interval_min) ? l.state_interval_min : 10,
+                max: Number.isInteger(l.state_interval_max) ? l.state_interval_max : 3600
+            };
+        }
+
+        function brokerSet() {
+            const b = (mqtt && mqtt.mqtt) || {};
+            return typeof b.host === 'string' && b.host !== '';
+        }
+
+        function agoText(s) {
+            if (s < 3) return 'just now';
+            if (s < 60) return `${s} s ago`;
+            if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+            return `${Math.floor(s / 3600)} h ago`;
+        }
+
+        function setStateOnLabel(on) {
+            M('mqtt-state-on-state').textContent = on ? 'On' : 'Off';
+            M('mqtt-state-on-state').classList.toggle('on', on);
+        }
+
+        function hideStateError() {
+            M('mqtt-state-error').hidden = true;
+            M('f-mqtt-state-interval').classList.remove('invalid');
+            M('mqtt-state-interval').removeAttribute('aria-invalid');
+        }
+
+        function showStateError(onField, text) {
+            hideStateError();
+            M('mqtt-state-error-text').textContent = text;
+            M('mqtt-state-error').hidden = false;
+            if (onField) {
+                M('f-mqtt-state-interval').classList.add('invalid');
+                M('mqtt-state-interval').setAttribute('aria-invalid', 'true');
+            }
+        }
+
+        function renderStateForm() {
+            const b = mqtt.mqtt || {};
+            const on = b.publish_state === true;
+            M('mqtt-state-on').checked = on;
+            setStateOnLabel(on);
+            M('mqtt-state-interval').value = Number.isInteger(b.state_interval) ? String(b.state_interval) : '30';
+            hideStateError();
+        }
+
+        function renderState() {
+            const b = mqtt.mqtt || {};
+            const st = mqtt.status || {};
+            const broker = brokerSet();
+            M('mqtt-state-nobroker').hidden = broker;
+            M('mqtt-state-status').hidden = !broker;
+            const form = M('mqtt-state-form');
+            form.classList.toggle('is-disabled', !broker);
+            M('mqtt-state-row').classList.toggle('is-disabled', !broker);
+            form.querySelectorAll('input, button').forEach(el => { el.disabled = !broker || stateSaving; });
+
+            const on = b.publish_state === true;
+            const connected = st.state === 'connected';
+            const available = st.ups_available !== false;
+            let key = 'off';
+            let sub = 'not publishing';
+            if (on && !connected) {
+                key = 'waiting';
+                sub = typeof st.broker === 'string' ? st.broker : '';
+            } else if (on && !available) {
+                key = 'noups';
+                sub = 'nothing to publish';
+            } else if (on) {
+                key = 'publishing';
+                sub = `every ${b.state_interval} s and on each status change`;
+            }
+            setLinkBadge(M('mqtt-state-badge'), STATE_LOOK[key]);
+            M('mqtt-state-badge-sub').textContent = sub;
+
+            const last = Number.isInteger(st.state_last_s) ? st.state_last_s : null;
+            M('mqtt-state-last').textContent = last === null ? 'never' : agoText(last);
+            M('mqtt-state-last').parentElement.className = last === null ? 'na' : '';
+            const vars = Number.isInteger(st.state_vars) ? st.state_vars : 0;
+            const status = typeof st.state_status === 'string' ? st.state_status : '';
+            M('mqtt-state-last-sub').textContent = last !== null && status && vars > 0 ? `${status} · ${vars} variables` : '';
+
+            const live = on && connected;
+            setKV('mqtt-state-connected', live ? String(available) : null);
+            if (live && !available) M('mqtt-state-connected').className = 'bad';
+            setKV('mqtt-state-now', live && available && status ? status : null);
+            setKV('mqtt-state-vars', live && available && vars > 0 ? String(vars) : null);
+            setKV('mqtt-state-every', Number.isInteger(b.state_interval) ? `${b.state_interval} s` : null);
+
+            let text = '';
+            if (on && broker && !available) {
+                text = 'UPS not connected or its data are stale: ups_connected is false, no state published.';
+            } else if (on && broker && !connected) {
+                text = `Waiting for the broker at ${st.broker || b.host}. The state is published as soon as it connects.`;
+            }
+            M('mqtt-state-problem').hidden = !text;
+            M('mqtt-state-problem-text').textContent = text;
+        }
+
+        function clearStateResult() {
+            stateTimers.forEach(clearTimeout);
+            stateTimers = [];
+            stateResult.textContent = '';
+            stateResult.className = 'cmd-result';
+        }
+
+        function setStateSaveButton(spinner) {
+            btnSaveState.innerHTML = '<span class="glow"></span>' + (spinner ? '<span class="cmd-spinner"></span>' : '');
+            btnSaveState.appendChild(document.createTextNode(spinner ? ' Saving...' : ' Save UPS state'));
+        }
+
+        function stateEdited() {
+            stateDirty = true;
+            hideStateError();
+            clearStateResult();
+        }
+
+        // Same rule as validStateInterval() of the firmware
+        async function saveState(e) {
+            e.preventDefault();
+            if (stateSaving || !mqtt) return;
+            clearStateResult();
+            const raw = M('mqtt-state-interval').value.trim();
+            M('mqtt-state-interval').value = raw;
+            const lim = stateLimits();
+            const interval = Number(raw);
+            if (!/^\d+$/.test(raw) || interval < lim.min || interval > lim.max) {
+                showStateError(true, `Publish interval must be ${lim.min} to ${lim.max} seconds`);
+                M('mqtt-state-interval').focus();
+                return;
+            }
+            hideStateError();
+            const body = { publish_state: M('mqtt-state-on').checked, state_interval: interval };
+            stateSaving = true;
+            btnSaveState.disabled = true;
+            setStateSaveButton(true);
+            let ok = false;
+            let message = null;
+            let onField = false;
+            try {
+                const res = await apiFetch('/api/mqtt', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mqtt: body })
+                });
+                let json = null;
+                try { json = await res.json(); } catch (x) { json = null; }
+                ok = res.status === 200 && !!json && json.success === true;
+                if (!ok) {
+                    message = json && typeof json.error === 'string' && json.error !== ''
+                        ? json.error : `Failed (HTTP ${res.status})`;
+                    onField = !!json && json.field === 'state_interval';
+                }
+            } catch (x) {
+                console.error('MQTT UPS state save error:', x);
+                message = 'Network error';
+            }
+            stateSaving = false;
+            btnSaveState.disabled = false;
+            setStateSaveButton(false);
+            if (sessionExpired) return;
+            if (!ok) {
+                // A poll during the save may have disabled the inputs: enabled again
+                renderState();
+                showStateError(onField, message);
+                return;
+            }
+            stateDirty = false;
+            stateResult.className = 'cmd-result success';
+            stateResult.textContent = '✓ Saved, applied without a restart';
+            stateTimers.push(setTimeout(() => stateResult.classList.add('fade'), MQTT_RESULT_MS));
+            loadMqtt(false);
+            stateTimers.push(setTimeout(() => loadMqtt(true), MQTT_APPLY_MS));
         }
 
         // statusOnly: the 10 s refresh, which shows no load error
@@ -1442,6 +1643,8 @@ document.addEventListener('DOMContentLoaded', () => {
             mqtt = data;
             if (!mqttDirty && !mqttSaving) renderForm();
             renderStatus();
+            if (!stateDirty && !stateSaving) renderStateForm();
+            renderState();
         }
 
         function clearResult() {
@@ -1552,6 +1755,9 @@ document.addEventListener('DOMContentLoaded', () => {
         ['mqtt-host', 'mqtt-base-topic'].forEach(id => M(id).addEventListener('input', () => { updateCounters(); edited(); }));
         ['mqtt-port', 'mqtt-username', 'mqtt-password'].forEach(id => M(id).addEventListener('input', edited));
         M('mqtt-form').addEventListener('submit', saveMqtt);
+        M('mqtt-state-on').addEventListener('change', () => { setStateOnLabel(M('mqtt-state-on').checked); stateEdited(); });
+        M('mqtt-state-interval').addEventListener('input', stateEdited);
+        M('mqtt-state-form').addEventListener('submit', saveState);
 
         M('toggle-mqtt-password').addEventListener('click', () => {
             const input = M('mqtt-password');

@@ -1132,7 +1132,8 @@ int WebApiJson::checkMqttLogBody(JsonVariantConst mqtt, const MqttLogSettings& c
 
 // --- MQTT broker of the MQTT tab (US-168) ---
 
-String WebApiJson::mqttJson(const MqttSettings& settings, const String& default_base, const MqttStatus& status) {
+String WebApiJson::mqttJson(const MqttSettings& settings, const String& default_base, const MqttStatus& status,
+                            const MqttStateView& state) {
     JsonDocument doc;
     JsonObject m = doc["mqtt"].to<JsonObject>();
     m["host"] = settings.host.c_str();
@@ -1141,6 +1142,8 @@ String WebApiJson::mqttJson(const MqttSettings& settings, const String& default_
     m["has_password"] = settings.password.length() > 0;
     m["base_topic"] = settings.base_topic.c_str();
     m["default_base_topic"] = default_base.c_str();
+    m["publish_state"] = state.settings.enabled;
+    m["state_interval"] = state.settings.interval_s;
 
     JsonObject st = doc["status"].to<JsonObject>();
     st["state"] = mqttStateName(status.state);
@@ -1152,6 +1155,15 @@ String WebApiJson::mqttJson(const MqttSettings& settings, const String& default_
     st["error"] = status.error.c_str();
     JsonArray uses = st["uses"].to<JsonArray>();
     if (status.uses & MQTT_USE_LOG) uses.add("log");
+    if (status.uses & MQTT_USE_STATE) uses.add("state");
+    if (state.has_last) {
+        st["state_last_s"] = state.last_s;
+    } else {
+        st["state_last_s"] = nullptr;
+    }
+    st["ups_available"] = state.ups_available;
+    st["state_status"] = state.status.c_str();
+    st["state_vars"] = state.vars;
 
     // By value: ArduinoJson takes a reference (see remoteLogJson)
     JsonObject limits = doc["limits"].to<JsonObject>();
@@ -1159,6 +1171,8 @@ String WebApiJson::mqttJson(const MqttSettings& settings, const String& default_
     limits["topic_max"] = (int)MQTT_TOPIC_MAX;
     limits["user_max"] = (int)MQTT_USER_MAX;
     limits["password_max"] = (int)MQTT_PASSWORD_MAX;
+    limits["state_interval_min"] = (int)MQTT_STATE_INTERVAL_MIN;
+    limits["state_interval_max"] = (int)MQTT_STATE_INTERVAL_MAX;
 
     std::string out;
     serializeJson(doc, out);
@@ -1171,13 +1185,48 @@ static int sendFieldError(String& response, MqttSettingsError e) {
     return 400;
 }
 
-int WebApiJson::checkMqttBody(JsonVariantConst body, const MqttSettings& current, MqttSettings& next,
-                              String& response) {
+// {"error":"...","field":"..."} of the UPS state fields: constant texts
+static int sendStateError(String& response, const char* error, const char* field) {
+    response = String("{\"error\":\"") + error + "\",\"field\":\"" + field + "\"}";
+    return 400;
+}
+
+// The broker fields of the body: only they are checked against the broker rules
+static bool hasBrokerField(JsonObjectConst obj) {
+    static const char* const kFields[] = { "host", "port", "base_topic", "username", "password", "remove_password" };
+    for (const char* f : kFields) {
+        if (!obj[f].isUnbound()) return true;
+    }
+    return false;
+}
+
+int WebApiJson::checkMqttBody(JsonVariantConst body, const MqttSettings& current, const MqttStateSettings& current_state,
+                              MqttSettings& next, MqttStateSettings& next_state, String& response) {
     next = current;
+    next_state = current_state;
     if (!body.is<JsonObjectConst>() || !body["mqtt"].is<JsonObjectConst>()) {
         return sendError(response, 400, "Invalid request");
     }
     JsonObjectConst obj = body["mqtt"].as<JsonObjectConst>();
+
+    // US-169: the UPS state of the same tab
+    JsonVariantConst s = obj["publish_state"];
+    if (!s.isUnbound()) {
+        if (!s.is<bool>()) return sendError(response, 400, "Invalid request");
+        next_state.enabled = s.as<bool>();
+    }
+    s = obj["state_interval"];
+    if (!s.isUnbound()) {
+        // An integer only: 30.5 or "30" are rejected
+        if (!s.is<int>() || !validStateInterval(s.as<int>())) return sendStateError(response, "Invalid interval", "state_interval");
+        next_state.interval_s = (uint16_t)s.as<int>();
+    }
+    if (!hasBrokerField(obj)) {
+        if (next_state.enabled && !mqttConfigured(next)) {
+            return sendStateError(response, "MQTT broker not configured", "publish_state");
+        }
+        return 0;
+    }
 
     JsonVariantConst v = obj["host"];
     if (!v.isUnbound()) {

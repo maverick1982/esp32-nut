@@ -18,6 +18,7 @@
 #include "MqttLogSettings.h"
 #include "MqttSettings.h"
 #include "MqttStatus.h"
+#include "MqttStateSettings.h"
 #include "TimeSettings.h"
 #include "TimeStatus.h"
 #include "NtpSource.h"
@@ -51,6 +52,17 @@ struct MqttLogView {
     // Last connection error ("" when there is none), from MqttStatus
     String error;
     LogOutputStats stats;
+};
+
+// The UPS state of the MQTT tab for GET /api/mqtt (US-169): the saved settings and what the
+// publisher last did
+struct MqttStateView {
+    MqttStateSettings settings;
+    bool ups_available;  // the board has values to publish now
+    String status;       // last status published, empty when none
+    uint16_t vars;       // variables of the last state published
+    bool has_last;       // a state was published since boot
+    uint32_t last_s;     // seconds since then
 };
 
 // The bound Q* driver for GET /api/board (US-138): detected is the claimed protocol
@@ -304,17 +316,24 @@ public:
                                 MqttLogSettings& next, String& response);
 
     // GET /api/mqtt (US-168): {"mqtt":{host,port,username,has_password,base_topic,
-    // default_base_topic},"status":{state,idle_reason,broker,client_id,published,failed,error,
-    // uses:["log"]},"limits":{host_max,topic_max,user_max,password_max}}. Never the password
-    static String mqttJson(const MqttSettings& settings, const String& default_base, const MqttStatus& status);
-    // POST /api/mqtt {"mqtt":{host,port,username,password,base_topic,remove_password}}, any of
-    // them, merged into current: an empty or absent password keeps the saved one,
-    // "remove_password": true empties it (400 "Invalid request" with a non-empty password in
-    // the same body). 0 with next valid, otherwise 400 {"error","field"}: "Invalid host",
-    // "Invalid port", "Invalid base topic", "Username too long", "Password too long"; or
+    // default_base_topic,publish_state,state_interval},"status":{state,idle_reason,broker,
+    // client_id,published,failed,error,uses:["log","state"],state_last_s,ups_available,
+    // state_status,state_vars},"limits":{host_max,topic_max,user_max,password_max,
+    // state_interval_min,state_interval_max}}. state_last_s is null before the first state
+    // (US-169). Never the password
+    static String mqttJson(const MqttSettings& settings, const String& default_base, const MqttStatus& status,
+                           const MqttStateView& state);
+    // POST /api/mqtt {"mqtt":{host,port,username,password,base_topic,remove_password,
+    // publish_state,state_interval}}, any of them, merged into current and current_state: an
+    // empty or absent password keeps the saved one, "remove_password": true empties it (400
+    // "Invalid request" with a non-empty password in the same body). The broker is checked
+    // only when the body sends one of its fields, so the UPS state form saves without them.
+    // 0 with next valid, otherwise 400 {"error","field"}: "Invalid host", "Invalid port",
+    // "Invalid base topic", "Username too long", "Password too long", "Invalid interval"
+    // (state_interval), "MQTT broker not configured" (publish_state true without a broker); or
     // {"error":"Invalid request"} for a malformed body
-    static int checkMqttBody(JsonVariantConst body, const MqttSettings& current, MqttSettings& next,
-                             String& response);
+    static int checkMqttBody(JsonVariantConst body, const MqttSettings& current, const MqttStateSettings& current_state,
+                             MqttSettings& next, MqttStateSettings& next_state, String& response);
 
     // POST e GET /api/usb/dump/read (US-119): stato della lettura su richiesta dell'export,
     // {"state":"idle|reading|done|interrupted","total","done","read","empty","failed"}

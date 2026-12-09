@@ -1,5 +1,7 @@
 #include <unity.h>
 #include "FixtureReplayRunner.h"
+#include "NUTServer.h"
+#include "MqttStateJson.h"
 
 // Expected NUT commands (US-056), derived from the FEATURE usages of each descriptor:
 // Battery/Output.Test -> test.battery.*, APCPanelTest (0xff860072) -> test.panel.*,
@@ -1195,6 +1197,64 @@ void test_golden_registry_all_fixtures(void) {
 // The differences from the hand-written mappings are in the v1.12.0 release notes.
 void test_golden_generic_all_fixtures(void) {
     for (const char* f : kAllFixtures) FixtureReplayRunner::checkGolden(f, true);
+}
+
+// US-169: the replayed device as the NUT server sees it, for NUTServer::listVars()
+class ReplayUpsSource : public IUpsSource {
+public:
+    explicit ReplayUpsSource(ReplaySession& s) : _s(s) {}
+    void lock() const override {}
+    void unlock() const override {}
+    UPSDataLock getUPSData() const override { return UPSDataLock(_s.ups_data, this); }
+    String getUPSStatusString() const override { return UPSData::computeUPSStatusString(_s.ups_data); }
+    bool isConnected() const override { return true; }
+    std::vector<const UPSCommandInfo*> getSupportedCommands() const override { return {}; }
+    CommandResult executeCommand(const char*, const char*) override { return CommandResult::NOT_SUPPORTED; }
+    std::vector<NutTable::RWVariable> getWritableVariables() const override {
+        std::vector<NutTable::RWVariable> out;
+        _s.driver->writableVariables(_s.ups_data, out);
+        return out;
+    }
+    bool stringLength(const char* name, uint8_t& len) const override { return _s.driver->stringLength(name, len); }
+
+private:
+    ReplaySession& _s;
+};
+
+// US-169: the JSON of <base>/state of every fixture, with the variables of LIST VAR after the
+// first full poll, fits MQTT_STATE_JSON_MAX. The largest is printed: the buffers of esp-mqtt
+// are sized on it (MqttStateJson.h)
+void test_mqtt_state_json_fits_every_fixture(void) {
+    size_t largest = 0;
+    std::string largestFile;
+    size_t largestVars = 0;
+    std::vector<char> buf(MQTT_STATE_JSON_MAX);
+    for (const char* f : kAllFixtures) {
+        ReplaySession s;
+        if (!FixtureReplayRunner::replay(f, s)) return;
+        if (GenericDriver* g = dynamic_cast<GenericDriver*>(s.driver)) g->completeInitialPoll();
+        ReplayUpsSource source(s);
+        NUTServer server;
+        NUTServerConfig config;
+        config.ups_name = "ups";
+        server.begin(config, &source, 3493);
+        std::vector<NutVarEntry> entries;
+        server.listVars(entries);
+        std::vector<MqttStateValue> vars;
+        for (const NutVarEntry& e : entries) vars.push_back({ e.name, e.value, e.number });
+
+        size_t n = formatMqttStateJson(vars.data(), vars.size(), buf.data(), buf.size());
+        TEST_ASSERT_TRUE_MESSAGE(n > 0, f);
+        if (n > largest) {
+            largest = n;
+            largestFile = f;
+            largestVars = vars.size();
+        }
+    }
+    char msg[256];
+    snprintf(msg, sizeof(msg), "largest UPS state JSON: %u bytes, %u variables, %s", (unsigned)largest,
+             (unsigned)largestVars, largestFile.c_str());
+    TEST_MESSAGE(msg);
 }
 
 // US-072: on every fixture, with the registry's driver and with GenericDriver, the full poll
@@ -2439,6 +2499,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_status_baseline_all_fixtures);
     RUN_TEST(test_golden_registry_all_fixtures);
     RUN_TEST(test_golden_generic_all_fixtures);
+    RUN_TEST(test_mqtt_state_json_fits_every_fixture);
     RUN_TEST(test_semi_static_reports_skipped_after_first_full_poll);
     RUN_TEST(test_full_poll_reads_only_reports_with_readers);
     RUN_TEST(test_input_values_polled_on_every_fixture);
@@ -2504,6 +2565,7 @@ void setup() {
     RUN_TEST(test_status_baseline_all_fixtures);
     RUN_TEST(test_golden_registry_all_fixtures);
     RUN_TEST(test_golden_generic_all_fixtures);
+    RUN_TEST(test_mqtt_state_json_fits_every_fixture);
     RUN_TEST(test_semi_static_reports_skipped_after_first_full_poll);
     RUN_TEST(test_full_poll_reads_only_reports_with_readers);
     RUN_TEST(test_input_values_polled_on_every_fixture);
