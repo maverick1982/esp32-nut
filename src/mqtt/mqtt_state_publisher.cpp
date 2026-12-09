@@ -8,9 +8,10 @@
 // (plus the log task's second), far below the interval
 static const uint32_t SAMPLE_MS = 250;
 
-void MqttStatePublisher::begin(const IMqttUpsView* view, MqttConnection* connection) {
+void MqttStatePublisher::begin(const IMqttUpsView* view, MqttConnection* connection, IMqttStateObserver* observer) {
     _view = view;
     _connection = connection;
+    _observer = observer;
 }
 
 void MqttStatePublisher::configure(const MqttStateSettings& settings) {
@@ -68,6 +69,7 @@ void MqttStatePublisher::publishValues(const String& status) {
     _view->vars(_values);
     // The data went stale between the two reads: the next round says so
     if (_values.empty()) return;
+    if (_observer) _observer->stateValues(_values.data(), _values.size());
     if (!formatState()) {
         // Not the previous JSON next to a newer status after a reconnection
         _connection->dropSlot(MqttSlot::State);

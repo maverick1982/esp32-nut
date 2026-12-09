@@ -10,6 +10,8 @@ static const char* kKeyPass = "pass";
 static const char* kKeyBase = "base";
 static const char* kKeyStateOn = "st_on";
 static const char* kKeyStateInterval = "st_int";
+static const char* kKeyDiscoveryOn = "ha_on";
+static const char* kKeyDiscoveryPrefix = "ha_pfx";
 
 MqttSettings MqttSettingsStore::load(const String& default_base) {
     MqttSettings s = mqttDefaults(default_base);
@@ -66,6 +68,26 @@ bool MqttSettingsStore::saveState(const MqttStateSettings& s) {
     if (!prefs.begin(kNamespace, false)) return false;
     // putBool() returns 1 byte written, also for false
     const bool ok = prefs.putBool(kKeyStateOn, s.enabled) > 0 && prefs.putUShort(kKeyStateInterval, s.interval_s) > 0;
+    prefs.end();
+    return ok;
+}
+
+MqttDiscoverySettings MqttSettingsStore::loadDiscovery() {
+    MqttDiscoverySettings s = mqttDiscoveryDefaults();
+    Preferences prefs;
+    if (!NvsNamespace::beginRead(prefs, kNamespace)) return s;
+    // isKey() first: a missing key would log an error
+    if (prefs.isKey(kKeyDiscoveryOn)) s.enabled = prefs.getBool(kKeyDiscoveryOn, s.enabled);
+    if (prefs.isKey(kKeyDiscoveryPrefix)) s.prefix = prefs.getString(kKeyDiscoveryPrefix, s.prefix);
+    prefs.end();
+    return sanitize(s);
+}
+
+bool MqttSettingsStore::saveDiscovery(const MqttDiscoverySettings& s) {
+    Preferences prefs;
+    if (!prefs.begin(kNamespace, false)) return false;
+    // putBool() returns 1 byte written, also for false
+    const bool ok = prefs.putBool(kKeyDiscoveryOn, s.enabled) > 0 && putChecked(prefs, kKeyDiscoveryPrefix, s.prefix);
     prefs.end();
     return ok;
 }

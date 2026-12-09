@@ -2,6 +2,8 @@
 #include "FixtureReplayRunner.h"
 #include "NUTServer.h"
 #include "MqttStateJson.h"
+#include "MqttDiscoveryJson.h"
+#include <ArduinoJson.h>
 
 // Expected NUT commands (US-056), derived from the FEATURE usages of each descriptor:
 // Battery/Output.Test -> test.battery.*, APCPanelTest (0xff860072) -> test.panel.*,
@@ -1224,11 +1226,20 @@ private:
 // US-169: the JSON of <base>/state of every fixture, with the variables of LIST VAR after the
 // first full poll, fits MQTT_STATE_JSON_MAX. The largest is printed: the buffers of esp-mqtt
 // are sized on it (MqttStateJson.h)
-void test_mqtt_state_json_fits_every_fixture(void) {
+// US-169, US-170: the UPS state JSON and every discovery config fit their buffers on every
+// fixture, never truncated, and the configs are valid JSON
+void test_mqtt_payloads_fit_every_fixture(void) {
     size_t largest = 0;
+    size_t largestConfig = 0;
     std::string largestFile;
     size_t largestVars = 0;
     std::vector<char> buf(MQTT_STATE_JSON_MAX);
+    std::vector<char> discoveryBuf(MQTT_DISCOVERY_JSON_MAX);
+    MqttDiscoveryIdentity identity;
+    identity.device_id = "ESP32-S3-D2F3B4";
+    identity.name = "esp32-nut";
+    identity.url = "http://192.168.1.126/";
+    identity.sw = "1.15.0";
     for (const char* f : kAllFixtures) {
         ReplaySession s;
         if (!FixtureReplayRunner::replay(f, s)) return;
@@ -1250,10 +1261,23 @@ void test_mqtt_state_json_fits_every_fixture(void) {
             largestFile = f;
             largestVars = vars.size();
         }
+
+        const uint16_t mask = mqttDiscoveryMask(vars.data(), vars.size());
+        const MqttDiscoveryDevice device = mqttDiscoveryDevice(identity, vars.data(), vars.size());
+        for (uint8_t i = 0; i < MQTT_DISCOVERY_ENTITIES; i++) {
+            if (!(mask & (1u << i))) continue;
+            const size_t c = formatDiscoveryConfig(device, "esp32-nut/ESP32-S3-D2F3B4", i, discoveryBuf.data(), discoveryBuf.size());
+            TEST_ASSERT_TRUE_MESSAGE(c > 0, f);
+            JsonDocument doc;
+            TEST_ASSERT_TRUE_MESSAGE(deserializeJson(doc, discoveryBuf.data()) == DeserializationError::Ok, f);
+            if (c > largestConfig) largestConfig = c;
+        }
     }
     char msg[256];
     snprintf(msg, sizeof(msg), "largest UPS state JSON: %u bytes, %u variables, %s", (unsigned)largest,
              (unsigned)largestVars, largestFile.c_str());
+    TEST_MESSAGE(msg);
+    snprintf(msg, sizeof(msg), "largest discovery config: %u bytes", (unsigned)largestConfig);
     TEST_MESSAGE(msg);
 }
 
@@ -2499,7 +2523,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_status_baseline_all_fixtures);
     RUN_TEST(test_golden_registry_all_fixtures);
     RUN_TEST(test_golden_generic_all_fixtures);
-    RUN_TEST(test_mqtt_state_json_fits_every_fixture);
+    RUN_TEST(test_mqtt_payloads_fit_every_fixture);
     RUN_TEST(test_semi_static_reports_skipped_after_first_full_poll);
     RUN_TEST(test_full_poll_reads_only_reports_with_readers);
     RUN_TEST(test_input_values_polled_on_every_fixture);
@@ -2565,7 +2589,7 @@ void setup() {
     RUN_TEST(test_status_baseline_all_fixtures);
     RUN_TEST(test_golden_registry_all_fixtures);
     RUN_TEST(test_golden_generic_all_fixtures);
-    RUN_TEST(test_mqtt_state_json_fits_every_fixture);
+    RUN_TEST(test_mqtt_payloads_fit_every_fixture);
     RUN_TEST(test_semi_static_reports_skipped_after_first_full_poll);
     RUN_TEST(test_full_poll_reads_only_reports_with_readers);
     RUN_TEST(test_input_values_polled_on_every_fixture);

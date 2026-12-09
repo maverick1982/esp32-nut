@@ -52,6 +52,7 @@ struct MqttStatus {
     String error;                // last connection problem, empty when none
     uint8_t uses;                // MqttUse bits switched on
     uint32_t state_published_ms; // millis() of the last <base>/state handed to esp-mqtt, 0 = never (US-169)
+    uint8_t ha_entities;         // Home Assistant entities published under the current prefix (US-170)
 };
 
 #endif  // MQTT_STATUS_H

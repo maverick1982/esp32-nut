@@ -32,6 +32,7 @@
 #include "mqtt/mqtt_connection.h"
 #include "mqtt/mqtt_log_output.h"
 #include "mqtt/mqtt_state_publisher.h"
+#include "mqtt/mqtt_discovery_publisher.h"
 #include "core/ups_state_view.h"
 #include "MqttRunRule.h"
 #include "core/time_settings_store.h"
@@ -77,6 +78,7 @@ static MqttLogOutput mqtt_log_output;
 // UPS state on MQTT (US-169): sampled by loop(), sent by the log task
 static UpsStateView ups_state_view;
 static MqttStatePublisher mqtt_state_publisher;
+static MqttDiscoveryPublisher mqtt_discovery_publisher;
 
 // Network time and time zone of Board Settings (US-117, ADR 0009), NVS "time"
 static TimeSettingsStore time_settings_store;
@@ -441,12 +443,15 @@ void setup() {
     log_dispatcher.addOutput(&mqtt_log_output);
     // US-169: the UPS as a NUT client sees it, published by loop()
     ups_state_view.begin(&usb_ups, &nut_server);
-    mqtt_state_publisher.begin(&ups_state_view, &mqtt_connection);
+    mqtt_discovery_publisher.begin(&mqtt_connection, &network_mgr);
+    mqtt_state_publisher.begin(&ups_state_view, &mqtt_connection, &mqtt_discovery_publisher);
     mqtt_state_publisher.configure(boot_mqtt_state);
+    mqtt_discovery_publisher.configure(mqtt_settings_store.loadDiscovery(), boot_mqtt_state.enabled);
 
     if (boot_log_task) log_dispatcher.start();
     web_server.setRemoteLog(&log_settings_store, &syslog_output, &log_dispatcher);
-    web_server.setMqtt(&mqtt_settings_store, &mqtt_connection, &mqtt_log_output, &mqtt_state_publisher);
+    web_server.setMqtt(&mqtt_settings_store, &mqtt_connection, &mqtt_log_output, &mqtt_state_publisher,
+                       &mqtt_discovery_publisher);
     update_settings.begin();
     web_server.setUpdateSettings(&update_settings);
     web_server.setTime(&time_settings_store, &ntp_clock);

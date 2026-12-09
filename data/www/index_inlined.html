@@ -5221,6 +5221,39 @@ body.auth-page {
                                     </div>
                                 </div>
 
+                                <!-- US-170: Home Assistant discovery, saved with the UPS state -->
+                                <div class="board-row" id="mqtt-ha-row">
+                                    <div class="board-label">
+                                        <span class="board-name">Home Assistant discovery</span>
+                                        <span class="board-hint">Off by default. Creates a device with the UPS sensors
+                                            in Home Assistant (MQTT integration), without writing YAML; turning it off
+                                            removes them.</span>
+                                    </div>
+                                    <div class="board-control led-toggle">
+                                        <label class="switch">
+                                            <input type="checkbox" id="mqtt-ha-on" aria-label="Home Assistant discovery">
+                                            <span class="slider"></span>
+                                        </label>
+                                        <span class="led-state" id="mqtt-ha-on-state">Off</span>
+                                    </div>
+                                </div>
+                                <p class="nut-hint mqtt-ha-needs-state" id="mqtt-ha-needs-state" hidden>Needs
+                                    Publish UPS state: the Home Assistant entities read the UPS state topics. Turning
+                                    the UPS state off removes them too.</p>
+
+                                <div class="rlog-fields">
+                                    <div class="form-group half">
+                                        <label for="mqtt-ha-prefix">Discovery prefix</label>
+                                        <div class="set-field" id="f-mqtt-ha-prefix">
+                                            <input type="text" id="mqtt-ha-prefix" maxlength="64"
+                                                placeholder="homeassistant" autocomplete="off" spellcheck="false">
+                                        </div>
+                                        <p class="nut-hint">1 to 64 characters, without <code>+</code> or
+                                            <code>#</code>. Default <code>homeassistant</code>, as in the MQTT
+                                            integration of Home Assistant.</p>
+                                    </div>
+                                </div>
+
                                 <!-- Client-side check, or the 400 {"error","field"} of the API -->
                                 <div class="auth-alert" id="mqtt-state-error" role="alert" hidden>
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -5267,6 +5300,14 @@ body.auth-page {
                                     <dd class="topic">
                                         <span class="main" id="mqtt-topic-upsconn"></span>
                                         <span class="sub"><code>true</code> or <code>false</code><span
+                                            class="mqtt-flags"><span class="mqtt-flag">retained</span><span
+                                            class="mqtt-flag">QoS 1</span></span></span>
+                                    </dd>
+                                </div>
+                                <div class="link-kv full"><dt>Discovery</dt>
+                                    <dd class="topic">
+                                        <span class="main" id="mqtt-topic-ha"></span>
+                                        <span class="sub"><span id="mqtt-topic-ha-sub"></span><span
                                             class="mqtt-flags"><span class="mqtt-flag">retained</span><span
                                             class="mqtt-flag">QoS 1</span></span></span>
                                     </dd>
@@ -7852,6 +7893,16 @@ document.addEventListener('DOMContentLoaded', () => {
             M('mqtt-topic-status').textContent = `${base}/status`;
             M('mqtt-topic-state').textContent = `${base}/state`;
             M('mqtt-topic-upsconn').textContent = `${base}/ups_connected`;
+            updateHaTopic();
+        }
+
+        // US-170: the config topics of the prefix in the form
+        function updateHaTopic() {
+            const b = (mqtt && mqtt.mqtt) || {};
+            const st = (mqtt && mqtt.status) || {};
+            const prefix = M('mqtt-ha-prefix').value.trim() || b.default_ha_prefix || 'homeassistant';
+            const node = typeof st.client_id === 'string' && st.client_id !== '' ? st.client_id : '<device id>';
+            M('mqtt-topic-ha').textContent = `${prefix}/sensor/${node}/…/config`;
         }
 
         function hideError() {
@@ -7953,7 +8004,8 @@ document.addEventListener('DOMContentLoaded', () => {
             };
             if (uses.includes('log')) addUse('Logs', 'mqtt-log-section', 'System Logs → Remote logging');
             if (uses.includes('state')) addUse('UPS state', 'mqtt-state-section', 'below');
-            if (!uses.includes('log') && !uses.includes('state')) {
+            if (uses.includes('discovery')) addUse('Home Assistant discovery', 'mqtt-state-section', 'below');
+            if (!['log', 'state', 'discovery'].some(u => uses.includes(u))) {
                 const none = document.createElement('span');
                 none.className = 'none';
                 none.textContent = 'none';
@@ -8000,20 +8052,53 @@ document.addEventListener('DOMContentLoaded', () => {
             M('mqtt-state-on-state').classList.toggle('on', on);
         }
 
+        // The inputs of the form a 400 may name in "field"
+        const STATE_FIELDS = { state_interval: 'mqtt-state-interval', ha_prefix: 'mqtt-ha-prefix' };
+
         function hideStateError() {
             M('mqtt-state-error').hidden = true;
-            M('f-mqtt-state-interval').classList.remove('invalid');
-            M('mqtt-state-interval').removeAttribute('aria-invalid');
+            Object.values(STATE_FIELDS).forEach(id => {
+                M(`f-${id}`).classList.remove('invalid');
+                M(id).removeAttribute('aria-invalid');
+            });
         }
 
-        function showStateError(onField, text) {
+        // field: a key of STATE_FIELDS, or null for an error of the whole form
+        function showStateError(field, text) {
             hideStateError();
             M('mqtt-state-error-text').textContent = text;
             M('mqtt-state-error').hidden = false;
-            if (onField) {
-                M('f-mqtt-state-interval').classList.add('invalid');
-                M('mqtt-state-interval').setAttribute('aria-invalid', 'true');
+            const id = STATE_FIELDS[field];
+            if (id) {
+                M(`f-${id}`).classList.add('invalid');
+                M(id).setAttribute('aria-invalid', 'true');
             }
+        }
+
+        function setHaOnLabel(on) {
+            M('mqtt-ha-on-state').textContent = on ? 'On' : 'Off';
+            M('mqtt-ha-on-state').classList.toggle('on', on);
+        }
+
+        // US-170: the discovery needs the UPS state, as switched in the form
+        function syncHaInputs() {
+            const broker = brokerSet();
+            const stateOn = M('mqtt-state-on').checked;
+            const off = !broker || stateSaving || !stateOn;
+            M('mqtt-ha-on').disabled = off;
+            M('mqtt-ha-prefix').disabled = off;
+            M('mqtt-ha-row').classList.toggle('is-disabled', off);
+            M('mqtt-ha-needs-state').hidden = !broker || stateOn;
+        }
+
+        function haPrefixMax() {
+            const l = (mqtt && mqtt.limits) || {};
+            return Number.isInteger(l.ha_prefix_max) ? l.ha_prefix_max : 64;
+        }
+
+        // Same rule as validBaseTopic() of the firmware
+        function validHaPrefix(p) {
+            return p.length >= 1 && p.length <= haPrefixMax() && !/[+#]/.test(p) && !hasControlChar(p);
         }
 
         function renderStateForm() {
@@ -8022,6 +8107,11 @@ document.addEventListener('DOMContentLoaded', () => {
             M('mqtt-state-on').checked = on;
             setStateOnLabel(on);
             M('mqtt-state-interval').value = Number.isInteger(b.state_interval) ? String(b.state_interval) : '30';
+            const ha = b.ha_discovery === true;
+            M('mqtt-ha-on').checked = ha;
+            setHaOnLabel(ha);
+            M('mqtt-ha-prefix').value = typeof b.ha_prefix === 'string' ? b.ha_prefix : (b.default_ha_prefix || 'homeassistant');
+            updateHaTopic();
             hideStateError();
         }
 
@@ -8076,6 +8166,14 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             M('mqtt-state-problem').hidden = !text;
             M('mqtt-state-problem-text').textContent = text;
+
+            syncHaInputs();
+            const entities = Number.isInteger(st.ha_entities) ? st.ha_entities : 0;
+            let haSub = 'Home Assistant discovery off';
+            if (on && b.ha_discovery === true) {
+                haSub = entities > 0 ? `${entities} entities published` : 'no entity published yet';
+            }
+            M('mqtt-topic-ha-sub').textContent = haSub;
         }
 
         function clearStateResult() {
@@ -8106,18 +8204,34 @@ document.addEventListener('DOMContentLoaded', () => {
             const lim = stateLimits();
             const interval = Number(raw);
             if (!/^\d+$/.test(raw) || interval < lim.min || interval > lim.max) {
-                showStateError(true, `Publish interval must be ${lim.min} to ${lim.max} seconds`);
+                showStateError('state_interval', `Publish interval must be ${lim.min} to ${lim.max} seconds`);
                 M('mqtt-state-interval').focus();
                 return;
             }
+            // US-170: the discovery fields only while they can be edited (UPS state on); off,
+            // the firmware keeps the saved ones
+            const haEditable = !M('mqtt-ha-prefix').disabled;
+            const prefix = M('mqtt-ha-prefix').value.trim();
+            if (haEditable) {
+                M('mqtt-ha-prefix').value = prefix;
+                if (!validHaPrefix(prefix)) {
+                    showStateError('ha_prefix', `Discovery prefix must be 1 to ${haPrefixMax()} characters, without + or #`);
+                    M('mqtt-ha-prefix').focus();
+                    return;
+                }
+            }
             hideStateError();
             const body = { publish_state: M('mqtt-state-on').checked, state_interval: interval };
+            if (haEditable) {
+                body.ha_discovery = M('mqtt-ha-on').checked;
+                body.ha_prefix = prefix;
+            }
             stateSaving = true;
             btnSaveState.disabled = true;
             setStateSaveButton(true);
             let ok = false;
             let message = null;
-            let onField = false;
+            let field = null;
             try {
                 const res = await apiFetch('/api/mqtt', {
                     method: 'POST',
@@ -8130,7 +8244,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (!ok) {
                     message = json && typeof json.error === 'string' && json.error !== ''
                         ? json.error : `Failed (HTTP ${res.status})`;
-                    onField = !!json && json.field === 'state_interval';
+                    field = json && typeof json.field === 'string' ? json.field : null;
                 }
             } catch (x) {
                 console.error('MQTT UPS state save error:', x);
@@ -8143,7 +8257,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!ok) {
                 // A poll during the save may have disabled the inputs: enabled again
                 renderState();
-                showStateError(onField, message);
+                showStateError(field, message);
                 return;
             }
             stateDirty = false;
@@ -8291,7 +8405,13 @@ document.addEventListener('DOMContentLoaded', () => {
         ['mqtt-host', 'mqtt-base-topic'].forEach(id => M(id).addEventListener('input', () => { updateCounters(); edited(); }));
         ['mqtt-port', 'mqtt-username', 'mqtt-password'].forEach(id => M(id).addEventListener('input', edited));
         M('mqtt-form').addEventListener('submit', saveMqtt);
-        M('mqtt-state-on').addEventListener('change', () => { setStateOnLabel(M('mqtt-state-on').checked); stateEdited(); });
+        M('mqtt-state-on').addEventListener('change', () => {
+            setStateOnLabel(M('mqtt-state-on').checked);
+            syncHaInputs();
+            stateEdited();
+        });
+        M('mqtt-ha-on').addEventListener('change', () => { setHaOnLabel(M('mqtt-ha-on').checked); stateEdited(); });
+        M('mqtt-ha-prefix').addEventListener('input', () => { updateHaTopic(); stateEdited(); });
         M('mqtt-state-interval').addEventListener('input', stateEdited);
         M('mqtt-state-form').addEventListener('submit', saveState);
 

@@ -19,6 +19,7 @@
 #include "MqttSettings.h"
 #include "MqttStatus.h"
 #include "MqttStateSettings.h"
+#include "MqttDiscoverySettings.h"
 #include "TimeSettings.h"
 #include "TimeStatus.h"
 #include "NtpSource.h"
@@ -63,6 +64,7 @@ struct MqttStateView {
     uint16_t vars;       // variables of the last state published
     bool has_last;       // a state was published since boot
     uint32_t last_s;     // seconds since then
+    MqttDiscoverySettings discovery;  // Home Assistant discovery, saved settings (US-170)
 };
 
 // The bound Q* driver for GET /api/board (US-138): detected is the claimed protocol
@@ -320,7 +322,8 @@ public:
     // client_id,published,failed,error,uses:["log","state"],state_last_s,ups_available,
     // state_status,state_vars},"limits":{host_max,topic_max,user_max,password_max,
     // state_interval_min,state_interval_max}}. state_last_s is null before the first state
-    // (US-169). Never the password
+    // (US-169). US-170: mqtt.ha_discovery, ha_prefix, default_ha_prefix, status.ha_entities,
+    // "discovery" in uses, limits.ha_prefix_max. Never the password
     static String mqttJson(const MqttSettings& settings, const String& default_base, const MqttStatus& status,
                            const MqttStateView& state);
     // POST /api/mqtt {"mqtt":{host,port,username,password,base_topic,remove_password,
@@ -334,6 +337,13 @@ public:
     // {"error":"Invalid request"} for a malformed body
     static int checkMqttBody(JsonVariantConst body, const MqttSettings& current, const MqttStateSettings& current_state,
                              MqttSettings& next, MqttStateSettings& next_state, String& response);
+    // The Home Assistant discovery fields of the same body (US-170), checked after
+    // checkMqttBody(): {"mqtt":{"ha_discovery":bool,"ha_prefix":string}}, either, merged into
+    // current. 0 with next valid, otherwise 400 {"error":"Invalid discovery prefix",
+    // "field":"ha_prefix"} or {"error":"Invalid request"}. Accepted with the UPS state off:
+    // saved, active only once the UPS state is on
+    static int checkMqttDiscoveryBody(JsonVariantConst body, const MqttDiscoverySettings& current,
+                                      MqttDiscoverySettings& next, String& response);
 
     // POST e GET /api/usb/dump/read (US-119): stato della lettura su richiesta dell'export,
     // {"state":"idle|reading|done|interrupted","total","done","read","empty","failed"}

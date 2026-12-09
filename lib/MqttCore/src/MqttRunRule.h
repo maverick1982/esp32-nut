@@ -6,8 +6,9 @@
 /**
  * @brief When the MQTT client runs (US-168). Pure logic, native tests.
  *
- * The client is shared by independent uses, each with its own switch: the System Log
- * and the UPS state (US-169). It runs only while at least one use is on and the
+ * The client is shared by independent uses, each with its own switch: the System Log,
+ * the UPS state (US-169) and the Home Assistant discovery (US-170), which also keeps the
+ * client running until the removal of its entities has gone out. It runs only while at least one use is on and the
  * broker is set, so a board that does not use MQTT has no MQTT task and no connection.
  * It starts only with a station or Ethernet link (never in AP mode); once running, a lost
  * link does not stop it, esp-mqtt reconnects by itself. New broker settings restart it.
@@ -17,6 +18,7 @@
 enum MqttUse : uint8_t {
     MQTT_USE_LOG = 1,
     MQTT_USE_STATE = 2,
+    MQTT_USE_DISCOVERY = 4,
 };
 
 enum class MqttRunAction : uint8_t { None, Start, Stop, Restart };

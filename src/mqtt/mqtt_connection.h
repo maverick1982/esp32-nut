@@ -3,21 +3,24 @@
 
 #include <Arduino.h>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include "mqtt_client.h"
 #include "MqttSettings.h"
 #include "MqttStatus.h"
 #include "MqttConnLog.h"
 #include "MqttRetainedSlots.h"
+#include "MqttDiscoveryQueue.h"
 
 class AppNetworkManager;
 
 /**
  * @brief Connection to the MQTT broker of the MQTT tab (US-168, issue #69). Adapter of the
  * mqtt module (ADR 0010): the only code that calls esp-mqtt. Shared by the uses that publish
- * (the System Log and the UPS state, US-169); the decisions are in MqttCore (native tests).
+ * (the System Log, the UPS state of US-169 and the Home Assistant discovery of US-170); the
+ * decisions are in MqttCore (native tests).
  *
- * Tasks. configure(), status(), setUse(), post() and clearSlots() may be called from any
+ * Tasks. configure(), status(), setUse(), post(), clearSlots() and postDiscovery() may be called from any
  * task, the web server and the UPS state publisher (loopTask) included: they only store
  * values under a mutex or in atomics. poll(), publish() and publishNow() belong to one
  * owner task, the log task in this version, because starting, stopping and reconfiguring
@@ -58,6 +61,12 @@ public:
     void dropSlot(MqttSlot slot);
     // Any task: the use was switched off; "last published" starts again from never
     void forgetStatePublished();
+    // Any task: what the Home Assistant discovery wants on the broker (MqttDiscoveryQueue.h).
+    // The owner task builds each config when it sends it, from device and the base topic in
+    // use, and keeps the client running until the removals have gone out
+    void postDiscovery(const MqttDiscoveryTarget& target, const MqttDiscoveryDevice& device);
+    // Any task: removals of Home Assistant entities still to send (the owner task must run)
+    bool discoveryCleanupPending() const { return _ha_cleanup.load(); }
 
     // Owner task
     void poll(uint32_t now);
@@ -82,6 +91,10 @@ private:
     void handleEvents();
     // Owner task, connected: the retained slots that are due
     void sendSlots(uint32_t now);
+    // Owner task, connected: at most one discovery config or removal
+    void sendDiscovery(uint32_t now);
+    // The uses switched on, plus the discovery while a removal is due
+    uint8_t uses() const;
     // Owner task: the state for the Web UI, with its detail
     void setState(MqttState state, const String& error);
 
@@ -97,6 +110,9 @@ private:
     // never held across an esp-mqtt call
     mutable std::mutex _slot_mutex;
     MqttRetainedSlots _slots;
+    // Home Assistant discovery (US-170), under _slot_mutex too
+    MqttDiscoveryQueue _discovery;
+    MqttDiscoveryDevice _ha_device;
 
     // Owner task. The strings handed to esp-mqtt live as long as the client
     MqttSettings _active;
@@ -115,9 +131,14 @@ private:
     uint32_t _seen_connects = 0;
     uint32_t _seen_disconnects = 0;
     uint32_t _seen_errors = 0;
+    // Config being sent: allocated while the discovery has something to send
+    std::unique_ptr<char[]> _ha_json;
+    bool _ha_problem_logged = false;
 
     // Shared with status() and the MQTT task
     std::atomic<uint8_t> _uses{0};
+    // A discovery removal is due (MqttDiscoveryQueue::cleanupPending())
+    std::atomic<bool> _ha_cleanup{false};
     std::atomic<bool> _running{false};
     // Set by announceRestart(), never cleared: the board restarts
     std::atomic<bool> _restarting{false};

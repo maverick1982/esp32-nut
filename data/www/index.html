@@ -1152,6 +1152,39 @@
                                     </div>
                                 </div>
 
+                                <!-- US-170: Home Assistant discovery, saved with the UPS state -->
+                                <div class="board-row" id="mqtt-ha-row">
+                                    <div class="board-label">
+                                        <span class="board-name">Home Assistant discovery</span>
+                                        <span class="board-hint">Off by default. Creates a device with the UPS sensors
+                                            in Home Assistant (MQTT integration), without writing YAML; turning it off
+                                            removes them.</span>
+                                    </div>
+                                    <div class="board-control led-toggle">
+                                        <label class="switch">
+                                            <input type="checkbox" id="mqtt-ha-on" aria-label="Home Assistant discovery">
+                                            <span class="slider"></span>
+                                        </label>
+                                        <span class="led-state" id="mqtt-ha-on-state">Off</span>
+                                    </div>
+                                </div>
+                                <p class="nut-hint mqtt-ha-needs-state" id="mqtt-ha-needs-state" hidden>Needs
+                                    Publish UPS state: the Home Assistant entities read the UPS state topics. Turning
+                                    the UPS state off removes them too.</p>
+
+                                <div class="rlog-fields">
+                                    <div class="form-group half">
+                                        <label for="mqtt-ha-prefix">Discovery prefix</label>
+                                        <div class="set-field" id="f-mqtt-ha-prefix">
+                                            <input type="text" id="mqtt-ha-prefix" maxlength="64"
+                                                placeholder="homeassistant" autocomplete="off" spellcheck="false">
+                                        </div>
+                                        <p class="nut-hint">1 to 64 characters, without <code>+</code> or
+                                            <code>#</code>. Default <code>homeassistant</code>, as in the MQTT
+                                            integration of Home Assistant.</p>
+                                    </div>
+                                </div>
+
                                 <!-- Client-side check, or the 400 {"error","field"} of the API -->
                                 <div class="auth-alert" id="mqtt-state-error" role="alert" hidden>
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1198,6 +1231,14 @@
                                     <dd class="topic">
                                         <span class="main" id="mqtt-topic-upsconn"></span>
                                         <span class="sub"><code>true</code> or <code>false</code><span
+                                            class="mqtt-flags"><span class="mqtt-flag">retained</span><span
+                                            class="mqtt-flag">QoS 1</span></span></span>
+                                    </dd>
+                                </div>
+                                <div class="link-kv full"><dt>Discovery</dt>
+                                    <dd class="topic">
+                                        <span class="main" id="mqtt-topic-ha"></span>
+                                        <span class="sub"><span id="mqtt-topic-ha-sub"></span><span
                                             class="mqtt-flags"><span class="mqtt-flag">retained</span><span
                                             class="mqtt-flag">QoS 1</span></span></span>
                                     </dd>
