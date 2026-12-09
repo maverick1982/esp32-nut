@@ -6,6 +6,7 @@
 #include "IUpsSource.h"
 #include "NutTracking.h"
 #include "NutOverrides.h"
+#include "NutVarEntry.h"
 
 #ifndef PIO_UNIT_TESTING
 #include <WiFi.h>
@@ -130,6 +131,12 @@ public:
     // "enabled" while on, as main.c upstream. nullptr = off
     void setIgnoreLb(const bool* flag) { _ignorelb = flag; }
 
+    // The variables of LIST VAR, in its order, each with the type of GET TYPE (US-169): the
+    // one source for every output that publishes what a NUT client sees. Empty when the
+    // data are stale or there is no UPS source. Same lock as LIST VAR; call it from the
+    // task of the server (loopTask): the overrides belong to the web server there.
+    void listVars(std::vector<NutVarEntry>& out) const;
+
     // Orologio e sorgente casuale di TRACKING, sostituibili nei test (default millis ed esp_random)
     typedef uint32_t (*ClockFn)();
     void setClock(ClockFn now);
@@ -151,6 +158,24 @@ private:
     // variable does not exist. The one place that decides value and presence
     bool resolveVar(const UPSData& data, const String& varNameLower, String& out) const;
     const NutOverride* findOverride(const char* name) const { return NutOverrides::find(_overrides, name); }
+    // The VAR lines of LIST VAR, sorted as upsd (US-071). The pointers go into the data
+    // (the caller holds the lock while it reads them), the overrides and the strings of the
+    // set itself: a filled set is neither copied nor moved.
+    struct VarLineSet {
+        struct Line { const char* name; const char* value; };
+        String status;
+        std::vector<String> aliasValues;
+        std::vector<String> paramNames;
+        std::vector<Line> lines;
+        VarLineSet() = default;
+        VarLineSet(const VarLineSet&) = delete;
+        VarLineSet& operator=(const VarLineSet&) = delete;
+    };
+    void collectVarLines(const UPSData& data, VarLineSet& set) const;
+    // The flags GET TYPE gives a variable (netget.c get_type()). Calls stringLength(), which
+    // takes the data lock itself
+    struct VarType { bool rw; bool enumerated; bool isString; uint8_t len; };
+    VarType varType(const String& name, const std::vector<NutTable::RWVariable>& rw) const;
     void log(const char* level, const char* fmt, ...) const;
 
     NUTServerConfig _config;

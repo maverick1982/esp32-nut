@@ -2522,6 +2522,89 @@ void test_list_var_sorted_like_upsd(void) {
     server.setIgnoreLb(nullptr);
 }
 
+// US-169: listVars() gives the VAR lines of LIST VAR (same names, values and order) and,
+// for each, the type GET TYPE answers: number when it is not a STRING
+static void setupEveryKindOfVariable(bool& flag) {
+    flag = true;
+    server.setIgnoreLb(&flag);
+    useOverrides();
+    setupWritable();
+    mockHost.statusString = "OB DISCHRG";
+    mockHost.data.set("battery.charge", "95");
+    mockHost.data.set("ups.status.on_battery", "1");  // internal, never listed
+    mockHost.data.set("ups.mfr", "EATON");
+    mockHost.data.set("ups.model", "Eaton 3S \"700\"");
+    mockHost.strlens["ups.mfr"] = 32;
+    mockHost.strlens["ups.model"] = 32;
+    mockHost.strlens["device.mfr"] = 32;
+    mockHost.strlens["device.model"] = 32;
+    addOverride("battery.date", "2025-03-01");
+    addOverride("ups.realpower.nominal", "420");
+}
+
+void test_list_vars_matches_list_var(void) {
+    bool flag;
+    setupEveryKindOfVariable(flag);
+    std::vector<NutVarEntry> vars;
+    server.listVars(vars);
+
+    std::string expected = "BEGIN LIST VAR testups\n";
+    for (const NutVarEntry& v : vars) {
+        expected += std::string("VAR testups ") + v.name.c_str() + " \"" +
+                    NUTServer::encodeValue(v.value.c_str()).c_str() + "\"\n";
+    }
+    expected += "END LIST VAR testups\n";
+    TEST_ASSERT_EQUAL_STRING(request(0, "LIST VAR testups").c_str(), expected.c_str());
+    TEST_ASSERT_TRUE(vars.size() > 10);
+    server.setOverrides(nullptr);
+    server.setIgnoreLb(nullptr);
+}
+
+void test_list_vars_number_follows_get_type(void) {
+    bool flag;
+    setupEveryKindOfVariable(flag);
+    std::vector<NutVarEntry> vars;
+    server.listVars(vars);
+
+    for (const NutVarEntry& v : vars) {
+        std::string line = std::string("GET TYPE testups ") + v.name.c_str();
+        std::string type = request(0, line.c_str());
+        bool number = type.find("STRING") == std::string::npos;
+        TEST_ASSERT_EQUAL_MESSAGE(number, v.number, (type + v.name.c_str()).c_str());
+    }
+    // One of each kind, to be sure the loop above covers them
+    auto numberOf = [&vars](const char* name) {
+        for (const NutVarEntry& v : vars) {
+            if (v.name == name) return v.number ? 1 : 0;
+        }
+        return -1;
+    };
+    TEST_ASSERT_EQUAL(1, numberOf("battery.charge"));           // NUMBER
+    TEST_ASSERT_EQUAL(0, numberOf("ups.mfr"));                  // STRING
+    TEST_ASSERT_EQUAL(0, numberOf("battery.charge.low"));       // RW STRING
+    TEST_ASSERT_EQUAL(1, numberOf("ups.realpower.nominal"));    // override: immutable, no flags
+    TEST_ASSERT_EQUAL(1, numberOf("driver.flag.ignorelb"));     // no ST_FLAG_STRING upstream
+    TEST_ASSERT_EQUAL(-1, numberOf("ups.status.on_battery"));
+    server.setOverrides(nullptr);
+    server.setIgnoreLb(nullptr);
+}
+
+void test_list_vars_empty_when_stale_or_without_source(void) {
+    mockHost.data.set("battery.charge", "95");
+    std::vector<NutVarEntry> vars;
+    mockHost.stale = true;
+    server.listVars(vars);
+    TEST_ASSERT_EQUAL(0, (int)vars.size());
+
+    NUTServer bare;
+    NUTServerConfig config;
+    config.ups_name = "testups";
+    bare.begin(config, nullptr, 3493);
+    vars.push_back({ "x", "y", true });
+    bare.listVars(vars);
+    TEST_ASSERT_EQUAL(0, (int)vars.size());
+}
+
 // list_rw() walks the same tree: the server keeps the order of the source, which
 // GenericDriver::writableVariables() sorts with strcasecmp
 void test_list_rw_keeps_source_order(void) {
@@ -2690,6 +2773,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_override_reaches_device_alias);
     RUN_TEST(test_ignorelb_flag_published_when_on);
     RUN_TEST(test_list_var_sorted_like_upsd);
+    RUN_TEST(test_list_vars_matches_list_var);
+    RUN_TEST(test_list_vars_number_follows_get_type);
+    RUN_TEST(test_list_vars_empty_when_stale_or_without_source);
     RUN_TEST(test_list_rw_keeps_source_order);
     RUN_TEST(test_ignorelb_flag_absent_when_off);
     RUN_TEST(test_overridden_rw_variable_is_read_only);

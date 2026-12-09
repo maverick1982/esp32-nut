@@ -254,6 +254,83 @@ bool NUTServer::resolveVar(const UPSData& data, const String& varNameLower, Stri
     return false;
 }
 
+// upsd keeps the variables in a tree ordered with strcasecmp (common/state.c:112-131) and
+// list_var() walks it in order (US-071). Every string the lines point to is filled before
+// the first pointer is taken.
+void NUTServer::collectVarLines(const UPSData& data, VarLineSet& set) const {
+    const size_t aliasCount = sizeof(DEVICE_ALIASES) / sizeof(DEVICE_ALIASES[0]);
+    const size_t overrideCount = _overrides ? _overrides->size() : 0;
+    set.status = _usb_ups->getUPSStatusString();
+    set.aliasValues.resize(aliasCount);
+    bool aliasFound[aliasCount];
+    for (size_t i = 0; i < aliasCount; i++) {
+        aliasFound[i] = resolveVar(data, DEVICE_ALIASES[i][0], set.aliasValues[i]);
+    }
+    set.paramNames.reserve(overrideCount);
+    for (size_t i = 0; i < overrideCount; i++) {
+        set.paramNames.push_back(String(OVERRIDE_PARAM_PREFIX) + (*_overrides)[i].key);
+    }
+
+    std::vector<VarLineSet::Line>& lines = set.lines;
+    lines.reserve(3 + aliasCount + data.getAll().size() + 2 * overrideCount);
+    lines.push_back({ "ups.status", set.status.c_str() });
+    lines.push_back({ "device.type", "ups" });
+    for (size_t i = 0; i < aliasCount; i++) {
+        if (aliasFound[i]) lines.push_back({ DEVICE_ALIASES[i][0], set.aliasValues[i].c_str() });
+    }
+    // US-115: an override replaces the UPS value, under the name it was saved with
+    // (upstream creates the node before the driver sets it)
+    for (const auto& param : data.getAll()) {
+        if (isInternalStatusKey(param.key)) continue;
+        const NutOverride* o = findOverride(param.key.c_str());
+        lines.push_back({ o ? o->key.c_str() : param.key.c_str(), o ? o->value.c_str() : param.value.c_str() });
+    }
+    for (size_t i = 0; i < overrideCount; i++) {
+        const NutOverride& o = (*_overrides)[i];
+        // The variables the UPS does not report (the device.* aliases are above)
+        String keyLower = o.key;
+        keyLower.toLowerCase();
+        if (!data.hasKey(keyLower) && !deviceAliasSource(keyLower)) {
+            lines.push_back({ o.key.c_str(), o.value.c_str() });
+        }
+        lines.push_back({ set.paramNames[i].c_str(), o.value.c_str() });
+    }
+    if (ignoreLbOn()) lines.push_back({ "driver.flag.ignorelb", "enabled" }); // US-158
+
+    std::sort(lines.begin(), lines.end(), [](const VarLineSet::Line& a, const VarLineSet::Line& b) {
+        return NutTable::compareIgnoreCase(a.name, b.name) < 0;
+    });
+}
+
+NUTServer::VarType NUTServer::varType(const String& name, const std::vector<NutTable::RWVariable>& rw) const {
+    const NutTable::RWVariable* v = findWritable(rw, name);
+    if (findOverride(name.c_str())) {
+        // US-115: ST_FLAG_IMMUTABLE. dstate_setflags() leaves the node without flags
+        // (dstate.c:1877-1880), while dstate_addenum() still adds the enum values
+        return { false, v && !v->enums.empty(), false, 0 };
+    }
+    // Every writable variable is ST_FLAG_STRING (US-066)
+    if (v) return { true, !v->enums.empty(), true, v->aux };
+    VarType t = { false, false, false, 0 };
+    t.isString = _usb_ups->stringLength(name.c_str(), t.len);
+    return t;
+}
+
+void NUTServer::listVars(std::vector<NutVarEntry>& out) const {
+    out.clear();
+    if (!_usb_ups || _usb_ups->isDataStale()) return;
+    // Read before the data lock is taken, as GET TYPE: it takes it itself
+    std::vector<NutTable::RWVariable> rw = _usb_ups->getWritableVariables();
+    {
+        auto data = _usb_ups->getUPSData();
+        VarLineSet set;
+        collectVarLines(data.get(), set);
+        out.reserve(set.lines.size());
+        for (const VarLineSet::Line& l : set.lines) out.push_back({ String(l.name), String(l.value), false });
+    }
+    for (NutVarEntry& e : out) e.number = !varType(e.name, rw).isString;
+}
+
 NUTServer::~NUTServer() {
 #ifndef PIO_UNIT_TESTING
     for (int i = 0; i < NUT_MAX_CLIENTS; i++) {
@@ -685,55 +762,9 @@ void NUTServer::processCommand(Print& client, int slot, const String& cmdLine) {
             client.printf("BEGIN LIST VAR %s\n", upsName.c_str());
             if (_usb_ups) {
                 auto data = _usb_ups->getUPSData();
-                // upsd keeps the variables in a tree ordered with strcasecmp (common/state.c:
-                // 112-131) and list_var() walks it in order (US-071). The lines point into the
-                // data (held under the lock until the end), the overrides and the strings
-                // below, all filled before the first pointer is taken.
-                struct VarLine { const char* name; const char* value; };
-                const size_t aliasCount = sizeof(DEVICE_ALIASES) / sizeof(DEVICE_ALIASES[0]);
-                const size_t overrideCount = _overrides ? _overrides->size() : 0;
-                String status = _usb_ups->getUPSStatusString();
-                String aliasValues[aliasCount];
-                bool aliasFound[aliasCount];
-                for (size_t i = 0; i < aliasCount; i++) {
-                    aliasFound[i] = resolveVar(data.get(), DEVICE_ALIASES[i][0], aliasValues[i]);
-                }
-                std::vector<String> paramNames;
-                paramNames.reserve(overrideCount);
-                for (size_t i = 0; i < overrideCount; i++) {
-                    paramNames.push_back(String(OVERRIDE_PARAM_PREFIX) + (*_overrides)[i].key);
-                }
-
-                std::vector<VarLine> lines;
-                lines.reserve(3 + aliasCount + data->getAll().size() + 2 * overrideCount);
-                lines.push_back({ "ups.status", status.c_str() });
-                lines.push_back({ "device.type", "ups" });
-                for (size_t i = 0; i < aliasCount; i++) {
-                    if (aliasFound[i]) lines.push_back({ DEVICE_ALIASES[i][0], aliasValues[i].c_str() });
-                }
-                // US-115: an override replaces the UPS value, under the name it was saved
-                // with (upstream creates the node before the driver sets it)
-                for (const auto& param : data->getAll()) {
-                    if (isInternalStatusKey(param.key)) continue;
-                    const NutOverride* o = findOverride(param.key.c_str());
-                    lines.push_back({ o ? o->key.c_str() : param.key.c_str(), o ? o->value.c_str() : param.value.c_str() });
-                }
-                for (size_t i = 0; i < overrideCount; i++) {
-                    const NutOverride& o = (*_overrides)[i];
-                    // The variables the UPS does not report (the device.* aliases are above)
-                    String keyLower = o.key;
-                    keyLower.toLowerCase();
-                    if (!data->hasKey(keyLower) && !deviceAliasSource(keyLower)) {
-                        lines.push_back({ o.key.c_str(), o.value.c_str() });
-                    }
-                    lines.push_back({ paramNames[i].c_str(), o.value.c_str() });
-                }
-                if (ignoreLbOn()) lines.push_back({ "driver.flag.ignorelb", "enabled" }); // US-158
-
-                std::sort(lines.begin(), lines.end(), [](const VarLine& a, const VarLine& b) {
-                    return NutTable::compareIgnoreCase(a.name, b.name) < 0;
-                });
-                for (const VarLine& l : lines) {
+                VarLineSet set;
+                collectVarLines(data.get(), set);
+                for (const VarLineSet::Line& l : set.lines) {
                     client.printf("VAR %s %s \"%s\"\n", upsName.c_str(), l.name, encodeValue(l.value).c_str());
                 }
             }
@@ -1040,10 +1071,8 @@ void NUTServer::processCommand(Print& client, int slot, const String& cmdLine) {
                     client.print("ERR VAR-NOT-SUPPORTED\n");
                     return;
                 }
-                // Read before the data lock is taken: both take it themselves
+                // Read before the data lock is taken: it takes it itself
                 std::vector<NutTable::RWVariable> rw = _usb_ups->getWritableVariables();
-                uint8_t len = 0;
-                bool isString = _usb_ups->stringLength(varName.c_str(), len);
                 {
                     auto data = _usb_ups->getUPSData();
                     String varNameLower = varName;
@@ -1054,19 +1083,9 @@ void NUTServer::processCommand(Print& client, int slot, const String& cmdLine) {
                         return;
                     }
                 }
-                const NutTable::RWVariable* v = findWritable(rw, varName);
+                const VarType t = varType(varName, rw);
                 char type[24];
-                if (findOverride(varName.c_str())) {
-                    // US-115: ST_FLAG_IMMUTABLE. dstate_setflags() leaves the node without
-                    // flags (dstate.c:1877-1880), while dstate_addenum() still adds the
-                    // enum values
-                    formatType(type, sizeof(type), false, v && !v->enums.empty(), false, 0);
-                } else if (v) {
-                    // Every writable variable is ST_FLAG_STRING (US-066)
-                    formatType(type, sizeof(type), true, !v->enums.empty(), true, v->aux);
-                } else {
-                    formatType(type, sizeof(type), false, false, isString, len);
-                }
+                formatType(type, sizeof(type), t.rw, t.enumerated, t.isString, t.len);
                 client.printf("TYPE %s %s %s\n", upsName.c_str(), varName.c_str(), type);
             } else {
                 // DESC and CMDDESC share a shape. The texts are the cmdvartab ones:
