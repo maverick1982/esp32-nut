@@ -1,0 +1,343 @@
+schema: archetipo/plan/v2
+spec_code: US-166
+body: |
+  ---
+  type: plan
+  title: "US-166: Report descriptor completo per EcoFlow 3746:ffff — Piano di Implementazione"
+  description: "Piano di implementazione per US-166"
+  tags: [plan, implementation, US-166, issue-195, ecoflow, descriptor]
+  ---
+  # US-166: Report descriptor completo per EcoFlow 3746:ffff, lunghezza più lunga tra descriptor HID e descriptor di configurazione come NUT (#195) — Piano di Implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-09
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-001 — Gestione USB Host
+  **Priorità:** MEDIUM | **Punti:** 3
+
+  **User Story**
+  Come utente di un EcoFlow River 3 Plus (awdark nella #195, ESP32-S3 con v1.21.0), voglio che la scheda legga il report descriptor HID completo, in modo che il driver veda tutti i report che l'UPS dichiara, come NUT da `09240dc`, e non un descriptor che si interrompe a metà del report 7.
+
+  **Criteri di Accettazione**
+  - [ ] Per 3746:ffff la scheda legge anche il descriptor HID dell'interfaccia (GET_DESCRIPTOR tipo 0x21, 9 byte) e ne ricava la lunghezza del report descriptor (byte 7-8); deviazione marcata `[esp32-nut, issue 195]`.
+  - [ ] Se le due lunghezze differiscono, prima la più lunga, poi la più corta se la richiesta fallisce; una risposta corta è accettata con la lunghezza ricevuta.
+  - [ ] Gli altri dispositivi usano solo `wReportDescriptorLength`, senza richiesta in più e con lo stesso descriptor di oggi.
+  - [ ] Nessuna lunghezza oltre `HID_MAX_REPORT_DESC_LEN` (2048).
+  - [ ] System Log (DEBUG) ed export USB Diagnostics riportano le due lunghezze e quella usata.
+  - [ ] Test scritti prima del codice per la funzione pura.
+  - [ ] Regressione: suite nativa, e2e e record/replay verdi.
+  - [ ] Prova sull'Eaton 3S riportata prima del firmware di prova al reporter.
+
+  ---
+
+  ## Soluzione Tecnica
+
+  Si porta la scelta delle lunghezze di `nut_repo/drivers/libusb1.c` (righe ~703-895, commit pinnato, che include `09240dc`) con la stessa divisione di ADR 0010: la decisione in un'unità pura testata sul PC, i trasferimenti in primitive sottili dello stack vendorizzato, l'orchestrazione in `USBHostUPS::claimInterface()`.
+
+  - **Unità pura `ReportDescLength` (`lib/USBHostUPS/src/ReportDescLength.h`).** `readsHidDescriptor(vid, pid)` dice se fare la richiesta del metodo 1: vero solo per 3746:ffff, PID esatto come `libusb1.c` (non si usa la tabella `UPS_QUIRKS`, dove PID `0xFFFF` vuol dire "qualsiasi PID" e prenderebbe tutti gli EcoFlow). `order(vid, pid, hidLen, cfgLen)` ricalca `rdlens[]`: con 3746:ffff e lunghezze diverse prima la maggiore poi la minore; altrimenti prima `cfgLen` (metodo 2) se valida, poi `hidLen`; lunghezze uguali una sola volta. Una lunghezza `-1` (metodo fallito o non letto) è saltata. Due scostamenti voluti, documentati nel commento: si saltano anche le lunghezze `0` (lo stack rifiuta già una risposta vuota) e quelle oltre 2048 (`HID_MAX_REPORT_DESC_LEN`, come il `continue` di NUT per `sizeof(rdbuf)`); il ramo Eaton v2.02 (`0x463`, `bcdDevice 0x0202`) resta fuori ambito. Ritorna al massimo due lunghezze (`count` + `len[2]`). Nello stesso header lo struct `ReportDescLengths` (`hidDescriptorRead`, `hidDescriptor`, `configDescriptor`, `requested`, `received`) che `USBHostUPS` conserva e l'export scrive.
+  - **Stack vendorizzato (`lib/usb_host_hid/hid_host.c`, ADR 0007/0008), deviazioni `[esp32-nut, issue 195]`.** (1) `hid_class_request_report_descriptor()` riceve la lunghezza da chiedere invece di leggere `report_desc_size`; il controllo su `HID_MAX_REPORT_DESC_LEN`, il `malloc` e la gestione della risposta corta (review C3) restano. (2) `hid_host_get_report_descriptor_with_length(handle, length, &len)`: se il descriptor è già in cache lo restituisce, altrimenti lo chiede con `wLength = length`; `hid_host_get_report_descriptor()` diventa la chiamata con `report_desc_size`, invariata per chi la usa. (3) `hid_host_get_report_descriptor_size(handle)`: `wReportDescriptorLength` del descriptor di configurazione (metodo 2). (4) `hid_host_get_hid_descriptor_report_length(handle, &len)`: GET_DESCRIPTOR standard, destinatario interfaccia, `wValue = 0x21 << 8`, `wIndex = iface_num`, `wLength = 9`, via `usb_class_request_get_descriptor()` con `DEFAULT_TIMEOUT_MS`; solo in stato READY/ACTIVE; meno di 9 byte → `ESP_ERR_INVALID_SIZE`; lunghezza dai byte 7-8. La richiesta passa dal lock del pipe di controllo (ADR 0008): nessuna richiesta in volo viene toccata, e parte durante il claim, prima di `hid_host_device_start()`.
+  - **`USBHostUPS`.** Un metodo privato `readReportDescriptor(handle, vid, pid, have_info, lengths, len)` sostituisce la chiamata diretta a `hid_host_get_report_descriptor()` nel ramo HID di `claimInterface()`: legge il metodo 1 solo se `have_info && readsHidDescriptor()`, prende il metodo 2, chiama `order()`, prova le lunghezze in ordine con `hid_host_get_report_descriptor_with_length()` e si ferma alla prima riuscita. Un unico percorso per tutti i dispositivi: per gli altri `order()` dà solo `wReportDescriptorLength`, quindi la stessa richiesta di oggi (con una lunghezza 0 o oltre 2048 il risultato resta "descriptor non disponibile", come oggi). Se nessuna lunghezza riesce, il codice prosegue nel ramo esistente (`deferClaim`, issue #97; `hid_host_device_ctrl_stuck`, ADR 0008). Log: DEBUG con le due lunghezze, quella chiesta e quella ricevuta; WARN quando la prima lunghezza fallisce e si ripiega sulla seconda. `ReportDescLengths` va in un membro accanto a `_cached_report_descriptor_hex`, assegnato e azzerato negli stessi punti.
+  - **Export USB Diagnostics.** `UsbDiagSnapshot` riceve `ReportDescLengths report_desc_lengths`; `UsbDiagJson::write()` scrive l'oggetto `report_descriptor_lengths` (`hid_descriptor`, `config_descriptor`, `requested`, `received`; `hid_descriptor` vale `-1` se il metodo 1 è fallito) subito dopo `report_descriptor_hex`, solo quando il metodo 1 è stato tentato. Gli export degli altri dispositivi restano identici byte per byte (stesso schema di `low_battery`, US-158), quindi fixture e test esistenti non cambiano.
+  - **ADR.** Rispetta ADR 0003 (fedeltà a `libusb1.c`) e ADR 0010 (decisione pura, adattatori sottili, nessuna nuova globale). Tocca ADR 0007/0008: deviazioni marcate nello stack vendorizzato, descritte in un addendum di ADR 0007. Non introduce ADR nuove.
+
+  **Fatti e ipotesi.** Fatto: i due export della #195 hanno lo stesso descriptor di 376 byte, troncato. Ipotesi non verificata: che 376 sia `wReportDescriptorLength` e che il metodo 1 dia una lunghezza maggiore; lo dirà l'oggetto `report_descriptor_lengths` dell'export del firmware di prova.
+
+  **Rischi.** Un timeout della richiesta del metodo 1 lascia EP0 occupato: la richiesta del report descriptor viene rifiutata e il claim segue il percorso esistente del descriptor non disponibile (retry, eventuale restart). Riguarda solo 3746:ffff.
+
+  ---
+
+  ## Strategia di Test
+
+  TDD sull'unità pura e sull'export; lo stack vendorizzato e il claim non girano sul PC (`hid_host.c` non compila fuori da ESP-IDF, `lib_ignore` di `env:native`) e si verificano con le build, la prova sull'Eaton 3S e il firmware di prova del reporter.
+
+  - **`test/test_report_desc_length` (nuovo):** 3746:ffff con metodo 1 più lungo e più corto (prima la maggiore, poi la minore); lunghezze uguali (una sola); metodo 1 fallito (`-1`, solo metodo 2) e metodo 2 fallito (solo metodo 1); entrambi falliti (nessuna); la maggiore oltre 2048 (solo la minore); entrambe oltre 2048 (nessuna); lunghezza 0 saltata; esattamente 2048 accettata; altro dispositivo (Eaton 0463:ffff, EcoFlow 3746 con PID diverso) con metodo 1 non letto → solo `wReportDescriptorLength`; `readsHidDescriptor()` vero solo per 3746:ffff.
+  - **`test/test_usb_diag_json` (esteso):** senza metodo 1 l'export non contiene `report_descriptor_lengths` e i test di confronto esistenti restano verdi; con metodo 1 l'oggetto compare dopo `report_descriptor_hex` con i quattro valori, anche con `hid_descriptor` a `-1`, in tutte le dimensioni di buffer di `BUFFER_SIZES`.
+  - **Regressione:** suite nativa completa (record/replay compreso, valori serviti invariati), `npm run e2e` (nessuna modifica alla web UI), build dei quattro ambienti.
+  - **Hardware:** Eaton 3S con il firmware del branch: nessuna richiesta del metodo 1, descriptor, valori ed export come prima, nessun errore nuovo nel System Log. Poi `test_fix_issue_195_v1.zip` per awdark.
+
+  Nessuna modifica alla web UI: niente test e2e nuovi né video dimostrativo.
+
+  ---
+
+  _Piano generato via ARchetipo Planning — 2026-12-09_
+tasks:
+  - id: TASK-01
+    title: Test nativi della scelta delle lunghezze del report descriptor (ReportDescLength)
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare con test che falliscono il comportamento di `rdlens[]` di `libusb1.c` per l'unità pura `ReportDescLength`, prima del codice.
+
+      **Leggi:** `nut_repo/drivers/libusb1.c` righe ~703-895 (metodo 1, metodo 2, scelta di `rdlens[]`, ciclo); `test/test_hid_ctrl_xfer/test_main.cpp` e `test/test_online_discharge_log/test_main.cpp` (stile); `lib/usb_host_hid/hid_host.c:26` (`HID_MAX_REPORT_DESC_LEN` = 2048).
+
+      **Modifica:** crea `test/test_report_desc_length/test_main.cpp` che include `ReportDescLength.h` e usa l'API decisa nel piano:
+      - `ReportDescLength::readsHidDescriptor(uint16_t vid, uint16_t pid)` → bool;
+      - `ReportDescLength::order(uint16_t vid, uint16_t pid, int32_t hidLen, int32_t cfgLen)` → struct `Attempts { uint8_t count; uint16_t len[2]; }`;
+      - `ReportDescLength::MAX_LENGTH` = 2048.
+
+      Casi (commento in testa: issue #195, NUT `09240dc`):
+      1. 3746:ffff, hid 600, cfg 376 → `{600, 376}`; hid 376, cfg 600 → `{600, 376}`.
+      2. 3746:ffff, hid = cfg = 376 → `{376}`.
+      3. 3746:ffff, hid -1, cfg 376 → `{376}`; hid 600, cfg -1 → `{600}`; entrambi -1 → count 0.
+      4. 3746:ffff, hid 3000, cfg 376 → `{376}`; hid 3000, cfg 2500 → count 0; hid 2048, cfg 376 → `{2048, 376}`.
+      5. 3746:ffff, hid 0, cfg 376 → `{376}`.
+      6. Eaton 0463:ffff, hid -1, cfg 1217 → `{1217}`; EcoFlow 3746:0001, hid -1, cfg 376 → `{376}`.
+      7. Ramo predefinito con entrambe note e diverse (0463:ffff, hid 600, cfg 376) → `{376, 600}`, come `libusb1.c`.
+      8. `readsHidDescriptor`: vero per 3746:ffff, falso per 3746:0001 e 0463:ffff.
+
+      **Verifica:** `export PATH="/c/msys64/ucrt64/bin:$PATH"` poi `pio test -e native -f test_report_desc_length`: deve fallire perché `ReportDescLength.h` non esiste.
+
+      **Blocchi:** nessuno previsto.
+
+      ## File Coinvolti
+      - test/test_report_desc_length/test_main.cpp — nuovo, casi sopra
+
+      ## Criteri di Completamento
+      - [ ] La cartella inizia con `test_` ed è raccolta da PlatformIO
+      - [ ] Tutti i casi della Dimostrazione della spec e il limite di 2048 sono coperti
+      - [ ] Il test fallisce per l'header mancante, non per altri motivi
+    ref: TASK-01
+  - id: TASK-02
+    title: Unità pura ReportDescLength con l'ordine delle lunghezze di libusb1.c
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** implementare l'header puro che fa passare TASK-01.
+
+      **Leggi:** `lib/USBHostUPS/src/DescriptorRetry.h` e `lib/USBHostUPS/src/OnlineDischargeLog.h` (stile header puri); `nut_repo/drivers/libusb1.c` righe ~764-800.
+
+      **Modifica:** crea `lib/USBHostUPS/src/ReportDescLength.h` (solo `<stdint.h>`, nessuna dipendenza Arduino/ESP-IDF):
+      1. `namespace ReportDescLength` con `MAX_LENGTH = 2048` (commento: uguale a `HID_MAX_REPORT_DESC_LEN` di `hid_host.c`), `struct Attempts { uint8_t count; uint16_t len[2]; }`.
+      2. `readsHidDescriptor(vid, pid)`: `vid == 0x3746 && pid == 0xFFFF`. Commento: PID esatto come `libusb1.c`, non la tabella `UPS_QUIRKS` dove `0xFFFF` vuol dire qualsiasi PID.
+      3. `order(vid, pid, hidLen, cfgLen)`: se `readsHidDescriptor` e `hidLen != cfgLen` → maggiore poi minore; altrimenti `cfgLen >= 0 ? cfgLen : hidLen`, poi l'altra; se uguali la seconda non c'è. Aggiunge una lunghezza solo se `> 0` e `<= MAX_LENGTH`. Commento con i due scostamenti da NUT (0 saltato; ramo Eaton v2.02 fuori ambito).
+      4. `struct ReportDescLengths { bool hidDescriptorRead = false; int32_t hidDescriptor = -1; int32_t configDescriptor = -1; uint16_t requested = 0; uint16_t received = 0; }` con un commento per campo (per log ed export).
+
+      **Verifica:** `pio test -e native -f test_report_desc_length` verde.
+
+      **Blocchi:** se un caso di TASK-01 contraddice `libusb1.c`, fermati e segnalalo invece di cambiare il test.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/ReportDescLength.h — nuovo header puro
+
+      ## Criteri di Completamento
+      - [ ] `test_report_desc_length` passa
+      - [ ] L'header non include Arduino né ESP-IDF
+      - [ ] I commenti citano issue #195 e `libusb1.c` `09240dc`
+    ref: TASK-02
+  - id: TASK-03
+    title: 'Stack vendorizzato: lunghezza del metodo 1, del metodo 2 e richiesta del descriptor con lunghezza data'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** dare a `USBHostUPS` le primitive per leggere le due lunghezze e chiedere il report descriptor con una lunghezza scelta, con deviazioni marcate `[esp32-nut, issue 195]`.
+
+      **Leggi:** `lib/usb_host_hid/hid_host.c` righe ~370-420 (`hid_host_add_interface`, `report_desc_size`), ~1279-1330 (`usb_class_request_get_descriptor`), ~1340-1390 (`hid_class_request_report_descriptor`), ~2200-2265 (string descriptor, `hid_host_get_report_descriptor`); `lib/usb_host_hid/include/usb/hid_host.h` ~430-445; `lib/usb_host_hid/include/usb/hid.h` (`HID_CLASS_DESCRIPTOR_TYPE_*`).
+
+      **Modifica:**
+      1. `hid_class_request_report_descriptor(hid_iface_t *iface, uint16_t length)`: usa `length` per il controllo su `HID_MAX_REPORT_DESC_LEN`, il `malloc`, `wLength` e il log della risposta corta. Resto invariato.
+      2. `hid_host_get_report_descriptor_with_length(handle, uint16_t length, size_t *report_desc_len)`: come `hid_host_get_report_descriptor()` (cache compresa) ma con `length`. `hid_host_get_report_descriptor()` chiama la nuova con `iface->report_desc_size`.
+      3. `uint16_t hid_host_get_report_descriptor_size(handle)`: `report_desc_size` (metodo 2), 0 con handle non valido.
+      4. `esp_err_t hid_host_get_hid_descriptor_report_length(handle, uint16_t *length)`: stato READY o ACTIVE come il report descriptor; buffer locale di 9 byte; `bRequest = USB_B_REQUEST_GET_DESCRIPTOR`, `wValue = HID_CLASS_DESCRIPTOR_TYPE_HID << 8` (0x21; se la costante non esiste usa `USB_B_DESCRIPTOR_TYPE_HID` o un letterale commentato), `wIndex = iface_num`, `wLength = 9`; `usb_class_request_get_descriptor(..., USB_BM_REQUEST_TYPE_RECIP_INTERFACE, DEFAULT_TIMEOUT_MS)`; `received < 9` → `ESP_ERR_INVALID_SIZE`; `*length = buf[7] | (buf[8] << 8)`.
+      5. Dichiarazioni e doc in `hid_host.h`, ciascuna con `[esp32-nut, issue 195]` e il rimando a `libusb1.c` metodo 1/2.
+
+      **Verifica:** `pio run -e esp32-s3-standard` senza warning nuovi. Nessun test nativo: `hid_host.c` non compila fuori da ESP-IDF (`lib_ignore` di `env:native`); la verifica è la prova sull'Eaton 3S (TASK-09) e il firmware di prova.
+
+      **Blocchi:** se la richiesta richiede di toccare il percorso di un trasferimento in volo o il lock (ADR 0008), fermati e segnalalo.
+
+      ## File Coinvolti
+      - lib/usb_host_hid/hid_host.c — tre funzioni nuove, firma di `hid_class_request_report_descriptor`
+      - lib/usb_host_hid/include/usb/hid_host.h — dichiarazioni e documentazione
+
+      ## Criteri di Completamento
+      - [ ] Ogni modifica è marcata `[esp32-nut, issue 195]`
+      - [ ] `hid_host_get_report_descriptor()` si comporta come prima per chi la chiama
+      - [ ] La build `esp32-s3-standard` passa
+      - [ ] `git diff --numstat` non mostra `-	-` per i file toccati
+    ref: TASK-03
+  - id: TASK-04
+    title: 'Test dell''export: oggetto report_descriptor_lengths solo quando il metodo 1 è stato tentato'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare il formato delle lunghezze nell'export USB Diagnostics prima del codice.
+
+      **Leggi:** `test/test_usb_diag_json/test_main.cpp` (in particolare `test_low_battery_absent_when_off` e `test_low_battery_when_on`, `writeChunked`, `BUFFER_SIZES`); `lib/WebApi/src/UsbDiagJson.cpp` ~360-375; `lib/USBHostUPS/src/UsbDiagSnapshot.h`.
+
+      **Modifica:** aggiungi a `test/test_usb_diag_json/test_main.cpp`:
+      1. `test_report_descriptor_lengths_absent_by_default`: snapshot predefinito → nessuna chiave `"report_descriptor_lengths"`.
+      2. `test_report_descriptor_lengths_when_read`: `s.report_desc_lengths` con `hidDescriptorRead = true`, `hidDescriptor = 600`, `configDescriptor = 376`, `requested = 600`, `received = 600` → l'oggetto segue `report_descriptor_hex` e precede `quirks`, con le chiavi `hid_descriptor`, `config_descriptor`, `requested`, `received` in quest'ordine; verifica il testo per ogni dimensione di `BUFFER_SIZES` e i valori con `deserializeJson`.
+      3. `test_report_descriptor_lengths_hid_failed`: `hidDescriptor = -1` → `"hid_descriptor": -1`.
+      4. Registra i test in `RUN_TEST`.
+
+      **Verifica:** `pio test -e native -f test_usb_diag_json`: fallisce in compilazione perché `report_desc_lengths` non esiste.
+
+      **Blocchi:** nessuno previsto.
+
+      ## File Coinvolti
+      - test/test_usb_diag_json/test_main.cpp — tre test nuovi
+
+      ## Criteri di Completamento
+      - [ ] I test esistenti non cambiano
+      - [ ] I nuovi test falliscono per il campo mancante
+    ref: TASK-04
+  - id: TASK-05
+    title: Snapshot ed export USB Diagnostics con le lunghezze del report descriptor
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** scrivere `report_descriptor_lengths` nell'export solo per i dispositivi per cui si legge il metodo 1.
+
+      **Leggi:** `lib/USBHostUPS/src/UsbDiagSnapshot.h` ~125-160; `lib/WebApi/src/UsbDiagJson.cpp` (helper `key`, `num`, `newline`, blocco `low_battery`); `lib/USBHostUPS/src/ReportDescLength.h`.
+
+      **Modifica:**
+      1. In `UsbDiagSnapshot.h`: `#include "ReportDescLength.h"` e campo `ReportDescLengths report_desc_lengths;` dopo `descriptor_hex`, commento: scritto solo con `hidDescriptorRead` (issue #195), senza l'export resta quello di prima.
+      2. In `UsbDiagJson::write()`, dopo `report_descriptor_hex`: se `s.report_desc_lengths.hidDescriptorRead`, scrivi l'oggetto con `hid_descriptor`, `config_descriptor`, `requested`, `received`, con la stessa indentazione degli altri oggetti di primo livello. Per i valori negativi usa un helper numerico che stampi il segno (verifica che `num` gestisca `int32_t`; altrimenti aggiungi l'overload minimo).
+
+      **Verifica:** `pio test -e native -f test_usb_diag_json` verde, test vecchi compresi.
+
+      **Blocchi:** nessuno previsto.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/UsbDiagSnapshot.h — nuovo campo
+      - lib/WebApi/src/UsbDiagJson.cpp — scrittura condizionale dell'oggetto
+
+      ## Criteri di Completamento
+      - [ ] `test_usb_diag_json` passa tutto
+      - [ ] Senza metodo 1 l'export è identico byte per byte a prima
+    ref: TASK-05
+  - id: TASK-06
+    title: 'USBHostUPS: lettura del report descriptor con le lunghezze in ordine, log e snapshot'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-03
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** usare `ReportDescLength` e le primitive di TASK-03 nel ramo HID di `claimInterface()`, con lo stesso percorso per tutti i dispositivi.
+
+      **Leggi:** `lib/USBHostUPS/src/USBHostUPS.cpp` ~686-800 (`claimInterface`, `have_info`, `dev_info`, ramo HID, `_cached_report_descriptor_hex`), le righe dove `_cached_report_descriptor_hex = ""` (~1089, ~1121, ~1233), `snapshotUSBDiagnostics()` (~2541), `logDebug()` (~2833); `lib/USBHostUPS/src/USBHostUPS.h` ~466-476.
+
+      **Modifica:**
+      1. `USBHostUPS.h`: `#include "ReportDescLength.h"`, membro `ReportDescLengths _report_desc_lengths;` accanto a `_cached_report_descriptor_hex`, dichiarazione del metodo privato `uint8_t* readReportDescriptor(hid_host_device_handle_t handle, bool have_info, uint16_t vid, uint16_t pid, ReportDescLengths& lengths, size_t& len);`.
+      2. `readReportDescriptor()`: se `have_info && ReportDescLength::readsHidDescriptor(vid, pid)`, `lengths.hidDescriptorRead = true` e `hid_host_get_hid_descriptor_report_length()` (su errore `hidDescriptor = -1`); `configDescriptor = hid_host_get_report_descriptor_size()`; `order()`; per ogni lunghezza `hid_host_get_report_descriptor_with_length()`; alla prima riuscita salva `requested` e `received` ed esci. Se la prima fallisce e ce n'è una seconda: WARN `[USB] Report descriptor of N bytes not read: trying M bytes`. Log DEBUG finale: `[USB] Report descriptor length: HID descriptor %ld, configuration descriptor %ld, requested %u, received %u` (solo se `hidDescriptorRead`, così gli altri dispositivi non hanno righe nuove).
+      3. In `claimInterface()` sostituisci la chiamata a `hid_host_get_report_descriptor()` con `readReportDescriptor(handle, have_info, dev_info.VID, dev_info.PID, lengths, desc_len)` (`lengths` locale). Il ramo `if (!desc)` resta identico. Dopo il lock, dove si scrive `_cached_report_descriptor_hex`, assegna `_report_desc_lengths = lengths`.
+      4. Dove `_cached_report_descriptor_hex` viene azzerato, azzera anche `_report_desc_lengths = ReportDescLengths();`.
+      5. `snapshotUSBDiagnostics()`: `s.report_desc_lengths = _report_desc_lengths;`.
+
+      **Verifica:** `pio run -e esp32-s3-standard`; `pio test -e native` per i test che includono gli header toccati. Il claim non ha test nativi (`USBHostUPS` è in `lib_ignore` di `env:native`): verifica in TASK-09.
+
+      **Blocchi:** se `dev_info` non è disponibile nel punto della chiamata senza ristrutturare `claimInterface()`, fermati e segnalalo.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/USBHostUPS.h — membro e metodo privato
+      - lib/USBHostUPS/src/USBHostUPS.cpp — `readReportDescriptor()`, `claimInterface()`, azzeramenti, snapshot
+
+      ## Criteri di Completamento
+      - [ ] Per gli altri dispositivi parte una sola richiesta con `wReportDescriptorLength`, come oggi
+      - [ ] Per 3746:ffff lunghezze provate nell'ordine di `order()`, con log DEBUG ed export
+      - [ ] Il ramo descriptor non disponibile (issue #97, ADR 0008) è invariato
+      - [ ] Build `esp32-s3-standard` verde
+    ref: TASK-06
+  - id: TASK-07
+    title: Addendum di ADR 0007 per le deviazioni dello stack della issue 195
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+      - TASK-06
+    body: |-
+      ## Descrizione
+      **Obiettivo:** documentare le nuove deviazioni dello stack vendorizzato.
+
+      **Leggi:** `docs/adr/0007-accurate-hid-report-length-tracking.md` (addendum US-161/#188 come modello); `AGENTS.md` sezioni Documentation e OKF.
+
+      **Modifica:** aggiungi in fondo all'ADR 0007 `### Addendum: report descriptor length of EcoFlow 3746:ffff (US-166, issue #195, <data>)`, in inglese, tono formale: problema (descriptor di 376 byte troncato nell'export della #195), cosa fa NUT `09240dc` (metodo 1 e 2, prima la più lunga per 3746:ffff), le tre funzioni nuove di `hid_host.c`, la scelta in `ReportDescLength` (ADR 0010), il limite di 2048, i dispositivi invariati, l'oggetto `report_descriptor_lengths` dell'export, e che l'effetto sul River 3 Plus è un'ipotesi fino all'export del reporter. Il frontmatter resta valido; aggiorna i `tags` se serve (`issue-195`).
+
+      **Verifica:** rilettura; nessun link rotto.
+
+      **Blocchi:** nessuno previsto.
+
+      ## File Coinvolti
+      - docs/adr/0007-accurate-hid-report-length-tracking.md — addendum
+
+      ## Criteri di Completamento
+      - [ ] Addendum in inglese, fatti separati dalle ipotesi
+      - [ ] Frontmatter OKF valido
+    ref: TASK-07
+  - id: TASK-08
+    title: 'Regressione: suite nativa completa, record/replay, e2e e build di tutte le schede'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-06
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** dimostrare che nulla cambia per gli altri dispositivi.
+
+      **Leggi:** `AGENTS.md` sezione Build and test.
+
+      **Passi:**
+      1. `export PATH="/c/msys64/ucrt64/bin:$PATH"`; `pio test -e native` (con `nut_repo/` al commit di `nut_repo.commit`): tutto verde, `test_record_replay` senza differenze nei valori serviti.
+      2. `npm run e2e`: verde (nessuna modifica alla web UI).
+      3. `pio run -e esp32-s3-standard`, `-e arduino-nano-esp32`, `-e esp32-p4-eth`, `-e esp32-p4-eth-v1`: tutte compilano.
+      4. `git diff --numstat`: nessun `-	-` per i sorgenti.
+
+      **Blocchi:** un test esistente che cambia esito va segnalato, non adattato.
+
+      ## File Coinvolti
+      - nessuno (solo esecuzione)
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa verde, record/replay compreso
+      - [ ] e2e verdi
+      - [ ] Quattro build verdi
+      - [ ] Nessun file diventato binario
+    ref: TASK-08
+  - id: TASK-09
+    title: Prova sull'Eaton 3S e firmware di prova test_fix_issue_195_v1.zip
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-08
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare sull'hardware che gli altri dispositivi restino invariati, poi preparare il firmware per awdark.
+
+      **Leggi:** `docs/tracking/issues/issue-195.md`; `AGENTS.local.md` (consenso per le prove sull'UPS reale e per l'OTA); il file locale delle credenziali OTA (mai stamparne il contenuto).
+
+      **Passi:**
+      1. Chiedi al maintainer il consenso esplicito per la prova sull'Eaton 3S (OTA compreso).
+      2. Flash via OTA del firmware `esp32-s3-standard` del branch; dopo la riconnessione scarica export USB Diagnostics e System Log.
+      3. Confronta con un export della versione precedente: stesso `report_descriptor_hex`, nessun oggetto `report_descriptor_lengths`, stessi valori serviti, nessun errore o warning nuovo nel System Log.
+      4. Riporta l'esito nella spec (nota nelle Assunzioni o nella cronologia) e in `docs/tracking/issues/issue-195.md`.
+      5. Crea `test_fix_issue_195_v1.zip` nella root con il `firmware.bin` di `esp32-s3-standard` (awdark usa un ESP32-S3 DevKitC-1) e prepara, da approvare, il messaggio per la #195 in inglese: cosa fa il firmware, come installarlo, richiesta di un nuovo export USB Diagnostics.
+
+      **Blocchi:** senza consenso non si flasha; se l'export dell'Eaton cambia, fermati e segnalalo prima di creare lo zip.
+
+      ## File Coinvolti
+      - docs/tracking/issues/issue-195.md — esito della prova e prossimi passi
+      - test_fix_issue_195_v1.zip — nuovo, non versionato
+
+      ## Criteri di Completamento
+      - [ ] Prova sull'Eaton 3S fatta con consenso e riportata
+      - [ ] Export dell'Eaton invariato
+      - [ ] Zip creato e messaggio per la #195 pronto da approvare
+    ref: TASK-09

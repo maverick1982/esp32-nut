@@ -441,6 +441,43 @@ esp_err_t hid_host_device_get_string_indices(hid_host_device_handle_t hid_dev_ha
 uint8_t *hid_host_get_report_descriptor(hid_host_device_handle_t hid_dev_handle,
                                         size_t *report_desc_len);
 
+/**
+ * @brief [esp32-nut, issue 195] Get the HID report descriptor, requested with the given
+ * length instead of wReportDescriptorLength (rdlens[] of NUT libusb1.c).
+ *
+ * A descriptor already read is returned as it is, whatever the length. An answer shorter
+ * than the length is accepted with the bytes received.
+ *
+ * @param[in] hid_dev_handle HID device handle.
+ * @param[in] length wLength of the request, at most 2048.
+ * @param[out] report_desc_len Bytes received. Must not be NULL.
+ *
+ * @return Pointer to the report descriptor, or NULL when the request failed
+ */
+uint8_t *hid_host_get_report_descriptor_with_length(hid_host_device_handle_t hid_dev_handle,
+                                                    uint16_t length, size_t *report_desc_len);
+
+/**
+ * @brief [esp32-nut, issue 195] wReportDescriptorLength of the HID descriptor in the
+ * configuration descriptor (NUT libusb1.c method 2).
+ *
+ * @return The length, 0 when the handle is invalid
+ */
+uint16_t hid_host_get_report_descriptor_size(hid_host_device_handle_t hid_dev_handle);
+
+/**
+ * @brief [esp32-nut, issue 195] Report descriptor length from the HID descriptor read with
+ * GET_DESCRIPTOR, type 0x21, 9 bytes (NUT libusb1.c method 1).
+ *
+ * @param[in] hid_dev_handle HID device handle, opened and not started or started.
+ * @param[out] length Bytes 7-8 of the HID descriptor.
+ *
+ * @return ESP_OK on success, ESP_ERR_INVALID_SIZE when fewer than 9 bytes came back,
+ *         or the error of the control transfer
+ */
+esp_err_t hid_host_get_hid_descriptor_report_length(hid_host_device_handle_t hid_dev_handle,
+                                                    uint16_t *length);
+
 
 /**
  * @brief Get HID device descriptor information.

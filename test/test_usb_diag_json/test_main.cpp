@@ -461,6 +461,54 @@ void test_low_battery_when_on(void) {
     TEST_ASSERT_EQUAL_STRING("charge+runtime", doc["low_battery"]["method"]);
 }
 
+// US-166 (issue #195): senza la lettura del metodo 1 l'export resta quello di prima
+void test_report_descriptor_lengths_absent_by_default(void) {
+    UsbDiagSnapshot s = baseSnapshot();
+    assertSameAsReference(s);
+    TEST_ASSERT_TRUE(writeChunked(s, 64).find("\"report_descriptor_lengths\"") == std::string::npos);
+}
+
+static UsbDiagSnapshot ecoflowLengths(int32_t hid) {
+    UsbDiagSnapshot s = baseSnapshot();
+    s.report_desc_lengths.hidDescriptorRead = true;
+    s.report_desc_lengths.hidDescriptor = hid;
+    s.report_desc_lengths.configDescriptor = 376;
+    s.report_desc_lengths.requested = 600;
+    s.report_desc_lengths.received = 600;
+    return s;
+}
+
+// US-166: con il metodo 1 letto, l'oggetto dopo report_descriptor_hex e prima di quirks
+void test_report_descriptor_lengths_when_read(void) {
+    UsbDiagSnapshot s = ecoflowLengths(600);
+    const std::string object = "\"report_descriptor_lengths\": {\r\n    \"hid_descriptor\": 600,\r\n"
+                               "    \"config_descriptor\": 376,\r\n    \"requested\": 600,\r\n"
+                               "    \"received\": 600\r\n  },\r\n  \"quirks\": 0";
+    for (size_t cap : BUFFER_SIZES) {
+        std::string got = writeChunked(s, cap);
+        size_t desc = got.find("\"report_descriptor_hex\"");
+        size_t pos = got.find(object);
+        TEST_ASSERT_TRUE(desc != std::string::npos);
+        TEST_ASSERT_TRUE(pos != std::string::npos);
+        TEST_ASSERT_TRUE(desc < pos);
+    }
+    JsonDocument doc;
+    TEST_ASSERT_TRUE(deserializeJson(doc, writeChunked(s, 64)) == DeserializationError::Ok);
+    TEST_ASSERT_EQUAL_INT(600, doc["report_descriptor_lengths"]["hid_descriptor"].as<int>());
+    TEST_ASSERT_EQUAL_INT(376, doc["report_descriptor_lengths"]["config_descriptor"].as<int>());
+    TEST_ASSERT_EQUAL_INT(600, doc["report_descriptor_lengths"]["requested"].as<int>());
+    TEST_ASSERT_EQUAL_INT(600, doc["report_descriptor_lengths"]["received"].as<int>());
+}
+
+// US-166: metodo 1 fallito, -1 come nel log di NUT
+void test_report_descriptor_lengths_hid_failed(void) {
+    UsbDiagSnapshot s = ecoflowLengths(-1);
+    TEST_ASSERT_TRUE(writeChunked(s, 7).find("\"hid_descriptor\": -1,") != std::string::npos);
+    JsonDocument doc;
+    TEST_ASSERT_TRUE(deserializeJson(doc, writeChunked(s, 64)) == DeserializationError::Ok);
+    TEST_ASSERT_EQUAL_INT(-1, doc["report_descriptor_lengths"]["hid_descriptor"].as<int>());
+}
+
 // UPS Q* riconosciuto dalla tabella ma senza trasporto portato (US-132): solo il trasporto,
 // nessuno scambio
 void test_qx_without_driver(void) {
@@ -861,6 +909,9 @@ int main(int argc, char** argv) {
     RUN_TEST(test_qx_absent_keeps_hid_export);
     RUN_TEST(test_low_battery_absent_when_off);
     RUN_TEST(test_low_battery_when_on);
+    RUN_TEST(test_report_descriptor_lengths_absent_by_default);
+    RUN_TEST(test_report_descriptor_lengths_when_read);
+    RUN_TEST(test_report_descriptor_lengths_hid_failed);
     RUN_TEST(test_qx_without_driver);
     RUN_TEST(test_qx_battery_values);
     RUN_TEST(test_qx_two_exchanges);

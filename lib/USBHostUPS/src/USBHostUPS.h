@@ -19,6 +19,7 @@
 #include "DescriptorRetry.h"
 #include "InputErrorBackoff.h"
 #include "OnlineDischargeLog.h"
+#include "ReportDescLength.h"
 #include "UsbTrafficSummary.h"
 #include "DriverVarStore.h"
 #include "DiagSweep.h"
@@ -338,6 +339,11 @@ private:
     // Posts a request and waits for the poll task; false when it timed out
     bool postQxRequest(QxRequest& req);
     void claimInterface(hid_host_device_handle_t handle);
+    // Report descriptor read with the lengths of ReportDescLength::order() in turn, as
+    // libusb1.c (issue #195): the HID descriptor (method 1) only for 3746:ffff, every other
+    // device asks wReportDescriptorLength alone. NULL when no length gave a descriptor.
+    uint8_t* readReportDescriptor(hid_host_device_handle_t handle, bool have_info, uint16_t vid,
+                                  uint16_t pid, ReportDescLengths& lengths, size_t& len);
     // nut_usb_get_string() on a device being claimed (issue #91): LANGID from string
     // descriptor 0 (0x0409 when broken), then the string, 3 tries 50 ms apart each.
     // Blocking control transfers, no application lock held. False with out = "" on failure.
@@ -474,6 +480,8 @@ private:
     uint32_t _ol_dischrg_checked_at = 0;
 
     String _cached_report_descriptor_hex;
+    // Lengths behind _cached_report_descriptor_hex, for the export (issue #195)
+    ReportDescLengths _report_desc_lengths;
     // Product string as the device sent it, before formatDeviceStrings() splits it
     // (APC "FW:"): the dump must carry it, or a replay cannot rebuild ups.firmware
     String _device_product;

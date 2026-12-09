@@ -1332,9 +1332,11 @@ static esp_err_t usb_class_request_get_descriptor(hid_device_t *hid_device, cons
  * @brief HID Host Request Report Descriptor
  *
  * @param[in] iface       Pointer to HID Interface configuration structure
+ * @param[in] length      [esp32-nut, issue 195] wLength of the request: wReportDescriptorLength,
+ *                        or the length chosen by the caller (hid_host_get_report_descriptor_with_length)
  * @return esp_err_t
  */
-static esp_err_t hid_class_request_report_descriptor(hid_iface_t *iface)
+static esp_err_t hid_class_request_report_descriptor(hid_iface_t *iface, uint16_t length)
 {
     HID_RETURN_ON_INVALID_ARG(iface);
 
@@ -1345,11 +1347,11 @@ static esp_err_t hid_class_request_report_descriptor(hid_iface_t *iface)
                         "Unable to request report descriptor. Interface is not ready");
 
     // Check if the report descriptor size is within the maximum allowed size before allocating memory
-    HID_RETURN_ON_FALSE(iface->report_desc_size <= HID_MAX_REPORT_DESC_LEN,
+    HID_RETURN_ON_FALSE(length <= HID_MAX_REPORT_DESC_LEN,
                         ESP_ERR_INVALID_SIZE,
                         "Requested descriptor size exceeds maximum");
 
-    iface->report_desc = malloc(iface->report_desc_size);
+    iface->report_desc = malloc(length);
     HID_RETURN_ON_FALSE(iface->report_desc,
                         ESP_ERR_NO_MEM,
                         "Unable to allocate memory");
@@ -1358,7 +1360,7 @@ static esp_err_t hid_class_request_report_descriptor(hid_iface_t *iface)
         .bRequest = USB_B_REQUEST_GET_DESCRIPTOR,
         .wValue = (HID_CLASS_DESCRIPTOR_TYPE_REPORT << 8),
         .wIndex = iface->dev_params.iface_num,
-        .wLength = iface->report_desc_size,
+        .wLength = length,
         .data = iface->report_desc
     };
 
@@ -1372,9 +1374,9 @@ static esp_err_t hid_class_request_report_descriptor(hid_iface_t *iface)
         ESP_LOGW(TAG, "Empty report descriptor");
         ret = ESP_ERR_INVALID_SIZE;
     }
-    if (ret == ESP_OK && received < iface->report_desc_size) {
+    if (ret == ESP_OK && received < length) {
         ESP_LOGW(TAG, "Short report descriptor: %u of %u bytes",
-                 (unsigned) received, (unsigned) iface->report_desc_size);
+                 (unsigned) received, (unsigned) length);
     }
 
     if (ret != ESP_OK) {
@@ -2248,6 +2250,22 @@ uint8_t *hid_host_get_report_descriptor(hid_host_device_handle_t hid_dev_handle,
     if (NULL == iface) {
         return NULL;
     }
+    // [esp32-nut, issue 195] wReportDescriptorLength, as before
+    return hid_host_get_report_descriptor_with_length(hid_dev_handle, iface->report_desc_size,
+                                                      report_desc_len);
+}
+
+// [esp32-nut, issue 195] Report descriptor length chosen by the caller, as rdlens[] of NUT
+// libusb1.c: some EcoFlow River 3 Plus firmware declare the complete length only in the
+// HID descriptor read with GET_DESCRIPTOR (method 1), not in the configuration descriptor.
+uint8_t *hid_host_get_report_descriptor_with_length(hid_host_device_handle_t hid_dev_handle,
+                                                    uint16_t length, size_t *report_desc_len)
+{
+    hid_iface_t *iface = get_iface_by_handle(hid_dev_handle);
+
+    if (NULL == iface) {
+        return NULL;
+    }
 
     // Report Descriptor was already requested, return pointer
     // [esp32-nut, review C3] Length received, not the one declared in the HID descriptor
@@ -2257,12 +2275,63 @@ uint8_t *hid_host_get_report_descriptor(hid_host_device_handle_t hid_dev_handle,
     }
 
     // Request Report Descriptor
-    if (ESP_OK == hid_class_request_report_descriptor(iface)) {
+    // [esp32-nut, issue 195] With the length given by the caller
+    if (ESP_OK == hid_class_request_report_descriptor(iface, length)) {
         *report_desc_len = iface->report_desc_len;
         return iface->report_desc;
     }
 
     return NULL;
+}
+
+// [esp32-nut, issue 195] wReportDescriptorLength of the configuration descriptor (libusb1.c method 2)
+uint16_t hid_host_get_report_descriptor_size(hid_host_device_handle_t hid_dev_handle)
+{
+    hid_iface_t *iface = get_iface_by_handle(hid_dev_handle);
+    return iface ? iface->report_desc_size : 0;
+}
+
+// [esp32-nut, issue 195] Report descriptor length from the HID descriptor read with
+// GET_DESCRIPTOR (libusb1.c method 1). Goes through the control pipe lock (ADR 0008).
+esp_err_t hid_host_get_hid_descriptor_report_length(hid_host_device_handle_t hid_dev_handle,
+                                                    uint16_t *length)
+{
+    HID_RETURN_ON_INVALID_ARG(length);
+
+    hid_iface_t *iface = get_iface_by_handle(hid_dev_handle);
+    HID_RETURN_ON_INVALID_ARG(iface);
+    HID_RETURN_ON_INVALID_ARG(iface->parent);
+
+    // Same states as the report descriptor request
+    HID_RETURN_ON_FALSE((HID_INTERFACE_STATE_READY == iface->state) ||
+                        (HID_INTERFACE_STATE_ACTIVE == iface->state),
+                        ESP_ERR_INVALID_STATE,
+                        "Unable to request HID descriptor. Interface is not ready");
+
+    // libusb1.c method 1: standard GET_DESCRIPTOR of type HID to the interface, 9 bytes
+    uint8_t hid_desc[9] = {0};
+    const hid_class_request_t get_desc = {
+        .bRequest = USB_B_REQUEST_GET_DESCRIPTOR,
+        .wValue = (HID_CLASS_DESCRIPTOR_TYPE_HID << 8),
+        .wIndex = iface->dev_params.iface_num,
+        .wLength = sizeof(hid_desc),
+        .data = hid_desc
+    };
+
+    size_t received = 0;
+    esp_err_t ret = usb_class_request_get_descriptor(iface->parent, &get_desc, &received,
+                                                     USB_BM_REQUEST_TYPE_RECIP_INTERFACE, DEFAULT_TIMEOUT_MS);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    if (received < sizeof(hid_desc)) {
+        ESP_LOGW(TAG, "Short HID descriptor: %u of %u bytes",
+                 (unsigned) received, (unsigned) sizeof(hid_desc));
+        return ESP_ERR_INVALID_SIZE;
+    }
+    // wDescriptorLength of the first class descriptor, bytes 7-8
+    *length = (uint16_t)(hid_desc[7] | (hid_desc[8] << 8));
+    return ESP_OK;
 }
 
 esp_err_t hid_host_get_device_info(hid_host_device_handle_t hid_dev_handle,

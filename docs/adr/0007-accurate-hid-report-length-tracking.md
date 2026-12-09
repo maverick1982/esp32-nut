@@ -2,7 +2,7 @@
 type: decision
 title: "Accurate HID Report Length Tracking and Memory Optimization"
 description: "Documento ADR: Accurate HID Report Length Tracking and Memory Optimization"
-tags: [adr, decision, hid, usb, memory]
+tags: [adr, decision, hid, usb, memory, issue-195]
 ---
 # Accurate HID Report Length Tracking and Memory Optimization
 
@@ -53,3 +53,13 @@ Chosen option: "**Option 2: Faithful "NUT Way" Length Tracking with Truncation T
 * **Buffer.** When the control buffer is smaller than the rounded size, `hid_device_ensure_ctrl_size()` reallocates it after `hid_device_lock_ctrl()`, so never while a transfer is in flight (ADR 0008). If the reallocation fails, the request fails with `ESP_ERR_NO_MEM` and is not submitted.
 * **Limit.** The rounding covers answers that exceed `wLength` by less than one packet. Longer excesses still need a per-model length: `IHidDriver::requestLength()` or `QUIRK_MIN_REQUEST_8`.
 * **APC.** `APCDriver::requestLength()` replicates `general_apc_check()` of `apc-hid.c`: for products starting with `Back-UPS ES 525` or `Back-UPS CS`, every GET_REPORT asks `MAX_REPORT_ALLOC` (256) bytes, as `libhid.c` does. NUT reports that the Back-UPS CS 650 overflows on report 0x46 (`ConfigVoltage`, which the #188 descriptor declares 2 bytes long with the ID). That this report causes the #188 crash is a hypothesis: only a test firmware on the reporter's UPS can confirm it.
+
+### Addendum: report descriptor length of EcoFlow 3746:ffff (US-166, issue #195, 2026-12-09)
+
+* **Problem.** Both USB Diagnostics exports of an EcoFlow River 3 Plus (3746:ffff, issue #195) carry the same report descriptor of 376 bytes, which stops in the middle of report 7: a usage without its main item and collections left open. `hid_host.c` requested the report descriptor only with `wReportDescriptorLength` of the HID descriptor found in the configuration descriptor.
+* **Upstream.** NUT `libusb1.c` reads two lengths: the HID descriptor requested with GET_DESCRIPTOR (type 0x21, 9 bytes, method 1) and the one in the configuration descriptor (method 2). It requests method 2 first and method 1 as the fallback. Since `09240dc` (2026-08-13), for 3746:ffff with two different lengths it requests the longer one first, because it "makes the complete descriptor available on affected River 3 Plus firmware".
+* **Rule.** `ReportDescLength` (pure, native tests, ADR 0010) gives the lengths to request in order, as `rdlens[]` of `libusb1.c`. Method 1 is read only for 3746:ffff (exact PID). Every other device requests `wReportDescriptorLength` alone, with the same single request as before. A length of 0 or over `HID_MAX_REPORT_DESC_LEN` (2048) is skipped. An answer shorter than the requested length is accepted with the bytes received, as before (review C3). The Eaton v2.02 branch of `libusb1.c` is not ported.
+* **Stack deviations** (marked `[esp32-nut, issue 195]`): `hid_host_get_hid_descriptor_report_length()` (method 1, through the control pipe lock of ADR 0008, during the claim, before the IN transfer starts), `hid_host_get_report_descriptor_size()` (method 2), and `hid_host_get_report_descriptor_with_length()`. `hid_host_get_report_descriptor()` is that call with `wReportDescriptorLength`.
+* **Diagnostics.** For 3746:ffff the DEBUG log and the USB Diagnostics export (`report_descriptor_lengths`: `hid_descriptor`, `config_descriptor`, `requested`, `received`; -1 for a method that failed) carry the lengths. The exports of other devices are unchanged byte for byte.
+* **Risk.** A timeout of the method 1 request keeps EP0 busy, so the report descriptor request is refused and the claim takes the existing path of a missing descriptor (retries of issue #97, then the restart of ADR 0008). Only 3746:ffff sends that request.
+* **Hypothesis.** That 376 is `wReportDescriptorLength` and that method 1 gives the complete length on the reporter's unit is not verified: the export of the test firmware will show it.
