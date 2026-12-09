@@ -2750,6 +2750,7 @@ static MqttStatus mqttStatus(MqttState state) {
     st.failed = 1;
     st.error = "";
     st.uses = MQTT_USE_LOG;
+    st.ha_entities = 0;
     return st;
 }
 
@@ -2769,6 +2770,7 @@ static MqttStateView mqttStateOff() {
     v.vars = 0;
     v.has_last = false;
     v.last_s = 0;
+    v.discovery = mqttDiscoveryDefaults();
     return v;
 }
 
@@ -2964,6 +2966,78 @@ void test_mqtt_body_ups_state_errors(void) {
     TEST_ASSERT_EQUAL(0, checkMqttState("{\"mqtt\":{\"publish_state\":false,\"state_interval\":45}}",
                                         mqttDefaults(MQTT_BASE), mqttStateDefaults(), next, next_state, out));
     TEST_ASSERT_EQUAL(45, next_state.interval_s);
+}
+
+// US-170: Home Assistant discovery of GET /api/mqtt
+void test_mqtt_json_discovery(void) {
+    MqttStateView v = mqttStateOff();
+    MqttStatus status = mqttStatus(MqttState::Connected);
+    JsonDocument doc;
+    deserializeJson(doc, WebApiJson::mqttJson(mqttSaved(), MQTT_BASE, status, v).c_str());
+    TEST_ASSERT_FALSE(doc["mqtt"]["ha_discovery"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("homeassistant", doc["mqtt"]["ha_prefix"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("homeassistant", doc["mqtt"]["default_ha_prefix"].as<const char*>());
+    TEST_ASSERT_EQUAL(64, doc["limits"]["ha_prefix_max"].as<int>());
+    TEST_ASSERT_EQUAL(0, doc["status"]["ha_entities"].as<int>());
+
+    v.discovery.enabled = true;
+    v.discovery.prefix = "ha";
+    status.uses = MQTT_USE_STATE | MQTT_USE_DISCOVERY;
+    status.ha_entities = 9;
+    deserializeJson(doc, WebApiJson::mqttJson(mqttSaved(), MQTT_BASE, status, v).c_str());
+    TEST_ASSERT_TRUE(doc["mqtt"]["ha_discovery"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("ha", doc["mqtt"]["ha_prefix"].as<const char*>());
+    TEST_ASSERT_EQUAL(9, doc["status"]["ha_entities"].as<int>());
+    JsonArray uses = doc["status"]["uses"];
+    TEST_ASSERT_EQUAL(2, uses.size());
+    TEST_ASSERT_EQUAL_STRING("state", uses[0].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("discovery", uses[1].as<const char*>());
+}
+
+static int checkDiscovery(const char* json, const MqttDiscoverySettings& cur, MqttDiscoverySettings& next, String& out) {
+    JsonDocument doc;
+    deserializeJson(doc, json);
+    return WebApiJson::checkMqttDiscoveryBody(doc, cur, next, out);
+}
+
+void test_mqtt_body_discovery(void) {
+    MqttDiscoverySettings next;
+    String out;
+    TEST_ASSERT_EQUAL(0, checkDiscovery("{\"mqtt\":{\"ha_discovery\":true,\"ha_prefix\":\"ha/disc\"}}",
+                                        mqttDiscoveryDefaults(), next, out));
+    TEST_ASSERT_TRUE(next.enabled);
+    TEST_ASSERT_EQUAL_STRING("ha/disc", next.prefix.c_str());
+    // Absent fields keep their value; the UPS state alone leaves the discovery as it is
+    const MqttDiscoverySettings on = { true, String("ha") };
+    TEST_ASSERT_EQUAL(0, checkDiscovery("{\"mqtt\":{\"publish_state\":false}}", on, next, out));
+    TEST_ASSERT_TRUE(next.enabled);
+    TEST_ASSERT_EQUAL_STRING("ha", next.prefix.c_str());
+    TEST_ASSERT_EQUAL(0, checkDiscovery("{\"mqtt\":{\"ha_discovery\":false}}", on, next, out));
+    TEST_ASSERT_FALSE(next.enabled);
+    TEST_ASSERT_EQUAL_STRING("ha", next.prefix.c_str());
+}
+
+static void assertDiscoveryError(const char* body, const char* error, const char* field) {
+    MqttDiscoverySettings next;
+    String out;
+    TEST_ASSERT_EQUAL_MESSAGE(400, checkDiscovery(body, mqttDiscoveryDefaults(), next, out), body);
+    JsonDocument doc;
+    deserializeJson(doc, out.c_str());
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(error, doc["error"].as<const char*>(), body);
+    if (field) {
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(field, doc["field"].as<const char*>(), body);
+    } else {
+        TEST_ASSERT_TRUE_MESSAGE(doc["field"].isNull(), body);
+    }
+}
+
+void test_mqtt_body_discovery_errors(void) {
+    assertDiscoveryError("{\"mqtt\":{\"ha_prefix\":\"\"}}", "Invalid discovery prefix", "ha_prefix");
+    assertDiscoveryError("{\"mqtt\":{\"ha_prefix\":\"ha/#\"}}", "Invalid discovery prefix", "ha_prefix");
+    assertDiscoveryError("{\"mqtt\":{\"ha_prefix\":\"a+b\"}}", "Invalid discovery prefix", "ha_prefix");
+    assertDiscoveryError("{\"mqtt\":{\"ha_prefix\":7}}", "Invalid discovery prefix", "ha_prefix");
+    assertDiscoveryError("{\"mqtt\":{\"ha_discovery\":\"yes\"}}", "Invalid request", nullptr);
+    assertDiscoveryError("[1]", "Invalid request", nullptr);
 }
 
 void test_mqtt_body_error_messages(void) {
@@ -3646,6 +3720,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_mqtt_json_ups_state_on);
     RUN_TEST(test_mqtt_body_ups_state_alone);
     RUN_TEST(test_mqtt_body_ups_state_errors);
+    RUN_TEST(test_mqtt_json_discovery);
+    RUN_TEST(test_mqtt_body_discovery);
+    RUN_TEST(test_mqtt_body_discovery_errors);
     RUN_TEST(test_remote_log_json_with_mqtt);
     RUN_TEST(test_mqtt_log_body);
     RUN_TEST(test_mqtt_log_body_errors);

@@ -17,6 +17,7 @@
 #include "mqtt/mqtt_connection.h"
 #include "mqtt/mqtt_log_output.h"
 #include "mqtt/mqtt_state_publisher.h"
+#include "mqtt/mqtt_discovery_publisher.h"
 #include "MqttSettingsChange.h"
 #include "MqttTopics.h"
 #include "MqttRunRule.h"
@@ -773,11 +774,12 @@ String WebConfigServer::mqttDefaultBase() const {
 }
 
 void WebConfigServer::setMqtt(MqttSettingsStore* store, MqttConnection* connection, MqttLogOutput* log_output,
-                              MqttStatePublisher* state_publisher) {
+                              MqttStatePublisher* state_publisher, MqttDiscoveryPublisher* discovery_publisher) {
     mqtt_store = store;
     mqtt_connection = connection;
     mqtt_log = log_output;
     mqtt_state = state_publisher;
+    mqtt_discovery = discovery_publisher;
 }
 
 void WebConfigServer::handleGetMqtt() {
@@ -795,6 +797,7 @@ void WebConfigServer::handleGetMqtt() {
     state.vars = snap.vars;
     state.has_last = status.state_published_ms != 0;
     state.last_s = state.has_last ? (uint32_t)(millis() - status.state_published_ms) / 1000UL : 0;
+    state.discovery = mqtt_discovery ? mqtt_discovery->settings() : mqttDiscoveryDefaults();
     server.sendHeader("Cache-Control", "no-store");
     server.send(200, "application/json",
                 WebApiJson::mqttJson(mqtt_store->load(mqttDefaultBase()), mqttDefaultBase(), status, state));
@@ -802,7 +805,7 @@ void WebConfigServer::handleGetMqtt() {
 
 void WebConfigServer::handleSetMqtt() {
     if (!requireJson()) return;
-    if (!mqtt_store || !mqtt_connection || !mqtt_state) {
+    if (!mqtt_store || !mqtt_connection || !mqtt_state || !mqtt_discovery) {
         server.send(503, "application/json", "{\"error\":\"MQTT not available\"}");
         return;
     }
@@ -821,7 +824,15 @@ void WebConfigServer::handleSetMqtt() {
         server.send(status, "application/json", rejected);
         return;
     }
-    if (!mqtt_store->save(next, default_base) || !mqtt_store->saveState(next_state)) {
+    // US-170: the Home Assistant discovery of the same form
+    const MqttDiscoverySettings current_discovery = mqtt_discovery->settings();
+    MqttDiscoverySettings next_discovery;
+    if (int status = WebApiJson::checkMqttDiscoveryBody(doc, current_discovery, next_discovery, rejected)) {
+        server.send(status, "application/json", rejected);
+        return;
+    }
+    if (!mqtt_store->save(next, default_base) || !mqtt_store->saveState(next_state) ||
+        !mqtt_store->saveDiscovery(next_discovery)) {
         server.send(500, "application/json", "{\"error\":\"Failed to save settings\"}");
         return;
     }
@@ -831,6 +842,10 @@ void WebConfigServer::handleSetMqtt() {
     const String state_line = mqttStateChangeLine(current_state, next_state, who);
     if (state_line.length() > 0) AppLogger::logNotice("INFO", "%s", state_line.c_str());
     mqtt_state->configure(next_state);
+    const String discovery_line = mqttDiscoveryChangeLine(current_discovery, next_discovery, who);
+    if (discovery_line.length() > 0) AppLogger::logNotice("INFO", "%s", discovery_line.c_str());
+    // Also when only the UPS state changed: the discovery follows it
+    mqtt_discovery->configure(next_discovery, next_state.enabled);
     String line = mqttBrokerChangeLine(current, next, who);
     if (line.length() > 0) {
         AppLogger::logNotice("INFO", "%s", line.c_str());
@@ -842,8 +857,10 @@ void WebConfigServer::handleSetMqtt() {
         applied.base_topic = storedBaseTopic(next.base_topic, default_base);
         mqtt_connection->configure(applied);
     }
-    // The log task owns the client: started for either use (the UPS state may be the only one)
-    const bool used = next_state.enabled || (log_store && log_store->loadMqttLog().enabled);
+    // The log task owns the client: started for either use (the UPS state may be the only one),
+    // and for the removals of the Home Assistant entities still to send (US-170)
+    const bool used = next_state.enabled || (log_store && log_store->loadMqttLog().enabled) ||
+                      mqtt_connection->discoveryCleanupPending();
     if (used && log_dispatcher && !log_dispatcher->start()) {
         server.send(503, "application/json", "{\"error\":\"Not enough memory to start the MQTT client\"}");
         return;

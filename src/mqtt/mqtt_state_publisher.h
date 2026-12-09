@@ -5,6 +5,7 @@
 #include <memory>
 #include <vector>
 #include "IMqttUpsView.h"
+#include "IMqttStateObserver.h"
 #include "MqttStateJson.h"
 #include "MqttStatePlan.h"
 #include "MqttStateSettings.h"
@@ -28,7 +29,8 @@ class MqttConnection;
  */
 class MqttStatePublisher {
 public:
-    void begin(const IMqttUpsView* view, MqttConnection* connection);
+    // observer (optional): told about every copy of the variables (Home Assistant discovery)
+    void begin(const IMqttUpsView* view, MqttConnection* connection, IMqttStateObserver* observer = nullptr);
     // loopTask (web server or boot): switches the use on or off at once
     void configure(const MqttStateSettings& settings);
     const MqttStateSettings& settings() const { return _settings; }
@@ -48,6 +50,7 @@ private:
 
     const IMqttUpsView* _view = nullptr;
     MqttConnection* _connection = nullptr;
+    IMqttStateObserver* _observer = nullptr;
     MqttStateSettings _settings = mqttStateDefaults();
     MqttStatePlanner _planner;
     bool _sample_now = true;

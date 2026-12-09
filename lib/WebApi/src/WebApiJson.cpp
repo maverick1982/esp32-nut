@@ -1144,6 +1144,9 @@ String WebApiJson::mqttJson(const MqttSettings& settings, const String& default_
     m["default_base_topic"] = default_base.c_str();
     m["publish_state"] = state.settings.enabled;
     m["state_interval"] = state.settings.interval_s;
+    m["ha_discovery"] = state.discovery.enabled;
+    m["ha_prefix"] = state.discovery.prefix.c_str();
+    m["default_ha_prefix"] = MQTT_DISCOVERY_DEFAULT_PREFIX;
 
     JsonObject st = doc["status"].to<JsonObject>();
     st["state"] = mqttStateName(status.state);
@@ -1156,6 +1159,8 @@ String WebApiJson::mqttJson(const MqttSettings& settings, const String& default_
     JsonArray uses = st["uses"].to<JsonArray>();
     if (status.uses & MQTT_USE_LOG) uses.add("log");
     if (status.uses & MQTT_USE_STATE) uses.add("state");
+    if (status.uses & MQTT_USE_DISCOVERY) uses.add("discovery");
+    st["ha_entities"] = status.ha_entities;
     if (state.has_last) {
         st["state_last_s"] = state.last_s;
     } else {
@@ -1173,6 +1178,7 @@ String WebApiJson::mqttJson(const MqttSettings& settings, const String& default_
     limits["password_max"] = (int)MQTT_PASSWORD_MAX;
     limits["state_interval_min"] = (int)MQTT_STATE_INTERVAL_MIN;
     limits["state_interval_max"] = (int)MQTT_STATE_INTERVAL_MAX;
+    limits["ha_prefix_max"] = (int)MQTT_TOPIC_MAX;
 
     std::string out;
     serializeJson(doc, out);
@@ -1266,6 +1272,28 @@ int WebApiJson::checkMqttBody(JsonVariantConst body, const MqttSettings& current
 
     MqttSettingsError e = validateMqttSettings(next);
     if (e != MqttSettingsError::None) return sendFieldError(response, e);
+    return 0;
+}
+
+int WebApiJson::checkMqttDiscoveryBody(JsonVariantConst body, const MqttDiscoverySettings& current,
+                                       MqttDiscoverySettings& next, String& response) {
+    next = current;
+    if (!body.is<JsonObjectConst>() || !body["mqtt"].is<JsonObjectConst>()) {
+        return sendError(response, 400, "Invalid request");
+    }
+    JsonObjectConst obj = body["mqtt"].as<JsonObjectConst>();
+    JsonVariantConst v = obj["ha_discovery"];
+    if (!v.isUnbound()) {
+        if (!v.is<bool>()) return sendError(response, 400, "Invalid request");
+        next.enabled = v.as<bool>();
+    }
+    v = obj["ha_prefix"];
+    if (!v.isUnbound()) {
+        if (!v.is<const char*>() || !validDiscoveryPrefix(v.as<const char*>())) {
+            return sendStateError(response, "Invalid discovery prefix", "ha_prefix");
+        }
+        next.prefix = v.as<const char*>();
+    }
     return 0;
 }
 

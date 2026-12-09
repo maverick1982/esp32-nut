@@ -17,6 +17,10 @@ interface Broker {
   // US-169
   publish_state?: boolean;
   state_interval?: number;
+  // US-170
+  ha_discovery?: boolean;
+  ha_prefix?: string;
+  default_ha_prefix?: string;
 }
 
 interface Status {
@@ -33,6 +37,8 @@ interface Status {
   ups_available?: boolean;
   state_status?: string;
   state_vars?: number;
+  // US-170: entities published under the current prefix
+  ha_entities?: number;
 }
 
 interface Mock {
@@ -52,11 +58,12 @@ function newMock(): Mock {
     mqtt: {
       host: '', port: 1883, username: '', has_password: false, base_topic: DEFAULT_BASE, default_base_topic: DEFAULT_BASE,
       publish_state: false, state_interval: 30,
+      ha_discovery: false, ha_prefix: 'homeassistant', default_ha_prefix: 'homeassistant',
     },
     status: {
       state: 'idle', idle_reason: 'not_configured', broker: '', client_id: 'ESP32-S3-A1B2C3',
       published: 0, failed: 0, error: '', uses: [],
-      state_last_s: null, ups_available: true, state_status: '', state_vars: 0,
+      state_last_s: null, ups_available: true, state_status: '', state_vars: 0, ha_entities: 0,
     },
     posts: [],
     answers: [],
@@ -71,7 +78,8 @@ async function routeMqtt(page: Page, mock: Mock): Promise<void> {
     if (req.method() === 'GET') {
       const json = {
         mqtt: mock.mqtt, status: mock.status,
-        limits: { host_max: 63, topic_max: 64, user_max: 64, password_max: 64, state_interval_min: 10, state_interval_max: 3600 },
+        limits: { host_max: 63, topic_max: 64, user_max: 64, password_max: 64, state_interval_min: 10, state_interval_max: 3600,
+          ha_prefix_max: 64 },
       };
       mock.answers.push(json);
       return route.fulfill({ json, headers: { 'Cache-Control': 'no-store' } });
@@ -91,9 +99,14 @@ async function routeMqtt(page: Page, mock: Mock): Promise<void> {
         has_password: m.remove_password === true ? false : (hadPassword || (typeof m.password === 'string' && m.password !== '')),
         publish_state: m.publish_state ?? mock.mqtt.publish_state,
         state_interval: m.state_interval ?? mock.mqtt.state_interval,
+        ha_discovery: m.ha_discovery ?? mock.mqtt.ha_discovery,
+        ha_prefix: m.ha_prefix ?? mock.mqtt.ha_prefix,
       };
-      // US-169: switching the UPS state on starts the client, which connects
-      const uses = mock.status.uses.filter(u => u !== 'state').concat(mock.mqtt.publish_state ? ['state'] : []);
+      // US-169: switching the UPS state on starts the client, which connects; US-170: the
+      // discovery is a use only with the UPS state on
+      const uses = mock.status.uses.filter(u => u !== 'state' && u !== 'discovery')
+        .concat(mock.mqtt.publish_state ? ['state'] : [])
+        .concat(mock.mqtt.publish_state && mock.mqtt.ha_discovery ? ['discovery'] : []);
       const running = uses.length > 0;
       mock.status = {
         ...mock.status,
@@ -148,8 +161,9 @@ test.describe('MQTT tab (US-168)', () => {
     await expect(page.locator('#mqtt-password-state')).toHaveText('No password set.');
     await expect(page.locator('#mqtt-client-id')).toHaveText('ESP32-S3-A1B2C3');
     await expect(page.locator('#mqtt-broker')).toHaveText('—');
-    // No general on/off switch in the tab: the only switch is the UPS state use (US-169)
-    await expect(page.locator('#content-mqtt input[type="checkbox"]:not(#mqtt-state-on)')).toHaveCount(0);
+    // No general on/off switch in the tab: the only switches are the UPS state use (US-169)
+    // and the Home Assistant discovery (US-170)
+    await expect(page.locator('#content-mqtt input[type="checkbox"]:not(#mqtt-state-on):not(#mqtt-ha-on)')).toHaveCount(0);
 
     await page.fill('#mqtt-host', '192.168.1.10');
     await expect(page.locator('#mqtt-host-count')).toHaveText('12/63');
@@ -324,7 +338,10 @@ test.describe('MQTT tab, UPS state (US-169)', () => {
     await page.click('#btn-save-mqtt-state');
 
     await expect(page.locator('#mqtt-state-result')).toContainText('Saved');
-    expect(mock.posts).toEqual([{ mqtt: { publish_state: true, state_interval: 30 } }]);
+    // The UPS state form, with the Home Assistant discovery of the same form (US-170)
+    expect(mock.posts).toEqual([{
+      mqtt: { publish_state: true, state_interval: 30, ha_discovery: false, ha_prefix: 'homeassistant' },
+    }]);
     await expect(page.locator('#mqtt-state-badge .badge-text')).toHaveText('Publishing');
     await expect(page.locator('#mqtt-uses-list')).toContainText('UPS state (below)');
     await expect(page.locator('#mqtt-uses-list')).not.toContainText('Logs');
@@ -450,6 +467,138 @@ test.describe('MQTT tab, UPS state (US-169)', () => {
     await openMqtt(page);
     await page.locator('#mqtt-state-section').scrollIntoViewIfNeeded();
     await expect(page.locator('#btn-save-mqtt-state')).toBeVisible();
+    const spill = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(spill).toBeLessThanOrEqual(0);
+  });
+});
+
+// US-170: Home Assistant discovery, in the UPS state form and saved with it
+test.describe('MQTT tab, Home Assistant discovery (US-170)', () => {
+  let mock: Mock;
+
+  test.beforeEach(async ({ page }) => {
+    await serveIndex(page);
+    mock = newMock();
+    await routeMqtt(page, mock);
+  });
+
+  function stateOn(): void {
+    configured(mock);
+    mock.mqtt = { ...mock.mqtt, publish_state: true };
+    mock.status = { ...mock.status, state: 'connected', idle_reason: '', uses: ['state'], state_last_s: 3,
+      ups_available: true, state_status: 'OL', state_vars: 36 };
+  }
+
+  test('turns the discovery on with the default prefix: the POST carries the form', async ({ page }) => {
+    stateOn();
+    await openMqtt(page);
+    await expect(page.locator('#mqtt-ha-on')).not.toBeChecked();
+    await expect(page.locator('#mqtt-ha-on')).toBeEnabled();
+    await expect(page.locator('#mqtt-ha-prefix')).toHaveValue('homeassistant');
+    await expect(page.locator('#mqtt-ha-needs-state')).toBeHidden();
+    await expect(page.locator('#mqtt-topic-ha')).toHaveText('homeassistant/sensor/ESP32-S3-A1B2C3/…/config');
+    await expect(page.locator('#mqtt-topic-ha-sub')).toHaveText('Home Assistant discovery off');
+
+    await page.locator('#mqtt-ha-row .switch').click();
+    await expect(page.locator('#mqtt-ha-on-state')).toHaveText('On');
+    mock.status = { ...mock.status, ha_entities: 9 };
+    await page.click('#btn-save-mqtt-state');
+
+    await expect(page.locator('#mqtt-state-result')).toContainText('Saved');
+    expect(mock.posts).toEqual([{
+      mqtt: { publish_state: true, state_interval: 30, ha_discovery: true, ha_prefix: 'homeassistant' },
+    }]);
+    await expect(page.locator('#mqtt-topic-ha-sub')).toHaveText('9 entities published');
+    await expect(page.locator('#mqtt-uses-list')).toContainText('Home Assistant discovery (below)');
+  });
+
+  test('needs the UPS state: disabled with the note, enabled once the state is on in the form', async ({ page }) => {
+    configured(mock);
+    await openMqtt(page);
+    await expect(page.locator('#mqtt-ha-on')).toBeDisabled();
+    await expect(page.locator('#mqtt-ha-prefix')).toBeDisabled();
+    await expect(page.locator('#mqtt-ha-needs-state')).toBeVisible();
+    await page.locator('#mqtt-state-row .switch').click();
+    await expect(page.locator('#mqtt-ha-on')).toBeEnabled();
+    await expect(page.locator('#mqtt-ha-prefix')).toBeEnabled();
+    await expect(page.locator('#mqtt-ha-needs-state')).toBeHidden();
+  });
+
+  test('the UPS state turned off: the POST leaves the discovery fields to the firmware', async ({ page }) => {
+    stateOn();
+    mock.mqtt = { ...mock.mqtt, ha_discovery: true, ha_prefix: 'ha' };
+    await openMqtt(page);
+    await page.locator('#mqtt-state-row .switch').click();
+    await expect(page.locator('#mqtt-ha-prefix')).toBeDisabled();
+    await page.click('#btn-save-mqtt-state');
+    await expect(page.locator('#mqtt-state-result')).toContainText('Saved');
+    expect(mock.posts).toEqual([{ mqtt: { publish_state: false, state_interval: 30 } }]);
+  });
+
+  test('a new prefix follows in the topic row and in the POST', async ({ page }) => {
+    stateOn();
+    mock.mqtt = { ...mock.mqtt, ha_discovery: true };
+    await openMqtt(page);
+    await page.fill('#mqtt-ha-prefix', 'ha/discovery');
+    await expect(page.locator('#mqtt-topic-ha')).toHaveText('ha/discovery/sensor/ESP32-S3-A1B2C3/…/config');
+    await page.click('#btn-save-mqtt-state');
+    await expect(page.locator('#mqtt-state-result')).toContainText('Saved');
+    expect(mock.posts[0].mqtt.ha_prefix).toBe('ha/discovery');
+    expect(mock.posts[0].mqtt.ha_discovery).toBe(true);
+  });
+
+  const long = 'a'.repeat(65);
+  for (const bad of ['', 'ha/#', 'a+b', long]) {
+    test(`prefix "${bad.length > 10 ? '65 characters' : bad}" is refused in the browser, no POST`, async ({ page }) => {
+      stateOn();
+      await openMqtt(page);
+      // maxlength stops typing at 64: the value is set as a paste past the limit would
+      await page.locator('#mqtt-ha-prefix').evaluate((el: HTMLInputElement, v: string) => {
+        el.value = v;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }, bad);
+      await page.click('#btn-save-mqtt-state');
+      await expect(page.locator('#mqtt-state-error-text')).toHaveText(
+        'Discovery prefix must be 1 to 64 characters, without + or #');
+      await expect(page.locator('#f-mqtt-ha-prefix')).toHaveClass(/invalid/);
+      await expect(page.locator('#mqtt-ha-prefix')).toBeFocused();
+      expect(mock.posts).toEqual([]);
+    });
+  }
+
+  test('a 400 of the firmware is shown on the prefix field', async ({ page }) => {
+    stateOn();
+    await openMqtt(page);
+    mock.postStatus = 400;
+    mock.postBody = { error: 'Invalid discovery prefix', field: 'ha_prefix' };
+    await page.fill('#mqtt-ha-prefix', 'ha2');
+    await page.click('#btn-save-mqtt-state');
+    await expect(page.locator('#mqtt-state-error-text')).toHaveText('Invalid discovery prefix');
+    await expect(page.locator('#f-mqtt-ha-prefix')).toHaveClass(/invalid/);
+    await expect(page.locator('#f-mqtt-state-interval')).not.toHaveClass(/invalid/);
+  });
+
+  test('the 10 s refresh leaves switch and prefix as edited', async ({ page }) => {
+    await page.clock.install();
+    stateOn();
+    await openMqtt(page);
+    await page.locator('#mqtt-ha-row .switch').click();
+    await page.fill('#mqtt-ha-prefix', 'ha3');
+    mock.status = { ...mock.status, state_last_s: 13 };
+    await page.clock.runFor(10_000);
+    await expect(page.locator('#mqtt-state-last')).toHaveText('13 s ago');
+    await expect(page.locator('#mqtt-ha-on')).toBeChecked();
+    await expect(page.locator('#mqtt-ha-prefix')).toHaveValue('ha3');
+  });
+
+  test('usable at 390 px: no horizontal scroll', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    stateOn();
+    mock.mqtt = { ...mock.mqtt, ha_discovery: true };
+    mock.status = { ...mock.status, uses: ['state', 'discovery'], ha_entities: 11 };
+    await openMqtt(page);
+    await page.locator('#mqtt-ha-row').scrollIntoViewIfNeeded();
+    await expect(page.locator('#mqtt-ha-prefix')).toBeVisible();
     const spill = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(spill).toBeLessThanOrEqual(0);
   });

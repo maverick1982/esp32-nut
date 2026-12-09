@@ -4,6 +4,8 @@
 #include "MqttRunRule.h"
 #include "MqttTopics.h"
 #include "MqttStateJson.h"
+#include "MqttDiscoveryJson.h"
+#include <new>
 
 static const char* kOnline = "online";
 static const char* kOffline = "offline";
@@ -18,6 +20,8 @@ void MqttConnection::begin(const AppNetworkManager* network) {
     _status.published = 0;
     _status.failed = 0;
     _status.uses = 0;
+    _status.state_published_ms = 0;
+    _status.ha_entities = 0;
 }
 
 void MqttConnection::configure(const MqttSettings& settings) {
@@ -35,7 +39,7 @@ MqttStatus MqttConnection::status() const {
         s = _status;
         configured = mqttConfigured(_latest);
     }
-    s.uses = _uses.load();
+    s.uses = uses();
     s.client_id = _network ? _network->deviceId() : String("");
     if (_running.load()) {
         s.idle_reason = MqttIdleReason::None;
@@ -86,6 +90,60 @@ void MqttConnection::forgetStatePublished() {
     _status.state_published_ms = 0;
 }
 
+uint8_t MqttConnection::uses() const {
+    return (uint8_t)(_uses.load() | (_ha_cleanup.load() ? MQTT_USE_DISCOVERY : 0));
+}
+
+void MqttConnection::postDiscovery(const MqttDiscoveryTarget& target, const MqttDiscoveryDevice& device) {
+    std::lock_guard<std::mutex> lock(_slot_mutex);
+    _ha_device = device;
+    _discovery.want(target);
+    _ha_cleanup.store(_discovery.cleanupPending());
+}
+
+void MqttConnection::sendDiscovery(uint32_t now) {
+    MqttDiscoveryItem item;
+    MqttDiscoveryDevice device;
+    {
+        std::lock_guard<std::mutex> lock(_slot_mutex);
+        if (!_discovery.nextDue(now, item)) {
+            _ha_json.reset();
+            return;
+        }
+        if (!item.remove) device = _ha_device;
+    }
+    const String topic = mqttDiscoveryTopic(item.prefix, item.entity, _client_id);
+    const char* payload = "";
+    size_t len = 0;
+    if (!item.remove) {
+        if (!_ha_json) _ha_json.reset(new (std::nothrow) char[MQTT_DISCOVERY_JSON_MAX]);
+        if (_ha_json) len = formatDiscoveryConfig(device, _base_topic, item.entity, _ha_json.get(), MQTT_DISCOVERY_JSON_MAX);
+        if (len == 0) {
+            // No memory, or a config larger than measured: one line, then again in a second
+            if (!_ha_problem_logged) {
+                _ha_problem_logged = true;
+                AppLogger::log("WARN", "[MQTT] Home Assistant config not published: %s", topic.c_str());
+            }
+            std::lock_guard<std::mutex> lock(_slot_mutex);
+            _discovery.refused(item, now);
+            return;
+        }
+        _ha_problem_logged = false;
+        payload = _ha_json.get();
+    }
+    // Outside the mutex, like the slots. An empty retained payload removes the entity
+    const bool ok = esp_mqtt_client_enqueue(_client, topic.c_str(), payload, (int)len, 1, 1, true) >= 0;
+    std::lock_guard<std::mutex> lock(_slot_mutex);
+    if (ok) {
+        _discovery.sent(item);
+        _published++;
+    } else {
+        _discovery.refused(item, now);
+        _failed++;
+    }
+    _ha_cleanup.store(_discovery.cleanupPending());
+}
+
 void MqttConnection::sendSlots(uint32_t now) {
     MqttSlot slot;
     uint32_t gen;
@@ -128,10 +186,10 @@ bool MqttConnection::announceRestart(uint32_t wait_ms) {
 
 bool MqttConnection::needsPoll() const {
     if (_client) return true;
-    const bool used = _uses.load() != 0;
+    const bool used = uses() != 0;
     std::lock_guard<std::mutex> lock(_mutex);
     // A use waiting for the network keeps the owner task alive (US-169: the UPS state may be
-    // the only use, with no log output to keep it)
+    // the only use, with no log output to keep it; US-170: so may a discovery removal)
     return _has_pending || (used && mqttConfigured(_latest));
 }
 
@@ -157,7 +215,7 @@ void MqttConnection::poll(uint32_t now) {
         }
     }
     if (changed) _start_failed = false;
-    MqttRunAction action = decideMqttRun(mqttConfigured(_active), _uses.load(), networkUp(), _client != nullptr, changed,
+    MqttRunAction action = decideMqttRun(mqttConfigured(_active), uses(), networkUp(), _client != nullptr, changed,
                                          _restarting.load());
     switch (action) {
     case MqttRunAction::Start:
@@ -175,12 +233,16 @@ void MqttConnection::poll(uint32_t now) {
         break;
     }
     if (_client) handleEvents();
-    if (_client && _connected.load()) sendSlots(now);
+    if (_client && _connected.load()) {
+        sendSlots(now);
+        sendDiscovery(now);
+    }
     std::lock_guard<std::mutex> slot_lock(_slot_mutex);
     std::lock_guard<std::mutex> lock(_mutex);
     _status.published = _published;
     _status.failed = _failed;
     _status.state_published_ms = _state_published_ms;
+    _status.ha_entities = _discovery.published();
 }
 
 void MqttConnection::start(uint32_t now) {
@@ -247,6 +309,8 @@ void MqttConnection::stop() {
     _client = nullptr;
     _running.store(false);
     _connected.store(false);
+    // The config buffer of the discovery, if a removal was the last message
+    _ha_json.reset();
     setState(MqttState::Idle, "");
 }
 
@@ -293,6 +357,7 @@ void MqttConnection::handleEvents() {
             // A new session: the retained values go out again (US-169)
             std::lock_guard<std::mutex> lock(_slot_mutex);
             _slots.reconnected();
+            _discovery.reconnected();
         }
     }
 }
