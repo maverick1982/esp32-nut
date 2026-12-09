@@ -6,7 +6,7 @@ epic:
   title: Connettività di Rete e Configurazione
 priority: MEDIUM
 points: 3
-status: TODO
+status: DONE
 body: |
   #### US-170: Autodiscovery di Home Assistant per i sensori dell'UPS pubblicati via MQTT
 
@@ -45,11 +45,14 @@ body: |
     - test nativi per la tabella delle variabili, il JSON delle configurazioni (escape, `unique_id`, disponibilità) e la rimozione;
     - e2e per l'interruttore e il prefisso;
     - build di tutte le schede ok, con lo spazio flash del 4 MB (#93) riportato nella PR.
-  - [ ] **Prova** con un'istanza di Home Assistant (anche in Docker sul PC) e Mosquitto, riportata nella spec:
+  - [x] **Prova** con un'istanza di Home Assistant (anche in Docker sul PC) e Mosquitto, riportata nella spec:
     - dispositivo ed entità creati;
     - valori aggiornati;
     - entità "unavailable" con la scheda spenta;
     - rimozione allo spegnimento della discovery.
+    - **Esito sul broker (2026-12-09, `docs/test-results/US-170/README.md`):** 8 configurazioni per l'Eaton 3S (senza `battery.voltage`, `input.voltage`, `ups.temperature`, che l'UPS non espone), retained QoS 1, JSON valido di 547-699 B, `availability_mode: all` con `availability` e `ups_connected`. Configurazioni di nuovo alla riconnessione del broker; cambio del prefisso con payload vuoti sul vecchio; spegnimento della discovery e poi dello stato con tutte le rimozioni prima di `offline` e del client fermo. 0 invii falliti, `alloc_failed` 0, heap libera 97 688 B con tutto acceso.
+    - **Esito in Home Assistant (2026-12-16, stesso file, sezioni H1-H4):** Home Assistant 2026.12.2 in Docker su WSL2, firmware `c3a1ae4`. Dispositivo `esp32-nut-d2f3b4` (EATON, Eaton 3S, `configuration_url` della scheda) con 8 entità, unità, device class e state class attese, nessun avviso nel log di HA. Valori uguali a NUT e aggiornati a ogni invio. Riavvio dalla Web UI: `offline` e entità "unavailable" in 1 s, valori di nuovo dopo 10 s, `unique_id` invariati. Discovery spenta: dispositivo ed entità rimossi dai registri di HA; riaccesa: di nuovo tutti.
+    - **Riserva accettata dal maintainer:** "unavailable" provato in HA con un riavvio, non togliendo l'alimentazione alla scheda (Last Will dal broker, verificato solo sul broker in US-168) né staccando l'UPS (`ups_connected`, verificato solo sul broker in US-169). Home Assistant reagisce agli stessi topic.
 
   **Assunzioni**
   - **Valore:** secondo `docs/plans/mqtt-support.md` è l'aggiunta principale per chi usa Home Assistant senza l'integrazione NUT.
@@ -60,3 +63,11 @@ body: |
 history:
   - status: TODO
     at: "2026-12-08T13:22:52Z"
+  - status: PLANNED
+    at: "2026-12-09T17:54:27Z"
+  - status: IN PROGRESS
+    at: "2026-12-09T17:56:44Z"
+  - status: REVIEW
+    at: "2026-12-09T19:04:52Z"
+  - status: DONE
+    at: "2026-12-16T18:06:47Z"

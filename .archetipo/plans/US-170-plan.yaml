@@ -1,0 +1,582 @@
+schema: archetipo/plan/v2
+spec_code: US-170
+body: |
+  ---
+  type: plan
+  title: "US-170: Autodiscovery di Home Assistant — Piano di implementazione"
+  description: "Piano di implementazione per US-170"
+  tags: [plan, implementation, US-170, mqtt, home-assistant]
+  ---
+  # US-170: Autodiscovery di Home Assistant per i sensori dell'UPS pubblicati via MQTT — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-09
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 3 | **Bloccata da:** US-169 (DONE)
+
+  **User Story**
+  Come utente di Home Assistant che non usa l'integrazione NUT, voglio che i sensori dell'UPS compaiano da soli in Home Assistant, in modo da non dover scrivere a mano la configurazione YAML di ogni sensore MQTT.
+
+  **Criteri di Accettazione**
+  Vedi la spec US-170: impostazioni, messaggi di configurazione, stato e sensori binari, dispositivo, disponibilità, pubblicazione e rimozione, test e build, prova con Home Assistant.
+
+  ---
+
+  ## Soluzione tecnica
+
+  Terzo uso del client MQTT condiviso, costruito sullo stato di US-169: le entità leggono `<base>/state` e `<base>/status`, che la scheda già pubblica. Nessuna libreria nuova, nessun `#if` per scheda.
+
+  **ADR:**
+  - Rispetta ADR 0012 (esp-mqtt solo dal task `log_out`), ADR 0002 (le variabili arrivano dalla copia di `listVars()` già fatta da `MqttStatePublisher`), ADR 0009 (`/api/mqtt` resta `guarded()`).
+  - Rispetta ADR 0010: la logica (tabella, JSON, coda di invio e rimozione) sta in `lib/MqttCore` con test nativi; gli adattatori stanno in `src/mqtt`. Le variabili nuove si aggiungono come righe della tabella, senza codice speciale.
+  - Aggiorna la descrizione di ADR 0012 (terzo uso, rimozione delle configurazioni), senza cambiare decisioni. Non tocca ADR 0008.
+
+  ### Decisioni prese con il maintainer (2026-12-09)
+
+  - **"Publish UPS state" spento:** la discovery si spegne con lo stato e le configurazioni pubblicate si rimuovono, come spegnendo la discovery. La discovery attiva è `stato acceso && discovery accesa`.
+  - **Prova con Home Assistant:** la fa il reporter della #69 con un firmware di prova (testo del messaggio e `.zip` preparati da noi, pubblicati solo dopo la conferma del maintainer). Noi verifichiamo i messaggi sul broker di prova del notebook.
+
+  ### Topic e payload
+
+  - **Topic di configurazione:** `<prefix>/<component>/<node_id>/<object_id>/config`, con `component` `sensor` o `binary_sensor`, `node_id` = `device_id` della scheda (`ESP32-S3-D2F3B4`), `object_id` dalla tabella (`battery_charge`, …). Il topic non dipende dal topic base: cambiando il topic base le configurazioni si riscrivono sugli stessi topic con i nuovi `state_topic`, senza entità orfane.
+  - **Tabella fissa** (`MqttDiscoveryTable`):
+
+  | Variabile | object_id | Nome | Unità | device_class | state_class |
+  |---|---|---|---|---|---|
+  | `battery.charge` | `battery_charge` | Battery charge | `%` | `battery` | `measurement` |
+  | `battery.runtime` | `battery_runtime` | Battery runtime | `s` | `duration` | `measurement` |
+  | `battery.voltage` | `battery_voltage` | Battery voltage | `V` | `voltage` | `measurement` |
+  | `input.voltage` | `input_voltage` | Input voltage | `V` | `voltage` | `measurement` |
+  | `output.voltage` | `output_voltage` | Output voltage | `V` | `voltage` | `measurement` |
+  | `ups.load` | `load` | Load | `%` | — | `measurement` |
+  | `ups.realpower` | `real_power` | Real power | `W` | `power` | `measurement` |
+  | `ups.temperature` | `temperature` | Temperature | `°C` | `temperature` | `measurement` |
+
+    - Un sensore si pubblica solo se l'UPS espone la variabile (presente nella copia di `listVars()`).
+    - Sempre, con la discovery attiva: sensore `status` (testo, da `<base>/status`) e due `binary_sensor`: `on_battery` (`OB` tra le parole della stringa di stato) e `low_battery` (`LB`, `device_class: battery`, cioè "on" = batteria scarica).
+  - **Configurazione di un sensore** (chiavi complete, non abbreviate, per leggibilità; dimensione misurata nei test, ~600 B):
+    - `name`, `unique_id` = `<device_id>_<object_id>` (stabile dopo riavvio e OTA), `has_entity_name: true`, `state_topic` `<base>/state`, `value_template` `{{ value_json['battery.charge'] }}` (le chiavi con il punto vanno tra parentesi quadre), `unit_of_measurement`, `device_class`, `state_class`;
+    - `availability`: `[{topic: <base>/availability, payload_available: online, payload_not_available: offline}, {topic: <base>/ups_connected, payload_available: "true", payload_not_available: "false"}]` con `availability_mode: all`;
+    - `device`: `identifiers: [<device_id>]`, `name` (nome host della pagina Network, US-113), `manufacturer`/`model` da `device.mfr`/`device.model`, altrimenti `ups.mfr`/`ups.model` (chiave omessa se mancano tutte e due), `sw_version` = `FIRMWARE_VERSION`, `configuration_url` = `http://<ip>/`.
+    - Stringhe con escape JSON (il nome host e il modello vengono dall'utente e dall'UPS): il writer JSON di `MqttStateJson.cpp` diventa condiviso (refactoring, commit separato).
+    - `object_id` / `default_entity_id`: da verificare nella documentazione corrente di Home Assistant (MQTT discovery) prima di scriverli; senza, l'entity_id viene da nome del dispositivo + nome dell'entità.
+  - **Rimozione:** payload vuoto, retained, sul topic di configurazione.
+
+  ### Moduli e file
+
+  - **`lib/MqttCore` (puro, test in `test_mqtt_core`):**
+    - `MqttJsonWriter.h` (refactoring): il writer con escape oggi privato in `MqttStateJson.cpp`.
+    - `MqttDiscoverySettings.h`: `{enabled, prefix}`, predefiniti spento e `homeassistant`; prefisso valido come il topic base (`validBaseTopic`); `sanitize`; riga dell'avviso `mqttDiscoveryChangeLine(old, new, who)`: `[MQTT] Home Assistant discovery enabled by 'admin': prefix homeassistant`, `... disabled by 'admin'`, `[MQTT] Home Assistant discovery prefix changed by 'admin': a -> b`.
+    - `MqttDiscoveryTable.h/.cpp`: righe della tabella più `status`, `on_battery`, `low_battery`; `MQTT_DISCOVERY_ENTITIES` (11); `mqttDiscoveryMask(values)` (bit per entità presente); `mqttDiscoveryDevice(identity, values)` (produttore e modello con il ripiego); topic `mqttDiscoveryTopic(prefix, entity, node_id)`.
+    - `MqttDiscoveryJson.h/.cpp`: `formatDiscoveryConfig(device, base, entity, out, cap)`, 0 se non entra (mai troncato); `MQTT_DISCOVERY_JSON_MAX` (1024, fissato dopo la misura) con `static_assert` rispetto a `MQTT_OUT_BUFFER_SIZE`.
+    - `MqttDiscoveryQueue.h`: cosa inviare, senza lock (il lock lo mette la connessione).
+      - `want(target)` con `{active, prefix, mask, device fingerprint}`: configurazioni da inviare per ogni entità voluta; rimozioni per le entità pubblicate e non più volute (prefisso diverso o discovery spenta → tutte quelle pubblicate con il prefisso vecchio; insieme cambiato → solo quelle uscite).
+      - `reconnected()`: di nuovo tutte le configurazioni volute (le rimozioni in sospeso restano).
+      - `nextDue(now, item)`, `sent(item)`, `refused(item, now)` con nuovo tentativo dopo 1 s, generazione che non si azzera (lezione di US-169: un invio in volo non deve segnare come inviato un elemento cambiato).
+      - `cleanupPending()`: vero finché resta una rimozione da inviare.
+    - `MqttRunRule.h`: `MQTT_USE_DISCOVERY = 4`.
+  - **`src/mqtt/mqtt_connection.*`:**
+    - `postDiscovery(const MqttDiscoveryTarget&, const MqttDiscoveryDevice&)` da qualsiasi task, sotto `_slot_mutex`.
+    - In `poll()`, dopo le caselle dello stato, al massimo un elemento per giro: copia sotto mutex, costruisce il JSON in un buffer allocato al primo uso (liberato quando la coda è vuota e la discovery è spenta), `esp_mqtt_client_enqueue(topic, json, len, 1, retain 1, store true)`; payload vuoto per le rimozioni. L'outbox (4096 B) tiene pochi messaggi: quelli rifiutati si ritentano dopo 1 s.
+    - Rimozioni in sospeso: la connessione tiene acceso il bit `MQTT_USE_DISCOVERY` finché `cleanupPending()`, così il client non si ferma prima di aver rimosso le entità quando si spegne l'ultimo uso. Limite accettato: se la scheda si riavvia prima di raggiungere il broker, le rimozioni in sospeso si perdono (le entità si cancellano a mano in Home Assistant).
+    - `MqttStatus.ha_entities`: entità pubblicate (per la Web UI).
+  - **`src/mqtt/mqtt_discovery_publisher.*` (adattatore, loopTask):**
+    - `begin(connection, identity source)` con nome host, IP e `device_id` da `AppNetworkManager` e `FIRMWARE_VERSION`.
+    - `configure(discovery settings, state enabled)`: attiva = entrambi accesi; `setUse(MQTT_USE_DISCOVERY, attiva)` e `postDiscovery` con `active=false` allo spegnimento.
+    - `stateValues(values)`: chiamato da `MqttStatePublisher` dopo ogni copia delle variabili (osservatore iniettato, `IMqttStateObserver`), calcola maschera e dispositivo e chiama `postDiscovery` solo quando cambiano (o cambia IP, nome host o prefisso).
+  - **Configurazione e API:**
+    - `MqttSettingsStore`: `loadDiscovery()`/`saveDiscovery()` nel namespace `mqtt`, chiavi `ha_on`, `ha_pfx`.
+    - `WebApiJson::mqttJson()`: `mqtt.ha_discovery`, `mqtt.ha_prefix`, `mqtt.default_ha_prefix`, `limits.ha_prefix_max`, `status.ha_entities`, `uses` con `"discovery"`.
+    - `checkMqttBody()`: `ha_discovery` booleano, altrimenti "Invalid request"; `ha_prefix` stringa valida, altrimenti `{"error":"Invalid discovery prefix","field":"ha_prefix"}`; campi assenti invariati. L'API accetta `ha_discovery` anche con lo stato spento (salvata, non attiva): l'interruttore della Web UI è disattivato.
+    - `handleSetMqtt`: salva, avviso con `logNotice()`, `discovery_publisher.configure(...)` anche quando cambia solo lo stato; con la discovery attiva `LogDispatcher::start()`.
+  - **`src/core/main.cpp`:** carica le impostazioni, `begin`/`configure` del publisher, osservatore passato a `MqttStatePublisher`, `setMqtt` con il publisher della discovery.
+
+  ### Concorrenza
+
+  - Il task USB non vede MQTT. Il loopTask non chiama esp-mqtt e non aspetta il broker: `postDiscovery` copia sotto `_slot_mutex`.
+  - Le variabili non si rileggono: la discovery usa la copia di `MqttStatePublisher` (nessun lock dei dati in più).
+  - Solo `log_out` costruisce e invia i JSON (ADR 0012); lo stack di `log_out` si controlla sul campo (oggi 3236 B liberi).
+
+  ### Web UI
+
+  - Nella sezione "UPS state" della scheda MQTT, dentro lo stesso form (stesso "Save UPS state"): riga con l'interruttore "Home Assistant discovery" e il campo "Discovery prefix" (predefinito `homeassistant`, suggerimento sulle regole). Con "Publish UPS state" spento (anche solo nel form) interruttore e campo sono disattivati, con una nota.
+  - Nei topic in sola lettura, una riga "Discovery" con `<prefix>/sensor/<device_id>/…/config` e il numero di entità pubblicate (`ha_entities`).
+  - Il POST di "Save UPS state" porta anche `ha_discovery` e `ha_prefix`; validazione nel browser con le regole del firmware; un 400 con `field: "ha_prefix"` compare sul campo.
+  - Nessun mockup: si aggiungono due campi a un form esistente (trigger dei mockup non soddisfatti).
+  - Dopo ogni modifica in `data/www/`: `python scripts/embed_web.py`.
+
+  ### Memoria
+
+  - Nessuna copia dei JSON di configurazione: si costruiscono al momento dell'invio da un descrittore piccolo (prefisso, maschera, dispositivo). Buffer di `MQTT_DISCOVERY_JSON_MAX` solo mentre ci sono elementi da inviare.
+
+  ---
+
+  ## Strategia di test
+
+  TDD: tabella, JSON e coda in `MqttCore` con test nativi scritti prima del codice. Gli adattatori (esp-mqtt, NVS, rete) si verificano con la build e la prova sul broker.
+
+  - **`test_mqtt_core`:**
+    - impostazioni: predefiniti, prefisso valido/non valido (vuoto, `+`, `#`, 65 caratteri, caratteri di controllo), riga dell'avviso;
+    - tabella: maschera con un sottoinsieme di variabili, entità sempre presenti, produttore e modello con il ripiego su `ups.*` e chiave omessa senza nessuno dei due;
+    - JSON: parsing con ArduinoJson, `unique_id` stabile, `availability` con i due topic e `availability_mode: all`, `value_template` con la chiave tra parentesi quadre, template dei sensori binari, escape di nome host e modello con `"` e `\`, 0 quando non entra;
+    - coda: accensione, riconnessione, cambio della maschera (rimozione solo delle uscite), cambio del prefisso (rimozione con il prefisso vecchio, configurazioni con il nuovo), spegnimento, invio rifiutato, invio in volo attraverso un cambio, `cleanupPending()`.
+  - **`test_record_replay`:** per ogni fixture nativa, ogni configurazione entra in `MQTT_DISCOVERY_JSON_MAX` ed è JSON valido; misura del caso più grande.
+  - **`test_web_api`:** campi nuovi di `mqttJson()` e `checkMqttBody()` (prefisso non valido con `field`, tipo sbagliato, campi assenti invariati, `ha_entities`).
+  - **Build:** tutte e quattro le schede; dimensione del firmware e margine sullo slot di 4 MB (#93) per la PR unica.
+  - **Prova sul broker** (dopo un sì esplicito): `mosquitto_sub -t 'homeassistant/#' -v` sul notebook: configurazioni retained alla connessione, rimozione allo spegnimento della discovery e dello stato, cambio del prefisso.
+  - **Prova con Home Assistant:** il reporter della #69 con il firmware di prova (messaggio approvato dal maintainer).
+
+  ### Test E2E — Simulazione utente
+
+  **Framework:** Playwright (`e2e/mqtt.spec.ts`, `serveIndex`, API mockate con `page.route`).
+  **Video demo:** il cuore della Dimostrazione è in Home Assistant, non nella Web UI; registrazione disattivata nella config, decisione ad `archetipo-review`.
+
+  | Scenario | Flusso utente |
+  |---|---|
+  | Accende la discovery | stato acceso, accende "Home Assistant discovery" con il prefisso predefinito, salva → il POST porta `publish_state`, `state_interval`, `ha_discovery: true`, `ha_prefix: "homeassistant"`; la riga "Discovery" dei topic mostra `homeassistant/sensor/<device_id>/…/config` e le entità |
+  | Dipende dallo stato | con "Publish UPS state" spento interruttore e prefisso sono disattivati con la nota; accendendo lo stato nel form si attivano |
+  | Validazione del prefisso | vuoto, `ha/#`, `a+b`, 65 caratteri: messaggio chiaro e nessun POST; un 400 con `field: "ha_prefix"` compare sul campo |
+  | Refresh | il refresh di 10 s non sovrascrive interruttore e prefisso modificati |
+  | Smartphone | 390×844: nessuno scroll orizzontale |
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-12-09_
+tasks:
+  - id: TASK-01
+    title: 'Refactoring: writer JSON con escape condiviso in MqttCore (MqttJsonWriter.h)'
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** riusare l'escape JSON di `MqttStateJson.cpp` per le configurazioni della discovery, senza duplicarlo. Refactoring puro, commit separato (ADR 0010).
+
+      **Leggi:** `lib/MqttCore/src/MqttStateJson.cpp` (classe `JsonWriter`), `test/test_mqtt_core/test_main.cpp` (test del JSON dello stato).
+
+      **Passi:**
+      1. Sposta `JsonWriter` in `lib/MqttCore/src/MqttJsonWriter.h` (`class MqttJsonWriter`), stessa interfaccia; `MqttStateJson.cpp` lo include.
+      2. Nessun cambio di comportamento: i test esistenti del JSON dello stato restano verdi senza modifiche.
+
+      **Verifica:** `pio test -e native -f test_mqtt_core` e `-f test_record_replay` verdi.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - lib/MqttCore/src/MqttJsonWriter.h — nuovo, writer con escape
+      - lib/MqttCore/src/MqttStateJson.cpp — usa il writer condiviso
+
+      ## Criteri di Completamento
+      - [ ] Nessuna logica di escape duplicata
+      - [ ] Test di `test_mqtt_core` e `test_record_replay` verdi senza modifiche ai test
+    ref: TASK-01
+  - id: TASK-02
+    title: Impostazioni della discovery, prefisso e riga dell'avviso in MqttCore
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** impostazioni pure della discovery con validazione e testo dell'avviso, come `MqttStateSettings.h`.
+
+      **Leggi:** `lib/MqttCore/src/MqttStateSettings.h`, `lib/MqttCore/src/MqttSettings.h` (`validBaseTopic`), `lib/MqttCore/src/MqttRunRule.h`.
+
+      **Passi (TDD):**
+      1. Test in `test_mqtt_core`: predefiniti (spento, `homeassistant`); prefisso valido; non validi vuoto, `ha/#`, `a+b`, 65 caratteri, carattere di controllo; `sanitize` riporta un prefisso non valido al predefinito; `mqttDiscoveryChangeLine` per accensione, spegnimento, cambio del prefisso, nessun cambio (""). Falliscono.
+      2. `lib/MqttCore/src/MqttDiscoverySettings.h`: `struct MqttDiscoverySettings { bool enabled; String prefix; }`, `mqttDiscoveryDefaults()`, `validDiscoveryPrefix()` (= `validBaseTopic`), `sanitize()`, `mqttDiscoveryChangeLine()`.
+      3. `MqttRunRule.h`: `MQTT_USE_DISCOVERY = 4`, commento aggiornato.
+
+      **Verifica:** `pio test -e native -f test_mqtt_core` verde.
+
+      **Bloccanti:** TASK-01.
+
+      ## File Coinvolti
+      - lib/MqttCore/src/MqttDiscoverySettings.h — nuovo
+      - lib/MqttCore/src/MqttRunRule.h — terzo uso
+      - test/test_mqtt_core/test_main.cpp — test nuovi
+
+      ## Criteri di Completamento
+      - [ ] Prefisso validato con la stessa regola del topic base
+      - [ ] Testi dell'avviso coperti dai test
+    ref: TASK-02
+  - id: TASK-03
+    title: Tabella delle entità, maschera e dispositivo (produttore e modello con il ripiego)
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** una tabella fissa estendibile con righe, la maschera delle entità presenti e i dati del dispositivo, senza codice speciale per variabile.
+
+      **Leggi:** `lib/MqttCore/src/MqttStateJson.h` (`MqttStateValue`), la tabella del piano.
+
+      **Passi (TDD):**
+      1. Test: maschera con solo `battery.charge` e `ups.load` → quei due sensori più `status`, `on_battery`, `low_battery`; maschera con tutte le otto variabili; dispositivo con `device.mfr`/`device.model`, con solo `ups.mfr`/`ups.model`, senza nessuno dei due (campi vuoti); topic `homeassistant/sensor/ESP32-S3-D2F3B4/battery_charge/config` e `.../binary_sensor/.../on_battery/config`. Falliscono.
+      2. `lib/MqttCore/src/MqttDiscoveryTable.h/.cpp`: `struct MqttDiscoveryEntity { const char* component; const char* object_id; const char* name; const char* var; /* nullptr per status e binari */ const char* unit; const char* device_class; const char* state_class; }`, array delle 11 entità; `mqttDiscoveryMask(values, n)`; `struct MqttDiscoveryIdentity { String device_id; String name; String url; String sw; }`, `struct MqttDiscoveryDevice` (identità più `mfr`, `model`); `mqttDiscoveryDevice(identity, values, n)`; `mqttDiscoveryTopic(prefix, entity, node_id)`.
+
+      **Verifica:** `pio test -e native -f test_mqtt_core` verde.
+
+      **Bloccanti:** TASK-02.
+
+      ## File Coinvolti
+      - lib/MqttCore/src/MqttDiscoveryTable.h — nuovo
+      - lib/MqttCore/src/MqttDiscoveryTable.cpp — nuovo
+      - test/test_mqtt_core/test_main.cpp — test nuovi
+
+      ## Criteri di Completamento
+      - [ ] Le otto variabili della spec, `status`, `on_battery`, `low_battery` nella tabella
+      - [ ] Ripiego `device.*` → `ups.*` coperto dai test
+    ref: TASK-03
+  - id: TASK-04
+    title: JSON delle configurazioni e misura sulle fixture
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** il payload di configurazione di ogni entità, mai troncato, con la dimensione fissata da una misura.
+
+      **Leggi:** `lib/MqttCore/src/MqttStateJson.h/.cpp` (`MQTT_OUT_BUFFER_SIZE`, `static_assert`), `lib/MqttCore/src/MqttJsonWriter.h`, `test/test_record_replay/test_main.cpp` (`test_mqtt_state_json_fits_every_fixture`). Prima di scrivere `object_id`/`default_entity_id`, verifica nella documentazione corrente di Home Assistant (MQTT discovery) quali chiavi sono supportate e quali deprecate; annota la fonte nel commento.
+
+      **Passi (TDD):**
+      1. Test in `test_mqtt_core` (parsing con ArduinoJson): sensore con `name`, `unique_id` `<device_id>_<object_id>`, `has_entity_name`, `state_topic` `<base>/state`, `value_template` `{{ value_json['battery.charge'] }}`, unità, classi; `availability` con i due topic e i payload, `availability_mode: all`; `device` con `identifiers`, `name`, `manufacturer`, `model`, `sw_version`, `configuration_url` (chiavi omesse se vuote); `status` su `<base>/status`; binari con il template di `OB`/`LB` e `device_class: battery` per `low_battery`; escape di `"` e `\` in nome host e modello; 0 e buffer vuoto quando non entra. Falliscono.
+      2. `lib/MqttCore/src/MqttDiscoveryJson.h/.cpp`: `formatDiscoveryConfig(device, base, entity, out, cap)`; `MQTT_DISCOVERY_JSON_MAX` con `static_assert(MQTT_DISCOVERY_JSON_MAX + 128 <= MQTT_OUT_BUFFER_SIZE)` (topic e intestazione).
+      3. In `test_record_replay`: per ogni fixture, ogni entità della maschera dà un JSON che entra in `MQTT_DISCOVERY_JSON_MAX` ed è valido; `TEST_MESSAGE` con il più grande. Fissa la costante con margine sulla misura (nome host di 63 caratteri, topic base di 64).
+
+      **Verifica:** `pio test -e native -f test_mqtt_core -f test_record_replay` verde.
+
+      **Bloccanti:** TASK-03.
+
+      ## File Coinvolti
+      - lib/MqttCore/src/MqttDiscoveryJson.h — nuovo
+      - lib/MqttCore/src/MqttDiscoveryJson.cpp — nuovo
+      - test/test_mqtt_core/test_main.cpp — test nuovi
+      - test/test_record_replay/test_main.cpp — misura sulle fixture
+
+      ## Criteri di Completamento
+      - [ ] JSON valido per ogni entità e ogni fixture, mai troncato
+      - [ ] Misura riportata nel commento della costante
+      - [ ] Chiavi verificate sulla documentazione di Home Assistant
+    ref: TASK-04
+  - id: TASK-05
+    title: Coda di invio e rimozione delle configurazioni (MqttDiscoveryQueue)
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** decidere in logica pura quali configurazioni inviare e quali rimuovere, alla connessione e a ogni cambio, senza entità orfane.
+
+      **Leggi:** `lib/MqttCore/src/MqttRetainedSlots.h` (generazioni, `refused`, `reconnected`, lezione dell'invio in volo).
+
+      **Passi (TDD):**
+      1. Test:
+         - `want({active, prefix, mask, fingerprint})` → tutte le entità della maschera dovute come configurazione;
+         - `sent` le pulisce; `reconnected()` le rimette dovute;
+         - maschera ridotta → rimozione solo delle entità uscite, nessun reinvio delle altre se il fingerprint non cambia;
+         - fingerprint cambiato (modello, nome host, IP, topic base) → reinvio di tutte;
+         - prefisso cambiato → rimozioni con il prefisso vecchio per le entità pubblicate, configurazioni con il nuovo;
+         - `active=false` → rimozioni di tutte le pubblicate, poi `cleanupPending()` falso;
+         - `refused` → nuovo tentativo dopo 1 s (wrap di millis compreso);
+         - invio in volo attraverso un cambio: `sent` con la generazione vecchia non pulisce l'elemento nuovo.
+
+         Falliscono.
+      2. `lib/MqttCore/src/MqttDiscoveryQueue.h`: `struct MqttDiscoveryTarget`, `struct MqttDiscoveryItem { String prefix; uint8_t entity; bool remove; uint32_t gen; }`, classe con `want`, `reconnected`, `nextDue`, `sent`, `refused`, `cleanupPending`, `published()` (conteggio per `ha_entities`). Nessun lock.
+
+      **Verifica:** `pio test -e native -f test_mqtt_core` verde.
+
+      **Bloccanti:** TASK-03.
+
+      ## File Coinvolti
+      - lib/MqttCore/src/MqttDiscoveryQueue.h — nuovo
+      - test/test_mqtt_core/test_main.cpp — test nuovi
+
+      ## Criteri di Completamento
+      - [ ] Rimozione allo spegnimento, al cambio del prefisso e all'uscita di una variabile coperta dai test
+      - [ ] Nessun reinvio superfluo senza cambi
+    ref: TASK-05
+  - id: TASK-06
+    title: 'MqttConnection: invio della discovery dal task log_out e rimozioni che tengono vivo il client'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-04
+      - TASK-05
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** il loopTask consegna il descrittore; il task `log_out` costruisce e invia i JSON uno per giro, ripete alla riconnessione e non si ferma con rimozioni in sospeso.
+
+      **Leggi:** `src/mqtt/mqtt_connection.h/.cpp` (`post`, `sendSlots`, `handleEvents`, `poll`, `needsPoll`, ordine dei lock `_slot_mutex` → `_mutex`), `lib/MqttCore/src/MqttStatus.h`.
+
+      **Passi:**
+      1. `postDiscovery(target, device)` sotto `_slot_mutex` (coda e descrittore come membri).
+      2. In `poll()`, da connesso e dopo `sendSlots`: un elemento per giro; copia di elemento, descrittore e topic base sotto mutex; JSON in un buffer allocato al primo uso con `new (std::nothrow)` (riga WARN una volta se manca memoria) e liberato quando la coda è vuota e la discovery è spenta; `esp_mqtt_client_enqueue(topic, payload, len, 1, 1, true)` fuori dal mutex; esito con `sent`/`refused` e contatori.
+      3. A ogni nuova connessione `_discovery.reconnected()` accanto a `_slots.reconnected()`.
+      4. Bit `MQTT_USE_DISCOVERY`: acceso dal publisher con la discovery attiva; la connessione lo tiene acceso finché `cleanupPending()`, poi lo spegne se la discovery non è attiva (nessuna corsa con il publisher: documenta chi scrive il bit).
+      5. `MqttStatus.ha_entities` = entità pubblicate.
+
+      **Verifica:** build `esp32-s3-standard` ok; test nativi di `test_mqtt_core` verdi. Il comportamento reale si verifica sul broker (TASK-13). Test nativo non pratico per l'adattatore esp-mqtt (ADR 0010).
+
+      **Bloccanti:** TASK-04, TASK-05.
+
+      ## File Coinvolti
+      - src/mqtt/mqtt_connection.h — interfaccia e membri
+      - src/mqtt/mqtt_connection.cpp — invio, riconnessione, bit di pulizia
+      - lib/MqttCore/src/MqttStatus.h — ha_entities
+
+      ## Criteri di Completamento
+      - [ ] Nessuna chiamata a esp-mqtt fuori dal task log_out
+      - [ ] Il mutex non è tenuto durante l'enqueue
+      - [ ] Rimozioni inviate anche quando si spegne l'ultimo uso
+    ref: TASK-06
+  - id: TASK-07
+    title: Publisher della discovery, osservatore dello stato, NVS e collegamento in main
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-06
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** dal loopTask, calcolare il descrittore a ogni copia delle variabili dello stato e consegnarlo solo quando cambia; impostazioni in NVS e all'avvio.
+
+      **Leggi:** `src/mqtt/mqtt_state_publisher.h/.cpp`, `src/core/mqtt_settings_store.h/.cpp`, `src/core/main.cpp` (boot di MQTT, `boot_log_task`), `include/network/network_manager.h` (`hostname()`, `localIP()`), `src/core/device_id` o `DeviceId.h`.
+
+      **Passi:**
+      1. `lib/MqttCore/src/IMqttStateObserver.h`: `virtual void stateValues(const MqttStateValue* values, size_t n) = 0;`. `MqttStatePublisher::begin` accetta un osservatore facoltativo e lo chiama in `publishValues()` dopo la copia (anche quando il JSON è troppo grande).
+      2. `src/mqtt/mqtt_discovery_publisher.h/.cpp`: `begin(connection, network, version)`; `configure(discovery, state_enabled)` (attiva = entrambi; `setUse(MQTT_USE_DISCOVERY, attiva)`; allo spegnimento `postDiscovery` con `active=false`); `stateValues()` calcola maschera, dispositivo e fingerprint con l'identità corrente e consegna solo se cambiano; `settings()`.
+      3. `MqttStatePublisher::configure()` resta com'è; la web e il boot chiamano anche `discovery_publisher.configure(discovery, state.enabled)` quando cambia lo stato.
+      4. `MqttSettingsStore`: `loadDiscovery()`/`saveDiscovery()`, chiavi `ha_on`, `ha_pfx`, lette con `isKey()` e passate da `sanitize`.
+      5. `main.cpp`: carica le impostazioni, `begin`/`configure`, osservatore passato allo state publisher, `boot_log_task` invariato (la discovery non è attiva senza lo stato).
+
+      **Verifica:** build `esp32-s3-standard` ok; suite nativa delle parti toccate verde.
+
+      **Bloccanti:** TASK-06.
+
+      ## File Coinvolti
+      - lib/MqttCore/src/IMqttStateObserver.h — nuovo
+      - src/mqtt/mqtt_state_publisher.h — osservatore
+      - src/mqtt/mqtt_state_publisher.cpp — chiamata all'osservatore
+      - src/mqtt/mqtt_discovery_publisher.h — nuovo
+      - src/mqtt/mqtt_discovery_publisher.cpp — nuovo
+      - src/core/mqtt_settings_store.h — load/save della discovery
+      - src/core/mqtt_settings_store.cpp — chiavi ha_on, ha_pfx
+      - src/core/main.cpp — collegamento
+
+      ## Criteri di Completamento
+      - [ ] Nessuna seconda lettura delle variabili
+      - [ ] Descrittore consegnato solo ai cambi
+      - [ ] Impostazioni ricaricate dopo un riavvio
+    ref: TASK-07
+  - id: TASK-08
+    title: 'API /api/mqtt: campi della discovery, validazione e avviso nel System Log'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-07
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** leggere e salvare la discovery dalla Web UI, con lo stesso stile di `publish_state`.
+
+      **Leggi:** `lib/WebApi/src/WebApiJson.h/.cpp` (`MqttStateView`, `mqttJson`, `checkMqttBody`, `hasBrokerField`), `src/network/web_config_server.cpp` (GET/POST `/api/mqtt`), `include/network/web_config_server.h` (`setMqtt`), `test/test_web_api/test_main.cpp` (helper `checkMqtt`, `mqttStateOff`).
+
+      **Passi (TDD):**
+      1. Test in `test_web_api`: GET con `ha_discovery`, `ha_prefix`, `default_ha_prefix`, `limits.ha_prefix_max`, `status.ha_entities`, `uses` con `"discovery"`; POST con solo i campi della discovery; prefisso non valido → 400 `{"error":"Invalid discovery prefix","field":"ha_prefix"}`; `ha_discovery` non booleano → "Invalid request"; campi assenti invariati; `ha_discovery` accettato con lo stato spento. Falliscono.
+      2. `WebApiJson`: estendi `mqttJson()` e `checkMqttBody()` (aggiorna gli helper dei test esistenti senza cambiarne le asserzioni).
+      3. `web_config_server`: GET con le impostazioni e `ha_entities`; POST salva con `saveDiscovery()`, avviso `mqttDiscoveryChangeLine` con `logNotice()`, `discovery_publisher.configure(next_discovery, next_state.enabled)`; `LogDispatcher::start()` anche con la discovery attiva; `setMqtt` riceve il publisher.
+
+      **Verifica:** `pio test -e native -f test_web_api` verde; build `esp32-s3-standard` ok.
+
+      **Bloccanti:** TASK-07.
+
+      ## File Coinvolti
+      - lib/WebApi/src/WebApiJson.h — vista e firma
+      - lib/WebApi/src/WebApiJson.cpp — campi e validazione
+      - src/network/web_config_server.cpp — GET/POST
+      - include/network/web_config_server.h — setMqtt
+      - test/test_web_api/test_main.cpp — test nuovi
+
+      ## Criteri di Completamento
+      - [ ] 400 con `field: "ha_prefix"` per un prefisso non valido
+      - [ ] Avviso nel System Log a ogni cambio
+      - [ ] Password mai restituita (invariato)
+    ref: TASK-08
+  - id: TASK-09
+    title: 'Web UI: interruttore e prefisso della discovery nella sezione UPS state'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-08
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** accendere la discovery e scegliere il prefisso dalla scheda MQTT, con l'interruttore disattivato quando lo stato è spento.
+
+      **Leggi:** `data/www/index.html` (sezione `#mqtt-state-section`, form `#mqtt-state-form`, topic `#mqtt-state-topics`), `data/www/bundle.js` (blocco della scheda MQTT: `renderStateForm`, `renderState`, `saveState`, `stateEdited`), `data/www/bundle.css` (blocco US-169).
+
+      **Passi:**
+      1. HTML: nel form dello stato una riga `#mqtt-ha-row` con interruttore `#mqtt-ha-on` ("Home Assistant discovery", stato On/Off) e campo `#f-mqtt-ha-prefix`/`#mqtt-ha-prefix` (suggerimento: "1 to 64 characters, no + or #; default homeassistant"); nota `#mqtt-ha-needs-state` visibile con lo stato spento; nei topic una riga `#mqtt-topic-ha` con `<prefix>/sensor/<device_id>/…/config` e la sub-riga con le entità pubblicate.
+      2. JS: stato spento nel form → interruttore e prefisso disattivati; `saveState` valida il prefisso con la regola di `validBaseTopic` ("Discovery prefix must be 1 to 64 characters, without + or #") e invia `{mqtt:{publish_state, state_interval, ha_discovery, ha_prefix}}`; un 400 con `field === 'ha_prefix'` va sul campo; il refresh di 10 s non sovrascrive il form modificato; la riga dei topic segue il prefisso digitato.
+      3. CSS solo se serve (stessi componenti della riga dello stato).
+      4. `python scripts/embed_web.py`.
+
+      **Verifica:** `node --check data/www/bundle.js`; e2e di TASK-10.
+
+      **Bloccanti:** TASK-08.
+
+      ## File Coinvolti
+      - data/www/index.html — riga della discovery e riga dei topic
+      - data/www/bundle.js — form, validazione, POST
+      - data/www/bundle.css — eventuali ritocchi
+      - data/www/index_inlined.html — rigenerato
+      - include/network/web_assets.h — rigenerato
+
+      ## Criteri di Completamento
+      - [ ] Interruttore disattivato con lo stato spento
+      - [ ] Stessa validazione del firmware
+      - [ ] Pagine incorporate rigenerate
+    ref: TASK-09
+  - id: TASK-10
+    title: 'E2E: discovery nella scheda MQTT'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-09
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** coprire i flussi della Web UI della strategia E2E del piano.
+
+      **Leggi:** `e2e/mqtt.spec.ts` (mock `newMock`, `routeMqtt`, describe "MQTT tab, UPS state (US-169)").
+
+      **Passi:**
+      1. Estendi il mock: `ha_discovery`, `ha_prefix`, `default_ha_prefix` in `mqtt`; `ha_entities` in `status`; `ha_prefix_max` nei limiti; il POST unisce i campi e aggiunge `"discovery"` a `uses`.
+      2. `describe('MQTT tab, Home Assistant discovery (US-170)')`: accensione con il prefisso predefinito e POST con i quattro campi; dipendenza dallo stato (disattivato e nota, attivo dopo aver acceso lo stato nel form); validazione vuoto/`ha/#`/`a+b`/65 caratteri senza POST; 400 con `field: "ha_prefix"` sul campo; riga "Discovery" dei topic con prefisso ed entità; refresh di 10 s che lascia il form; 390×844 senza scroll orizzontale.
+      3. I test di US-168 e US-169 restano verdi (aggiorna solo i mock, non le asserzioni).
+
+      **Verifica:** `npx playwright test e2e/mqtt.spec.ts` verde.
+
+      **Bloccanti:** TASK-09.
+
+      ## File Coinvolti
+      - e2e/mqtt.spec.ts — mock e describe nuovo
+
+      ## Criteri di Completamento
+      - [ ] Tutti gli scenari della tabella E2E coperti
+      - [ ] Test esistenti della scheda MQTT verdi
+    ref: TASK-10
+  - id: TASK-11
+    title: 'Documentazione: ADR 0012, piano MQTT, README in inglese e italiano'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-08
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** descrivere il terzo uso e la rimozione delle configurazioni, senza cambiare decisioni.
+
+      **Leggi:** `docs/adr/0012-remote-log-outputs.md` (punto "UPS state on MQTT (US-169)"), `docs/plans/mqtt-support.md` (fase 3), `README.md` e `README.it.md` (voce MQTT, riga 338 circa).
+
+      **Passi:**
+      1. ADR 0012: punto "Home Assistant discovery (US-170)": configurazioni costruite e inviate da `log_out`, rimozione con payload vuoto retained, client tenuto vivo dalle rimozioni in sospeso, limite al riavvio.
+      2. `docs/plans/mqtt-support.md`: fase 3 in US-170, decisione sullo spegnimento dello stato.
+      3. README EN e IT in parallelo: "Home Assistant discovery" (spenta di default, prefisso `homeassistant`, richiede lo stato, entità create e rimosse).
+
+      **Verifica:** frontmatter OKF intatti; README allineati sezione per sezione.
+
+      **Bloccanti:** TASK-08.
+
+      ## File Coinvolti
+      - docs/adr/0012-remote-log-outputs.md — punto nuovo
+      - docs/plans/mqtt-support.md — fase 3
+      - README.md — voce MQTT
+      - README.it.md — voce MQTT tradotta
+
+      ## Criteri di Completamento
+      - [ ] README EN e IT allineati
+      - [ ] Nessuna decisione ADR cambiata
+    ref: TASK-11
+  - id: TASK-12
+    title: 'Verifica completa: suite native, Python, e2e, build delle quattro schede e dimensione'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-10
+      - TASK-11
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** tutto verde prima della review e numeri per la PR unica.
+
+      **Passi:**
+      1. `pio test -e native` e `pio test -e native-arduino-nano-esp32` (PATH con `C:\msys64\ucrt64\bin`), mai in parallelo con una build.
+      2. `python -m unittest discover -s scripts/tests`.
+      3. `npm run e2e`.
+      4. Build in sequenza: `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`; dimensione del `firmware.bin` S3 rispetto a US-169 (2 624 528 B) e allo slot 0x1F0000 di #93, annotata nel tracking.
+      5. `git diff --numstat`: nessun sorgente binario.
+
+      **Verifica:** tutte le suite verdi, quattro build riuscite.
+
+      **Bloccanti:** TASK-10, TASK-11.
+
+      ## File Coinvolti
+      - docs/tracking/issues/issue-69.md — numeri di dimensione e test (non versionato)
+
+      ## Criteri di Completamento
+      - [ ] Suite native, Python ed e2e verdi
+      - [ ] Quattro build riuscite
+      - [ ] Dimensione del firmware annotata
+    ref: TASK-12
+  - id: TASK-13
+    title: 'Prova sul broker di prova e firmware di prova per il reporter della #69'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-12
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** verificare i messaggi reali sul broker e far provare Home Assistant al reporter della #69.
+
+      **Prova sul broker (solo dopo un sì esplicito del maintainer, OTA compreso):**
+      1. OTA sulla scheda di test; `mosquitto_sub -t 'homeassistant/#' -v` (formato con retain) sul notebook.
+      2. Accensione della discovery: 11 entità al massimo, solo le variabili esposte dall'Eaton, retained; JSON valido; `availability` con i due topic.
+      3. Riconnessione del broker: configurazioni di nuovo.
+      4. Cambio del prefisso: payload vuoti sul vecchio, configurazioni sul nuovo.
+      5. Spegnimento della discovery e poi dello stato: payload vuoti per tutte; client fermo dopo le rimozioni.
+      6. Heap, stack di `log_out` e `mqtt_task`, `alloc_failed`.
+
+      **Prova con Home Assistant (reporter della #69):**
+      1. `firmware.bin` S3 in uno `.zip` nella root (es. `test_us170_ha_discovery_v1.zip`).
+      2. Testo del commento in inglese, conciso, in Markdown: cosa provare (dispositivo ed entità, valori aggiornati, "unavailable" con la scheda spenta, rimozione allo spegnimento della discovery). Mostrato al maintainer e pubblicato solo dopo la sua conferma.
+      3. Esito riportato nella spec e in `docs/test-results/US-170/`.
+
+      **Verifica:** esiti nel tracking della #69 e nella spec.
+
+      **Bloccanti:** TASK-12; consenso del maintainer per la prova e per il commento.
+
+      ## File Coinvolti
+      - docs/test-results/US-170/README.md — esiti (non versionato)
+      - docs/tracking/issues/issue-69.md — cronologia (non versionato)
+
+      ## Criteri di Completamento
+      - [ ] Configurazioni, riconnessione, cambio del prefisso e rimozioni verificati sul broker
+      - [ ] Firmware di prova e messaggio approvati dal maintainer
+      - [ ] Esito di Home Assistant riportato nella spec
+    ref: TASK-13
