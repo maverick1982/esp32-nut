@@ -47,6 +47,13 @@ void num(ChunkWriter& w, uint32_t v) {
     raw(w, buf);
 }
 
+// Numero con segno: -1 per una lunghezza non letta (issue #195)
+void signedNum(ChunkWriter& w, int32_t v) {
+    char buf[12];
+    snprintf(buf, sizeof(buf), "%ld", static_cast<long>(v));
+    raw(w, buf);
+}
+
 // Chiave dell'oggetto al livello dato: a capo, rientro, "chiave":
 void key(ChunkWriter& w, int level, const char* k, bool first) {
     if (!first) w.write(',');
@@ -368,6 +375,19 @@ void UsbDiagJson::write(const UsbDiagSnapshot& s, ChunkWriter& w, const MemDiagD
     key(w, 1, "product", false);          str(w, s.product);
     key(w, 1, "serial_number", false);    str(w, s.serial_number);
     key(w, 1, "report_descriptor_hex", false); descriptor(w, s.descriptor_hex);
+    // Lengths of the report descriptor (US-166, issue #195), only when the HID descriptor
+    // was read too: for every other device the export stays byte for byte as before
+    const ReportDescLengths& rd = s.report_desc_lengths;
+    if (rd.hidDescriptorRead) {
+        key(w, 1, "report_descriptor_lengths", false);
+        w.write('{');
+        key(w, 2, "hid_descriptor", true);     signedNum(w, rd.hidDescriptor);
+        key(w, 2, "config_descriptor", false); signedNum(w, rd.configDescriptor);
+        key(w, 2, "requested", false);         num(w, rd.requested);
+        key(w, 2, "received", false);          num(w, rd.received);
+        newline(w, 1);
+        w.write('}');
+    }
     key(w, 1, "quirks", false);           num(w, s.quirks);
     key(w, 1, "driver", false);           str(w, s.driver);
 

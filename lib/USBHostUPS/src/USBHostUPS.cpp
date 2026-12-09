@@ -735,7 +735,9 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
 
     // HID path: without device information the interface is taken as before, with no driver
     size_t desc_len = 0;
-    uint8_t *desc = hid_host_get_report_descriptor(handle, &desc_len);
+    ReportDescLengths desc_lengths;
+    uint8_t *desc = readReportDescriptor(handle, have_info, have_info ? dev_info.VID : 0,
+                                         have_info ? dev_info.PID : 0, desc_lengths, desc_len);
 
     if (!desc) {
         // Not "non-UPS": the interface never answered (issue #97)
@@ -781,6 +783,7 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
     _diag.clear();
     _diag_requested = false;
 
+    _report_desc_lengths = desc_lengths;
     _cached_report_descriptor_hex = "";
     for (size_t i = 0; i < desc_len; i++) {
         char hex[4];
@@ -858,6 +861,44 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
     _is_ready_to_poll = true;
 
     log("INFO", "UPS interface claimed and ready (IN endpoint MPS %u).", (unsigned)_ep_in_mps);
+}
+
+uint8_t* USBHostUPS::readReportDescriptor(hid_host_device_handle_t handle, bool have_info, uint16_t vid,
+                                          uint16_t pid, ReportDescLengths& lengths, size_t& len) {
+    lengths = ReportDescLengths();
+    if (have_info && ReportDescLength::readsHidDescriptor(vid, pid)) {
+        lengths.hidDescriptorRead = true;
+        uint16_t hid_len = 0;
+        if (hid_host_get_hid_descriptor_report_length(handle, &hid_len) == ESP_OK) {
+            lengths.hidDescriptor = hid_len;
+        }
+    }
+    lengths.configDescriptor = hid_host_get_report_descriptor_size(handle);
+
+    const ReportDescLength::Attempts attempts =
+        ReportDescLength::order(vid, pid, lengths.hidDescriptor, lengths.configDescriptor);
+    uint8_t* desc = nullptr;
+    for (uint8_t i = 0; i < attempts.count && !desc; i++) {
+        if (i > 0) {
+            log("WARN", "[USB] Report descriptor of %u bytes not read: trying %u bytes",
+                (unsigned)attempts.len[i - 1], (unsigned)attempts.len[i]);
+        }
+        desc = hid_host_get_report_descriptor_with_length(handle, attempts.len[i], &len);
+        if (desc) {
+            lengths.requested = attempts.len[i];
+            lengths.received = (uint16_t)len;
+        }
+    }
+
+    if (lengths.hidDescriptorRead) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "[USB] Report descriptor length: HID descriptor %ld, configuration "
+                                   "descriptor %ld, requested %u, received %u",
+                 (long)lengths.hidDescriptor, (long)lengths.configDescriptor,
+                 (unsigned)lengths.requested, (unsigned)lengths.received);
+        logDebug(msg);
+    }
+    return desc;
 }
 
 bool USBHostUPS::deferClaim(hid_host_device_handle_t handle, uint32_t now) {
@@ -1087,6 +1128,7 @@ void USBHostUPS::claimQxInterface(hid_host_device_handle_t handle, const DriverR
         _quirks = quirks;
         _device_product = product;
         _cached_report_descriptor_hex = "";
+        _report_desc_lengths = ReportDescLengths();
         // Nothing to serve for this UPS: values kept across a drop-off go (US-140)
         if (_bridge.active()) {
             _bridge.reset();
@@ -1119,6 +1161,7 @@ void USBHostUPS::attachQxDriver(hid_host_device_handle_t handle, const DriverReg
         _quirks = quirks;
         _device_product = product;
         _cached_report_descriptor_hex = "";
+        _report_desc_lengths = ReportDescLengths();
         _hid_parser = HIDParser();
         _cached_reports.clear();
         _diag.clear();
@@ -1231,6 +1274,7 @@ void USBHostUPS::attachSerialQxDriver(uint32_t now) {
         _quirks = 0;
         _device_product = dev.product;
         _cached_report_descriptor_hex = "";
+        _report_desc_lengths = ReportDescLengths();
         _hid_parser = HIDParser();
         _cached_reports.clear();
         _diag.clear();
@@ -2547,6 +2591,7 @@ void USBHostUPS::snapshotUSBDiagnostics(UsbDiagSnapshot& s) {
     s.product = _device_product.length() > 0 ? _device_product : _ups_data.get("ups.model");
     s.serial_number = _ups_data.get("ups.serial");
     s.descriptor_hex = _cached_report_descriptor_hex;
+    s.report_desc_lengths = _report_desc_lengths;
     s.quirks = _quirks;
     s.driver = _driver ? _driver->getDriverName() : "None";
 

@@ -6,7 +6,7 @@ epic:
   title: Gestione USB Host
 priority: MEDIUM
 points: 3
-status: TODO
+status: DONE
 body: |
   #### US-166: Report descriptor completo per EcoFlow 3746:ffff, lunghezza più lunga tra descriptor HID e descriptor di configurazione come NUT (#195)
 
@@ -44,6 +44,15 @@ body: |
   - **Fuori ambito:** carico e potenza via porta CDC (`ecoflow-hid-aux-cdc.c`), da valutare solo dopo che una release ufficiale di NUT la includerà.
   - **ADR:** rispetta ADR 0003 (fedeltà a `libusb1.c` `09240dc`) e ADR 0010 (scelta delle lunghezze in un'unità pura, trasporto in un adattatore sottile). Tocca ADR 0007/0008: deviazione marcata nello stack vendorizzato, con la richiesta in più fatta durante l'enumerazione, senza toccare richieste in volo.
   - **Verifica sul guasto reale:** non riproducibile senza il River 3 Plus. La verifica finale è il firmware di prova del reporter.
+  - **Prova sull'Eaton 3S (2026-12-09 21:01):** OTA del firmware del branch da v1.22.0 alla scheda di test. Export USB Diagnostics confrontato con quello di v1.22.0: stesse chiavi, nessun `report_descriptor_lengths`, descriptor identico (926 byte), stessi `vid`, `pid`, `quirks`, `driver` e `link`; nei valori serviti cambiano solo `ups.load` (4 → 5) e `ups.realpower` (22 → 28), letture live. `upscmd` e `upsrw` identici. System Log senza WARN né ERROR: claim, primo poll in 1717 ms, 206 GET_REPORT ok e 0 falliti nel primo minuto.
 history:
   - status: TODO
     at: "2026-12-08T08:32:17Z"
+  - status: PLANNED
+    at: "2026-12-09T19:32:57Z"
+  - status: IN PROGRESS
+    at: "2026-12-09T19:37:08Z"
+  - status: REVIEW
+    at: "2026-12-09T20:04:35Z"
+  - status: DONE
+    at: "2026-12-10T17:55:14Z"

@@ -6,6 +6,7 @@
 #include <vector>
 #include "UPSData.h"
 #include "DiagSweep.h"
+#include "ReportDescLength.h"
 
 // Copy of the data behind the USB diagnostics export (/api/usb/dump), taken under the host
 // mutex by USBHostUPS::snapshotUSBDiagnostics(). UsbDiagJson writes the JSON from it outside
@@ -130,6 +131,8 @@ struct UsbDiagSnapshot {
     String product;
     String serial_number;
     String descriptor_hex;  // raw hex string of the report descriptor, two digits per byte
+    // Written only with hidDescriptorRead (issue #195): without it the export stays as before
+    ReportDescLengths report_desc_lengths;
     uint32_t quirks = 0;
     String driver;
     // "link" object
