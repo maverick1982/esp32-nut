@@ -2854,7 +2854,8 @@ void USBHostUPS::usb_host_lib_task(void *arg) {
         uint32_t event_flags;
         esp_err_t err = usb_host_lib_handle_events(pdMS_TO_TICKS(100), &event_flags);
         if (err == ESP_OK) {
-            vTaskDelay(pdMS_TO_TICKS(enumStageGapMs()));
+            const uint32_t gapMs = enumStageGapMs(self->_is_ready_to_poll);
+            if (gapMs) vTaskDelay(pdMS_TO_TICKS(gapMs));
             if (event_flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) {
                 // If there are no clients, we can do usb_host_uninstall() or just delay.
                 // But hid_host is a client, so it's fine.
