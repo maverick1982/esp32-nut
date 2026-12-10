@@ -236,6 +236,7 @@ An ESP32-S3 can use wired Ethernet through a W5500 SPI module: an external modul
 | External module on an ESP32-S3 DevKit (Mickel4711) | 12 | 11 | 13 | 10 | 9 | 3 | `USB` port of the DevKit | [#94](https://github.com/maverick1982/esp32-nut/issues/94), tested ([#64](https://github.com/maverick1982/esp32-nut/issues/64)) |
 | Waveshare ESP32-S3-ETH / ESP32-S3-POE-ETH | 13 | 11 | 12 | 14 | 10 | 9 | USB-C, not documented as a host port: an OTG adapter may be needed | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-S3-ETH), tested with the PoE module ([#64](https://github.com/maverick1982/esp32-nut/issues/64)) |
 | LilyGO T-ETH-Lite S3 | 10 | 12 | 11 | 9 | 13 | 14 | Not known | [`utilities.h`](https://github.com/Xinyuan-LilyGO/LilyGO-T-ETH-Series) (the wiki gives different values) |
+| LilyGO T-ETH-Elite (ESP32-S3) | 48 | 21 | 47 | 45 | 14 | - | USB-C; with PoE power set the **OTG SW** switch to ON so the port supplies 5V | [`utilities.h`](https://github.com/Xinyuan-LilyGO/LilyGO-T-ETH-Series) (`LILYGO_T_ETH_ELITE_ESP32S3`); needs the `lilygo-t-eth-elite` image, which leaves GPIO 48 to the W5500 (no status LED); tested with PoE and a CyberPower CP1500PFCRM2U |
 
 ### 3D Printed Case (Optional)
 

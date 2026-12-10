@@ -236,6 +236,7 @@ Un ESP32-S3 può usare l'Ethernet via cavo con un modulo SPI W5500: un modulo es
 | Modulo esterno su ESP32-S3 DevKit (Mickel4711) | 12 | 11 | 13 | 10 | 9 | 3 | Porta `USB` della DevKit | [#94](https://github.com/maverick1982/esp32-nut/issues/94), provato ([#64](https://github.com/maverick1982/esp32-nut/issues/64)) |
 | Waveshare ESP32-S3-ETH / ESP32-S3-POE-ETH | 13 | 11 | 12 | 14 | 10 | 9 | USB-C, non documentata come host: può servire un adattatore OTG | [Wiki Waveshare](https://www.waveshare.com/wiki/ESP32-S3-ETH), provata con il modulo PoE ([#64](https://github.com/maverick1982/esp32-nut/issues/64)) |
 | LilyGO T-ETH-Lite S3 | 10 | 12 | 11 | 9 | 13 | 14 | Non nota | [`utilities.h`](https://github.com/Xinyuan-LilyGO/LilyGO-T-ETH-Series) (il wiki riporta valori diversi) |
+| LilyGO T-ETH-Elite (ESP32-S3) | 48 | 21 | 47 | 45 | 14 | - | USB-C; con l'alimentazione PoE portare l'interruttore **OTG SW** su ON perché la porta fornisca i 5V | [`utilities.h`](https://github.com/Xinyuan-LilyGO/LilyGO-T-ETH-Series) (`LILYGO_T_ETH_ELITE_ESP32S3`); richiede l'immagine `lilygo-t-eth-elite`, che lascia il GPIO 48 al W5500 (senza LED di stato); provata con PoE e un CyberPower CP1500PFCRM2U |
 
 ### Case in Stampa 3D (Opzionale)
 

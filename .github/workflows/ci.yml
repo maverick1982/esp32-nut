@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        env: [esp32-s3-standard, arduino-nano-esp32, esp32-p4-eth, esp32-p4-eth-v1]
+        env: [esp32-s3-standard, arduino-nano-esp32, esp32-p4-eth, esp32-p4-eth-v1, lilygo-t-eth-elite]
 
     steps:
       - name: Checkout code
@@ -120,3 +120,6 @@ jobs:
 
       - name: Test Arduino Nano ESP32 profile
         run: pio test -e native-arduino-nano-esp32
+
+      - name: Test LilyGO T-ETH-Elite profile
+        run: pio test -e native-lilygo-t-eth-elite
