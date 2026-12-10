@@ -12,11 +12,16 @@
  * usb_host_lib_handle_events() returns while the control transfer of the next stage is in
  * flight, so the pause gives the device that time before the request after it (20 ms minus
  * the transfer itself). An idle wait returns ESP_ERR_TIMEOUT and gets no pause.
+ *
+ * Issue #202: the completion of every control transfer of a claimed UPS passes through the same
+ * task, so the pause added ~20 ms to each one and broke the lock-step string requests of the
+ * Hunnox UPS (answers with all fields at zero, then a failed link). With a UPS claimed the
+ * enumeration is over: no pause.
  */
 static const uint32_t ENUM_STAGE_GAP_MS = 20;
 
-inline uint32_t enumStageGapMs() {
-    return ENUM_STAGE_GAP_MS;
+inline uint32_t enumStageGapMs(bool upsClaimed) {
+    return upsClaimed ? 0 : ENUM_STAGE_GAP_MS;
 }
 
 #endif // ENUM_STAGE_GAP_H
