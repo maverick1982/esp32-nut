@@ -193,6 +193,7 @@ public:
 
     // GET /api/network/eth (US-126): {"available":true,"enabled":bool,"pins":{"sck","mosi",
     // "miso","cs","irq","rst"} (null when not set),"strapping":[strapping GPIOs of the board],
+    // "led_pins":[status LED GPIOs of the board, data then power; empty without a LED] (US-171),
     // "status":{"state":
     // "off"|"active"|"fallback","reason":"no_chip"|"no_link"|"no_ip"}}; reason absent when "".
     // US-127: "active" can carry no_link / no_ip too, when the board is on Ethernet without
@@ -201,7 +202,8 @@ public:
                              const char* reason);
     // POST /api/network/eth (US-126): {"enabled": bool, "pins": {"sck": n|null, ...}}, a pin
     // missing or null is not set. 0 with next filled, restart = next != current and
-    // response = {"success":true,"restart":bool,"warnings":["GPIO 3 is a strapping pin..."]};
+    // response = {"success":true,"restart":bool,"warnings":["GPIO 3 is a strapping pin...",
+    // then "GPIO 48 is a status LED pin..." (US-171)]};
     // otherwise 400 {"error"}: "Invalid request" (enabled missing or not bool, pins not an
     // object, a pin neither integer nor null) or the message of checkEthSpiSettings()
     static int checkEthSpiBody(JsonVariantConst body, const BoardConfig& board, const EthSpiSettings& current,

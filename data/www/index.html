@@ -440,6 +440,15 @@
                                 <span id="w5500-strapping-text"></span>
                             </div>
 
+                            <!-- Status LED pins (led_pins[] of the GET, US-171), shown while typing; saving stays allowed -->
+                            <div class="auth-alert warning" id="w5500-ledpin" role="note" hidden>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="10" />
+                                    <path d="M12 8v4M12 16h.01" />
+                                </svg>
+                                <span id="w5500-ledpin-text"></span>
+                            </div>
+
                             <!-- 400 {"error"} from POST /api/network/eth: names the pin. Hidden on input -->
                             <div class="auth-alert" id="w5500-error" role="alert" hidden>
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -469,8 +478,8 @@
 
                         <p class="auth-fineprint">Enter the GPIOs your W5500 is wired to. The grey values are a common
                             wiring for an external module; boards with a built-in W5500 use their own pins, see the
-                            documentation. GPIO 19-20 (USB), 26-37 (flash and PSRAM), 43-44 (serial console) and the status
-                            LED cannot be used. If the W5500 does not answer, the board falls back to Wi-Fi in every mode.
+                            documentation. GPIO 19-20 (USB), 26-37 (flash and PSRAM) and 43-44 (serial console) cannot be
+                            used. A status LED pin turns the LED off. If the W5500 does not answer, the board falls back to Wi-Fi in every mode.
                             Saving restarts the board.</p>
                     </div>
                 </section>

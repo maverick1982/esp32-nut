@@ -73,7 +73,7 @@ tasks:
   - id: TASK-01
     title: 'Test nativi: pin del LED ammessi, avvisi, conflitto e profilo in uso'
     type: Test
-    status: TODO
+    status: DONE
     body: |
       ## Descrizione
       **Obiettivo:** descrivere con test che falliscono il nuovo comportamento di `eth_spi_settings.h`, prima del codice.
@@ -98,10 +98,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] I nuovi test compilano solo dopo TASK-02 o falliscono per il motivo atteso (funzioni mancanti, 48 ancora rifiutato)
       - [ ] Nessun altro test esistente di `test_eth_spi_settings` è cambiato
+    ref: TASK-01
   - id: TASK-02
     title: 'Refactoring: helper comune per gli avvisi sui pin in eth_spi_settings.h'
     type: Impl
-    status: TODO
+    status: DONE
     body: |
       ## Descrizione
       **Obiettivo:** preparare il riuso del ciclo di `strappingWarnings` senza cambiare comportamento (commit di refactoring separato, ADR 0010).
@@ -122,10 +123,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] `strappingWarnings` ha la stessa firma e lo stesso risultato
       - [ ] Test nativi esistenti verdi senza modifiche
+    ref: TASK-02
   - id: TASK-03
     title: Pin del LED ammessi, ledPinWarnings, ethSpiLedConflict e boardWithEthSpi
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-01
       - TASK-02
@@ -153,10 +155,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Tutti i test di `test_eth_spi_settings` verdi
       - [ ] Nessuna funzione nuova dipende da Arduino o ESP-IDF
+    ref: TASK-03
   - id: TASK-04
     title: 'Test WebApi: led_pins, avvisi del POST e pagina Board senza LED'
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
     body: |
@@ -180,10 +183,11 @@ tasks:
 
       ## Criteri di Completamento
       - [ ] I test 1 e 2 falliscono per il motivo atteso prima di TASK-05
+    ref: TASK-04
   - id: TASK-05
     title: 'WebApiJson: led_pins nel GET e avviso LED nel POST di /api/network/eth'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-04
     body: |
@@ -208,10 +212,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] `test_web_api` verde
       - [ ] Il testo dell'avviso coincide con quello usato dall'e2e (TASK-07)
+    ref: TASK-05
   - id: TASK-06
     title: 'Boot e web server: LED non avviato e pagina Board dal profilo in uso'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
     body: |
@@ -236,10 +241,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Le quattro build compilano
       - [ ] Nessun `#if` per scheda e nessun global nuovo
+    ref: TASK-06
   - id: TASK-07
     title: 'E2E: avviso dei pin del LED nella pagina Network'
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-05
     body: |
@@ -264,10 +270,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] I nuovi test falliscono per il motivo atteso prima di TASK-08
       - [ ] I test esistenti di `eth-spi.spec.ts` restano verdi
+    ref: TASK-07
   - id: TASK-08
     title: 'Web UI: riquadro dei pin del LED e testo della sezione W5500'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-07
     body: |
@@ -293,10 +300,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] e2e completo verde
       - [ ] Pagine incorporate rigenerate e incluse nel commit
+    ref: TASK-08
   - id: TASK-09
     title: 'Documentazione: README, README.it e nota sul PDR 0002 D4'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
     body: |
@@ -323,6 +331,7 @@ tasks:
       ## Criteri di Completamento
       - [ ] README e README.it.md paralleli
       - [ ] Nessun riferimento a un'immagine `lilygo-t-eth-elite`
+    ref: TASK-09
   - id: TASK-10
     title: 'Verifica completa, prova sulla DevKit e firmware di prova per #200'
     type: Test
@@ -353,3 +362,4 @@ tasks:
       - [ ] Suite nativa, e2e e quattro build verdi
       - [ ] Prova sulla DevKit riportata (a, b, c)
       - [ ] Zip pronto e testo del commento per #200 approvato dal maintainer
+    ref: TASK-10

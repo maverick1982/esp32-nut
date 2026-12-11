@@ -105,6 +105,7 @@ Sulle schede senza Wi-Fi non c'è la modalità AP del PDR 0001. Al suo posto il 
 - Rispetta D4 perché un errore non chiude fuori l'utente: il profilo elenca i GPIO che non si possono mai dare al modulo (USB verso l'UPS, flash e PSRAM, console seriale, LED di stato), rifiutati dalla pagina e dall'API; i pin di strapping sono ammessi con un avviso. Se all'avvio il W5500 non risponde o non ottiene un indirizzo, la scheda torna al Wi-Fi o all'access point, e il doppio reset avvia sempre l'access point.
 - Con il W5500 attivo l'Ethernet ha la precedenza all'avvio, con un solo link attivo (D3). La scelta manuale del link è una storia separata (US-127).
 - US-127 aggiunge la scelta di D3 nella sezione W5500 (Automatico predefinito, Ethernet, Wi-Fi). In Automatico, mentre la scheda è sul Wi-Fi, il W5500 resta avviato in attesa fuori dal selettore dei link: non è un secondo link attivo (server NUT, Web UI e nome host seguono solo quello selezionato), serve a vedere il ritorno del cavo e a ripassare all'Ethernet entro 30 s. In Ethernet solo un modulo che non risponde porta al Wi-Fi.
+- Aggiornamento 2026-12-11 (US-171, #200): i pin del LED di stato escono dall'elenco dei GPIO vietati e sono ammessi con un avviso, come i pin di strapping, per le schede con il W5500 su uno di essi (LilyGO T-ETH-Elite, GPIO 48). Con il W5500 attivo su uno di questi pin il LED non viene avviato e la pagina Board non lo mostra. D4 resta rispettata: l'unico effetto di un errore è il LED spento, e il ritorno al Wi-Fi o all'access point non cambia.
 
 ## Limiti accettati
 

@@ -1,9 +1,11 @@
 #include <unity.h>
 #include <string.h>
 #include "board/eth_spi_settings.h"
+#include "board/board_settings.h"
 
-// Pins of a W5500 wired by the user (US-126, issue #64): reserved GPIOs, status LED,
-// duplicates, required fields, strapping warnings and sanitize, on the S3 profile
+// Pins of a W5500 wired by the user (US-126, issue #64): reserved GPIOs, duplicates,
+// required fields, strapping warnings and sanitize, on the S3 profile. US-171 (#200):
+// the status LED pins are allowed, with a warning, and the LED is not started
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -62,9 +64,52 @@ void test_serial_console_pins_are_refused(void) {
     assertRefused(pins(true, 12, 11, 13, 10, 9, 43), "GPIO 43 cannot be used for RST: serial console");
 }
 
-void test_status_led_pins_are_refused(void) {
-    assertRefused(pins(true, 48, 11, 13, 10, 9, 14), "GPIO 48 cannot be used for SCK: status LED");
-    assertRefused(pins(true, 12, 11, 13, 38, 9, 14), "GPIO 38 cannot be used for CS: status LED");
+// LilyGO T-ETH-Elite (#200, US-171): W5500 on SCK 48, MOSI 21, MISO 47, CS 45, INT 14, no RST
+static EthSpiSettings elite() {
+    return pins(true, 48, 21, 47, 45, 14, -1);
+}
+
+void test_status_led_pins_are_allowed(void) {
+    EthPinCheck check;
+    TEST_ASSERT_TRUE(checkEthSpiSettings(board(), elite(), check));
+    TEST_ASSERT_TRUE(checkEthSpiSettings(board(), pins(true, 12, 11, 13, 38, 9, 14), check));
+}
+
+void test_led_pin_warnings(void) {
+    int8_t warn[ETH_SPI_PIN_COUNT];
+    TEST_ASSERT_EQUAL_UINT8(1, ledPinWarnings(board(), elite(), warn));
+    TEST_ASSERT_EQUAL_INT8(48, warn[0]);
+    TEST_ASSERT_EQUAL_UINT8(2, ledPinWarnings(board(), pins(true, 48, 11, 13, 10, 9, 38), warn));
+    TEST_ASSERT_EQUAL_INT8(48, warn[0]);
+    TEST_ASSERT_EQUAL_INT8(38, warn[1]);
+    TEST_ASSERT_EQUAL_UINT8(0, ledPinWarnings(board(), example(), warn));
+}
+
+void test_led_conflict(void) {
+    TEST_ASSERT_EQUAL_INT8(48, ethSpiLedConflict(board(), elite()));
+    TEST_ASSERT_EQUAL_INT8(38, ethSpiLedConflict(board(), pins(true, 12, 11, 13, 10, 9, 38)));
+    EthSpiSettings off = elite();
+    off.enabled = false;
+    TEST_ASSERT_EQUAL_INT8(-1, ethSpiLedConflict(board(), off));
+    TEST_ASSERT_EQUAL_INT8(-1, ethSpiLedConflict(board(), example()));
+}
+
+void test_board_with_eth_spi(void) {
+    const BoardConfig in_use = boardWithEthSpi(board(), elite());
+    TEST_ASSERT_FALSE(hasLed(in_use));
+    TEST_ASSERT_EQUAL_INT8(-1, in_use.led.pin);
+    TEST_ASSERT_EQUAL_INT8(-1, in_use.led.power_pin);
+    TEST_ASSERT_EQUAL_STRING(board().name, in_use.name);
+    TEST_ASSERT_EQUAL_INT8(board().spi_eth.gpio_max, in_use.spi_eth.gpio_max);
+    TEST_ASSERT_EQUAL_UINT8(board().usb.port_count, in_use.usb.port_count);
+
+    const BoardConfig untouched = boardWithEthSpi(board(), example());
+    TEST_ASSERT_EQUAL_INT8(48, untouched.led.pin);
+    TEST_ASSERT_EQUAL_INT8(38, untouched.led.power_pin);
+}
+
+void test_sanitize_keeps_the_elite_enabled(void) {
+    TEST_ASSERT_TRUE(sanitizeEthSpi(board(), elite()).enabled);
 }
 
 void test_gpio_beyond_the_chip_is_refused(void) {
@@ -191,7 +236,11 @@ int main(int argc, char** argv) {
     RUN_TEST(test_missing_gpios_are_refused);
     RUN_TEST(test_flash_and_psram_pins_are_refused);
     RUN_TEST(test_serial_console_pins_are_refused);
-    RUN_TEST(test_status_led_pins_are_refused);
+    RUN_TEST(test_status_led_pins_are_allowed);
+    RUN_TEST(test_led_pin_warnings);
+    RUN_TEST(test_led_conflict);
+    RUN_TEST(test_board_with_eth_spi);
+    RUN_TEST(test_sanitize_keeps_the_elite_enabled);
     RUN_TEST(test_gpio_beyond_the_chip_is_refused);
     RUN_TEST(test_same_gpio_in_two_fields_is_refused);
     RUN_TEST(test_required_fields_to_enable);
