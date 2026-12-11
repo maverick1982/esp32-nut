@@ -9,7 +9,7 @@ const ETH_UP = {
   type: 'ethernet', state: 'connected', ip: '192.168.1.60', gateway: '192.168.1.1',
   mac: '30:ED:A0:11:22:33', dhcp: true, link_speed: 100, full_duplex: true,
 };
-const NANO_CONFIG = {
+const ETH_WIFI_CONFIG = {
   wifi: { ssid: '', mode: 'STA' },
   network: { type: 'wifi', links: ['wifi', 'ethernet'], hostname: { name: 'esp32-nut-112233', custom: '', default: 'esp32-nut-112233' } },
 };
@@ -19,7 +19,7 @@ type Answer = { status?: number; json: object };
 async function openNetwork(page: Page, get: Answer, answer?: Answer) {
   const posts: object[] = [];
   await serveIndex(page);
-  await page.route('**/api/config', route => route.fulfill({ json: NANO_CONFIG }));
+  await page.route('**/api/config', route => route.fulfill({ json: ETH_WIFI_CONFIG }));
   await page.route('**/api/system-status', route =>
     route.fulfill({ json: { wifi: { status: 'x' }, network: ETH_UP, ups: { status: 'Disconnected' } } }));
   await page.route('**/api/network/link', (route, request: Request) => {
@@ -85,38 +85,38 @@ test.describe('Link to use, board with its own Ethernet port and Wi-Fi (ADR 0016
 // The Wi-Fi coprocessor line of the board page
 async function openBoard(page: Page, board: object) {
   await serveIndex(page);
-  await page.route('**/api/config', route => route.fulfill({ json: NANO_CONFIG }));
+  await page.route('**/api/config', route => route.fulfill({ json: ETH_WIFI_CONFIG }));
   await page.route('**/api/system-status', route =>
     route.fulfill({ json: { wifi: { status: 'x' }, network: ETH_UP, ups: { status: 'Disconnected' } } }));
   await page.route('**/api/board', route => route.fulfill({ json: board }));
   await page.goto('http://esp32.local/');
   await page.locator('button.tab[data-target="board"]').click();
-  await expect(page.locator('#board-name')).toHaveText('Waveshare ESP32-P4-NANO');
+  await expect(page.locator('#board-name')).toHaveText('ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)');
 }
 
-const NANO_BOARD = {
-  id: 'waveshare_p4_nano',
-  label: 'Waveshare ESP32-P4-NANO',
-  chip: { model: 'ESP32-P4', revision: 'v3.2', image: 'esp32-p4-nano' },
-  usb: { ports: [{ id: 'hs', label: 'USB High-Speed (Type-A)' }], port: 'hs' },
+const ETH_WIFI_BOARD = {
+  id: 'esp32p4_eth_wifi',
+  label: 'ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)',
+  chip: { model: 'ESP32-P4', revision: 'v3.2', image: 'esp32-p4-eth-wifi' },
+  usb: { ports: [{ id: 'hs', label: 'USB High-Speed' }], port: 'hs' },
   auto_shutdown: { on: false, available: true },
 };
 
 test.describe('Board page, Wi-Fi coprocessor (ADR 0016)', () => {
   test('answered: target, firmware, host and the update notice', async ({ page }) => {
-    await openBoard(page, { ...NANO_BOARD, wifi_coprocessor: { answered: true, target: 'esp32c6', firmware: 'unknown', host: '2.12.13', update_available: true } });
+    await openBoard(page, { ...ETH_WIFI_BOARD, wifi_coprocessor: { answered: true, target: 'esp32c6', firmware: 'unknown', host: '2.12.13', update_available: true } });
     await expect(page.locator('#board-cp')).toBeVisible();
     await expect(page.locator('#board-cp-text')).toHaveText('ESP32-C6, firmware unknown (host 2.12.13), newer firmware available');
   });
 
   test('not answering: the reason and that the board runs without Wi-Fi', async ({ page }) => {
-    await openBoard(page, { ...NANO_BOARD, wifi_coprocessor: { answered: false, error: 'no answer within 10 s' } });
+    await openBoard(page, { ...ETH_WIFI_BOARD, wifi_coprocessor: { answered: false, error: 'no answer within 10 s' } });
     await expect(page.locator('#board-cp-text')).toHaveText('Not answering: no answer within 10 s. The board runs without Wi-Fi.');
   });
 
   // ADR 0016 section 5: update by upload, only while the coprocessor answers
   test('update form: link to the image of the host version, Update only with a file', async ({ page }) => {
-    await openBoard(page, { ...NANO_BOARD, wifi_coprocessor: { answered: true, target: 'esp32c6', firmware: 'unknown', host: '2.12.13', update_available: true } });
+    await openBoard(page, { ...ETH_WIFI_BOARD, wifi_coprocessor: { answered: true, target: 'esp32c6', firmware: 'unknown', host: '2.12.13', update_available: true } });
     await expect(page.locator('#cp-update')).toBeVisible();
     await expect(page.locator('#cp-update-link')).toHaveText('esp32c6-v2.12.13.bin');
     await expect(page.locator('#cp-update-link')).toHaveAttribute('href', 'https://espressif.github.io/arduino-esp32/hosted/esp32c6-v2.12.13.bin');
@@ -126,12 +126,12 @@ test.describe('Board page, Wi-Fi coprocessor (ADR 0016)', () => {
   });
 
   test('update form hidden while the coprocessor does not answer', async ({ page }) => {
-    await openBoard(page, { ...NANO_BOARD, wifi_coprocessor: { answered: false, error: 'no answer within 10 s' } });
+    await openBoard(page, { ...ETH_WIFI_BOARD, wifi_coprocessor: { answered: false, error: 'no answer within 10 s' } });
     await expect(page.locator('#cp-update')).toBeHidden();
   });
 
   test('refused image: the message of the board, the form stays usable', async ({ page }) => {
-    await openBoard(page, { ...NANO_BOARD, wifi_coprocessor: { answered: true, target: 'esp32c6', firmware: 'unknown', host: '2.12.13', update_available: true } });
+    await openBoard(page, { ...ETH_WIFI_BOARD, wifi_coprocessor: { answered: true, target: 'esp32c6', firmware: 'unknown', host: '2.12.13', update_available: true } });
     let uploads = 0;
     await page.route('**/api/coprocessor/update', route => {
       uploads++;
@@ -146,7 +146,7 @@ test.describe('Board page, Wi-Fi coprocessor (ADR 0016)', () => {
   });
 
   test('installed: version and the restart countdown', async ({ page }) => {
-    await openBoard(page, { ...NANO_BOARD, wifi_coprocessor: { answered: true, target: 'esp32c6', firmware: 'unknown', host: '2.12.13', update_available: true } });
+    await openBoard(page, { ...ETH_WIFI_BOARD, wifi_coprocessor: { answered: true, target: 'esp32c6', firmware: 'unknown', host: '2.12.13', update_available: true } });
     let contentType = '';
     await page.route('**/api/coprocessor/update', route => {
       contentType = route.request().headers()['content-type'] || '';
@@ -162,7 +162,7 @@ test.describe('Board page, Wi-Fi coprocessor (ADR 0016)', () => {
   });
 
   test('boards without a coprocessor: no line', async ({ page }) => {
-    await openBoard(page, NANO_BOARD);
+    await openBoard(page, ETH_WIFI_BOARD);
     await expect(page.locator('#board-chip')).toBeVisible();
     await expect(page.locator('#board-cp')).toBeHidden();
   });

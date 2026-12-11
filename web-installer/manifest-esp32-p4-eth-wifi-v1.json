@@ -7,19 +7,19 @@
       "chipFamily": "ESP32-P4",
       "parts": [
         {
-          "path": "latest/esp32-p4-nano-v1/bootloader.bin",
+          "path": "latest/esp32-p4-eth-wifi-v1/bootloader.bin",
           "offset": 8192
         },
         {
-          "path": "latest/esp32-p4-nano-v1/partitions.bin",
+          "path": "latest/esp32-p4-eth-wifi-v1/partitions.bin",
           "offset": 32768
         },
         {
-          "path": "latest/esp32-p4-nano-v1/boot_app0.bin",
+          "path": "latest/esp32-p4-eth-wifi-v1/boot_app0.bin",
           "offset": 57344
         },
         {
-          "path": "latest/esp32-p4-nano-v1/firmware.bin",
+          "path": "latest/esp32-p4-eth-wifi-v1/firmware.bin",
           "offset": 65536
         }
       ]

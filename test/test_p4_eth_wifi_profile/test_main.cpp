@@ -2,14 +2,15 @@
 #include <string.h>
 #include "board/board.h"
 
-// ADR 0016: the Waveshare ESP32-P4-NANO profile (env native-waveshare-p4-nano)
+// ADR 0016: the profile of the ESP32-P4 boards with an IP101 Ethernet port and an ESP32-C6 on
+// the same pins (env native-esp32-p4-eth-wifi)
 
 void setUp(void) {}
 void tearDown(void) {}
 
 void test_identity_led_and_usb(void) {
-    TEST_ASSERT_EQUAL_STRING("waveshare_p4_nano", board().name);
-    TEST_ASSERT_EQUAL_STRING("Waveshare ESP32-P4-NANO", board().label);
+    TEST_ASSERT_EQUAL_STRING("esp32p4_eth_wifi", board().name);
+    TEST_ASSERT_EQUAL_STRING("ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)", board().label);
     TEST_ASSERT_TRUE(board().has_ethernet);
     // Wi-Fi through the coprocessor (ADR 0016); confirmed at boot by activeBoard()
     TEST_ASSERT_TRUE(board().has_wifi);

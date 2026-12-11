@@ -124,12 +124,12 @@ test.describe('Board page (US-094)', () => {
     await expect(page.locator('#board-chip')).toBeHidden();
 
     mock.board = dualBoard(false);
-    mock.board.chip = { model: 'ESP32-P4', revision: 'v3.2', image: 'esp32-p4-nano' };
+    mock.board.chip = { model: 'ESP32-P4', revision: 'v3.2', image: 'esp32-p4-eth-wifi' };
     await page.reload();
     await page.locator('button.tab[data-target="board"]').click();
     await expect(page.locator('#board-chip')).toBeVisible();
     await expect(page.locator('#board-chip-model')).toHaveText('ESP32-P4 v3.2');
-    await expect(page.locator('#board-chip-image')).toHaveText('esp32-p4-nano');
+    await expect(page.locator('#board-chip-image')).toHaveText('esp32-p4-eth-wifi');
 
     mock.board.chip = { model: 'ESP32-P4', revision: 'v1.3', image: '' };
     await page.reload();
