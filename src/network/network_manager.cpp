@@ -107,10 +107,11 @@ void AppNetworkManager::setEthernetConfig(const EthConfig& cfg) {
     m_hasEthCfg = true;
 }
 
-EthProbeOutcome AppNetworkManager::probeEthernet(const String& saved_hostname, void (*tick)(uint32_t now)) {
+EthProbeOutcome AppNetworkManager::probeEthernet(const BoardConfig& board, const String& saved_hostname,
+                                                 void (*tick)(uint32_t now)) {
     m_savedHostname = saved_hostname;
-    m_hasWifi = activeBoard().has_wifi;  // ADR 0016: only with a coprocessor that answered
-    m_ownEthPort = board().has_ethernet;
+    m_hasWifi = board.has_wifi;  // ADR 0016: only with a coprocessor that answered
+    m_ownEthPort = board.has_ethernet;
     if (!m_eth) m_eth = newEthLink(m_hasEthCfg ? m_ethCfg : EthConfig(), m_hasWifi);
     m_selector.activate(m_eth);
     EthBootProbe probe;

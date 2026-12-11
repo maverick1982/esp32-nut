@@ -121,10 +121,13 @@ struct BoardConfig {
 const BoardConfig& board();
 
 // The profile with the capabilities found at boot (ADR 0010 section 3, ADR 0016 section 2):
-// the same as board(), except that has_wifi of a board with a Wi-Fi coprocessor is true only
-// once the coprocessor answered (setWifiCoprocessorAnswered()). Code that offers Wi-Fi (the
-// network plan, the Wi-Fi routes and pages) asks this one
-const BoardConfig& activeBoard();
-void setWifiCoprocessorAnswered(bool answered);
+// the same as b, except that has_wifi of a board with a Wi-Fi coprocessor is true only once
+// the coprocessor answered. setup() builds it once and passes it to the code that offers
+// Wi-Fi (the network plan, the network manager, the Wi-Fi routes and pages)
+inline BoardConfig withRuntimeWifi(const BoardConfig& b, bool coprocessor_answered) {
+    BoardConfig runtime = b;
+    runtime.has_wifi = b.has_wifi && (!b.wifi_coprocessor.present || coprocessor_answered);
+    return runtime;
+}
 
 #endif // BOARD_H

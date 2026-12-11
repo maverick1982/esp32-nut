@@ -30,11 +30,9 @@ struct WifiCoprocessorStatus {
 
 namespace WifiCoprocessorProbe {
 
-// Once per boot, before planNetwork(). tick(now) is called about every 100 ms while waiting
-bool run(const WifiCoprocessor& c, uint32_t timeout_ms, void (*tick)(uint32_t now));
-
-// The outcome of run(); present false before run() or on a board without a coprocessor
-const WifiCoprocessorStatus& status();
+// Once per boot, before planNetwork(). tick(now) is called about every 100 ms while waiting.
+// present false on a board without a coprocessor; setup() keeps the outcome and passes it on
+WifiCoprocessorStatus run(const WifiCoprocessor& c, uint32_t timeout_ms, void (*tick)(uint32_t now));
 
 }  // namespace WifiCoprocessorProbe
 
@@ -42,7 +40,8 @@ const WifiCoprocessorStatus& status();
  * @brief Writes a new firmware to the coprocessor (ADR 0016, section 5): the ESP-Hosted update
  * API of the core. The coprocessor writes it to its other OTA partition, so an interrupted
  * update leaves the old firmware running; activate() makes it boot the new one. Only while
- * the coprocessor answers; the caller checks the image first (CoprocessorImage). loopTask.
+ * the coprocessor answers (the route exists only then); the caller checks the image first
+ * (CoprocessorImage). loopTask.
  */
 namespace WifiCoprocessorUpdate {
 

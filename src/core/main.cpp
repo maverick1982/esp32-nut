@@ -41,6 +41,12 @@ WebConfigServer web_server(config_mgr);
 // Internal temperature sensor, read from loop() (PR #177)
 static ChipTemperature chip_temperature;
 
+// ADR 0016: the Wi-Fi coprocessor found at boot and the board profile with that capability
+// (withRuntimeWifi()), built once in setup() and passed to the network manager and the web
+// server
+static WifiCoprocessorStatus wifi_coprocessor_status;
+static BoardConfig runtime_board;
+
 // Driver-side variables written with SET VAR (ups.delay.*, outlet.*.desc), NVS "nutrw" (US-067)
 static NvsDriverVarStore driver_var_store;
 
@@ -311,10 +317,9 @@ void setup() {
     // answered. One bounded start before the plan; without an answer the board is planned as
     // a board without Wi-Fi (Ethernet, recovery window), so it can never lock the user out
     if (board().wifi_coprocessor.present) {
-        const bool answered = WifiCoprocessorProbe::run(board().wifi_coprocessor, 10000, closeManualApWindow);
-        setWifiCoprocessorAnswered(answered);
-        const WifiCoprocessorStatus& cp = WifiCoprocessorProbe::status();
-        if (answered) {
+        wifi_coprocessor_status = WifiCoprocessorProbe::run(board().wifi_coprocessor, 10000, closeManualApWindow);
+        const WifiCoprocessorStatus& cp = wifi_coprocessor_status;
+        if (cp.answered) {
             char firmware[16];
             if (cp.slaveKnown()) {
                 snprintf(firmware, sizeof(firmware), "%u.%u.%u", cp.slave[0], cp.slave[1], cp.slave[2]);
@@ -332,18 +337,19 @@ void setup() {
                            cp.error);
         }
     }
+    runtime_board = withRuntimeWifi(board(), wifi_coprocessor_status.answered);
     // Which link to start, from the board capabilities (US-090, ADR 0010 §3), the W5500
     // enabled by the user (US-126), the link mode of the Network page (US-127) and the
     // static IP of the station (US-162) and of Ethernet (US-163)
-    const NetBootInput net_input = { activeBoard().has_wifi, board().has_ethernet, eth_spi.enabled, config_ok,
+    const NetBootInput net_input = { runtime_board.has_wifi, runtime_board.has_ethernet, eth_spi.enabled, config_ok,
                                      config_ok && config_mgr.getWifiConfig().ssid.length() > 0,
                                      manual_ap_triggered, net_mode, static_ip.enabled };
     NetBootPlan net_plan = planNetwork(net_input);
     // Before the probe: the Ethernet link is created there (US-163)
     network_mgr.setStaticIp(static_ip, net_plan.static_ip);
-    if (eth_spi.enabled && activeBoard().has_wifi) {
+    if (eth_spi.enabled && runtime_board.has_wifi) {
         AppLogger::log("INFO", "[MAIN] W5500 enabled, link mode %s", networkModeName(net_mode));
-    } else if (board().has_ethernet && activeBoard().has_wifi) {
+    } else if (runtime_board.has_ethernet && runtime_board.has_wifi) {
         AppLogger::log("INFO", "[MAIN] Ethernet port and Wi-Fi, link mode %s", networkModeName(net_mode));
     }
     if (net_plan.link == BootLink::ETHERNET && net_plan.fallback != BootLink::NONE) {
@@ -353,7 +359,7 @@ void setup() {
         // only in AUTO, where the W5500 stays on standby to come back to Ethernet
         // The W5500 (US-126) or the board's own port (ADR 0016)
         network_mgr.setEthernetConfig(eth_spi.enabled ? toEthConfig(eth_spi) : board().eth);
-        const EthProbeOutcome outcome = network_mgr.probeEthernet(saved_hostname, closeManualApWindow);
+        const EthProbeOutcome outcome = network_mgr.probeEthernet(runtime_board, saved_hostname, closeManualApWindow);
         if (needsFallback(net_plan, outcome)) {
             network_mgr.leaveEthernet(net_plan.auto_switch && outcome != EthProbeOutcome::NO_CHIP);
             net_plan = fallbackPlan(net_plan);
@@ -384,6 +390,7 @@ void setup() {
     web_server.setStaticIpStore(&static_ip_store, static_ip, net_plan.static_ip);
     web_server.setEthSpi(&eth_spi_store, eth_spi, net_mode);
     web_server.setStatusLed(&diagnostic_led);
+    web_server.setRuntimeBoard(&runtime_board, &wifi_coprocessor_status);
     web_server.setAutoShutdown(&auto_shutdown);
     nut_override_store.load(nut_overrides);
     if (!nut_overrides.empty()) {
@@ -398,7 +405,7 @@ void setup() {
     if (net_plan.link == BootLink::WIFI_ACCESS_POINT) {
         is_ap_mode = true;
         AppLogger::log("WARN", "[MAIN] Starting in AP mode...");
-        network_mgr.begin(activeBoard(), net_plan, "", "", saved_hostname);
+        network_mgr.begin(runtime_board, net_plan, "", "", saved_hostname);
         // Only the double reset with a valid config has a normal mode to go back to;
         // manual_ap is already cleared, so the restart boots in STA (PDR 0001 D7)
         ap_timeout = ApIdleTimeout(net_plan.ap_idle_timeout);
@@ -419,7 +426,7 @@ void setup() {
         AppLogger::log("INFO", "[MAIN] NUT UPS Name: %s\n", nut.ups_name.c_str());
         
         // Inizializzazione di AppNetworkManager
-        network_mgr.begin(activeBoard(), net_plan, wifi.ssid, wifi.password, saved_hostname);
+        network_mgr.begin(runtime_board, net_plan, wifi.ssid, wifi.password, saved_hostname);
         web_server.setUPS(&usb_ups);
         web_server.begin(false);
     }

@@ -32,8 +32,10 @@ public:
     // outcome: the caller decides with needsFallback() whether to leave it (leaveEthernet())
     // and fall back to Wi-Fi (US-127); begin() with the Ethernet plan keeps it as it is.
     // tick, if set, runs at every step of the wait with millis() (the double reset window
-    // of main.cpp)
-    EthProbeOutcome probeEthernet(const String& saved_hostname, void (*tick)(uint32_t now) = nullptr);
+    // of main.cpp). board: the profile with the capabilities found at boot, as for begin()
+    // (withRuntimeWifi(), ADR 0016)
+    EthProbeOutcome probeEthernet(const BoardConfig& board, const String& saved_hostname,
+                                  void (*tick)(uint32_t now) = nullptr);
     // Outcome of the last probeEthernet(), WAITING if it never ran
     EthProbeOutcome ethProbe() const { return m_ethProbe; }
     // US-127: leaves the Ethernet link after the probe. standby keeps the W5500 started

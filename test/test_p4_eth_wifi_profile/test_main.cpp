@@ -12,7 +12,7 @@ void test_identity_led_and_usb(void) {
     TEST_ASSERT_EQUAL_STRING("esp32p4_eth_wifi", board().name);
     TEST_ASSERT_EQUAL_STRING("ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)", board().label);
     TEST_ASSERT_TRUE(board().has_ethernet);
-    // Wi-Fi through the coprocessor (ADR 0016); confirmed at boot by activeBoard()
+    // Wi-Fi through the coprocessor (ADR 0016); confirmed at boot by withRuntimeWifi()
     TEST_ASSERT_TRUE(board().has_wifi);
     TEST_ASSERT_EQUAL_INT8(-1, board().led.pin);
     TEST_ASSERT_FALSE(board().defaults.led_enabled);

@@ -20,6 +20,42 @@ void test_no_wifi_coprocessor(void) {
     TEST_ASSERT_FALSE(board().wifi_coprocessor.present);
 }
 
+// ADR 0016: the profile with the capabilities found at boot. A radio in the chip does not
+// depend on a coprocessor
+void test_runtime_wifi_without_coprocessor(void) {
+    TEST_ASSERT_TRUE(withRuntimeWifi(board(), false).has_wifi);
+    TEST_ASSERT_TRUE(withRuntimeWifi(board(), true).has_wifi);
+}
+
+// A board with a Wi-Fi coprocessor has Wi-Fi only once the coprocessor answered; the rest of
+// the profile stays the same
+void test_runtime_wifi_with_coprocessor(void) {
+    BoardConfig p4 = board();
+    p4.name = "p4_c6";
+    p4.has_ethernet = true;
+    p4.wifi_coprocessor = { true, 18, 19, 14, 15, 16, 17, 54 };
+
+    const BoardConfig answered = withRuntimeWifi(p4, true);
+    TEST_ASSERT_TRUE(answered.has_wifi);
+    const BoardConfig silent = withRuntimeWifi(p4, false);
+    TEST_ASSERT_FALSE(silent.has_wifi);
+
+    TEST_ASSERT_EQUAL_STRING("p4_c6", silent.name);
+    TEST_ASSERT_TRUE(silent.has_ethernet);
+    TEST_ASSERT_TRUE(silent.wifi_coprocessor.present);
+    TEST_ASSERT_EQUAL_INT8(54, silent.wifi_coprocessor.reset);
+    TEST_ASSERT_EQUAL_INT8(board().led.pin, silent.led.pin);
+    TEST_ASSERT_EQUAL_STRING(board().defaults.ap_ssid, silent.defaults.ap_ssid);
+}
+
+// A board without Wi-Fi does not get it from a coprocessor answer
+void test_runtime_wifi_never_added(void) {
+    BoardConfig eth_only = board();
+    eth_only.has_wifi = false;
+    eth_only.wifi_coprocessor = { true, 18, 19, 14, 15, 16, 17, 54 };
+    TEST_ASSERT_FALSE(withRuntimeWifi(eth_only, true).has_wifi);
+}
+
 void test_status_led_pins(void) {
     // DevKitC-1 NeoPixel and its power switch, before in DiagnosticLED.h
     TEST_ASSERT_EQUAL_INT8(48, board().led.pin);
@@ -65,6 +101,9 @@ int main(int argc, char **argv) {
     UNITY_BEGIN();
     RUN_TEST(test_identity_and_capabilities);
     RUN_TEST(test_no_wifi_coprocessor);
+    RUN_TEST(test_runtime_wifi_without_coprocessor);
+    RUN_TEST(test_runtime_wifi_with_coprocessor);
+    RUN_TEST(test_runtime_wifi_never_added);
     RUN_TEST(test_status_led_pins);
     RUN_TEST(test_usb_default_peripheral);
     RUN_TEST(test_initial_settings);

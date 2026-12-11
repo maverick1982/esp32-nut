@@ -12,7 +12,7 @@
 static const BoardConfig ESP32P4_ETH_WIFI = {
     "esp32p4_eth_wifi",
     "ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)",
-    true,   // has_wifi: through the coprocessor, once it answered at boot (activeBoard(), ADR 0016)
+    true,   // has_wifi: through the coprocessor, once it answered at boot (withRuntimeWifi(), ADR 0016)
     true,   // has_ethernet
     { EthType::RMII, EthPhy::IP101, 1, 31, 52, 50, 51, -1, -1, -1, -1, -1, -1 },
     { false, 0, 0, {}, 0, {} },  // no W5500: the board has its own Ethernet port
