@@ -321,7 +321,7 @@ void WebConfigServer::handleGetBoard() {
     bool has_qx = usb_ups && usb_ups->qxDriverInfo(detected);
     qx.detected = detected.c_str();
     server.send(200, "application/json",
-                WebApiJson::boardSettingsJson(board(), board_settings, autoShutdownAvailability(),
+                WebApiJson::boardSettingsJson(board_in_use, board_settings, autoShutdownAvailability(),
                                               has_qx ? &qx : nullptr));
 }
 
@@ -335,8 +335,8 @@ void WebConfigServer::handleSetBoard() {
     BoardSettings next;
     bool restart = false;
     String rejected;
-    if (int status = WebApiJson::checkBoardSettingsBody(doc, board(), board_settings, autoShutdownAvailability(),
-                                                        next, restart, rejected)) {
+    if (int status = WebApiJson::checkBoardSettingsBody(doc, board_in_use, board_settings,
+                                                        autoShutdownAvailability(), next, restart, rejected)) {
         server.send(status, "application/json", rejected);
         return;
     }
@@ -546,6 +546,7 @@ void WebConfigServer::setEthSpi(EthSpiStore* store, const EthSpiSettings& settin
     eth_spi_store = store;
     eth_spi = settings;
     eth_mode = mode;
+    board_in_use = boardWithEthSpi(board(), settings);
 }
 
 void WebConfigServer::handleGetEthSpi() {

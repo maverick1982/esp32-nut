@@ -14,8 +14,10 @@
  * so the pins are always set by the user from the Network page, never preset in the
  * firmware. PDR 0002 D4 allows a pin in the web UI only if a mistake cannot lock the
  * user out: checkEthSpiSettings() refuses the GPIOs the board reserves (flash, PSRAM,
- * USB towards the UPS, serial console, status LED) and a module that does not answer
- * at startup falls back to Wi-Fi or the access point (NetBootPlan, EthBootProbe).
+ * USB towards the UPS, serial console) and a module that does not answer at startup
+ * falls back to Wi-Fi or the access point (NetBootPlan, EthBootProbe). The status LED
+ * pins are allowed with a warning: a board like the LilyGO T-ETH-Elite has its W5500 on
+ * the GPIO 48 of the DevKit LED, so the LED is not started then (US-171, issue #200).
  * A pin of -1 means "not set"; INT and RST are optional.
  */
 struct EthSpiSettings {
@@ -107,10 +109,6 @@ inline bool checkEthSpiSettings(const BoardConfig& b, const EthSpiSettings& s, E
                 return false;
             }
         }
-        if (pin == b.led.pin || pin == b.led.power_pin) {
-            snprintf(out.message, sizeof(out.message), "GPIO %d cannot be used for %s: status LED", pin, name);
-            return false;
-        }
         for (uint8_t j = 0; j < i; j++) {
             if (ethSpiPin(s, j) == pin) {
                 snprintf(out.message, sizeof(out.message), "GPIO %d is used for both %s and %s", pin,
@@ -150,6 +148,35 @@ inline uint8_t collectEthSpiPins(const EthSpiSettings& s, Pred matches, int8_t o
 // Set pins that are strapping pins, each once: allowed, with a warning in the web UI
 inline uint8_t strappingWarnings(const BoardConfig& b, const EthSpiSettings& s, int8_t out[ETH_SPI_PIN_COUNT]) {
     return collectEthSpiPins(s, [&b](int pin) { return isStrappingGpio(b, pin); }, out);
+}
+
+inline bool isLedGpio(const BoardConfig& b, int pin) {
+    return pin >= 0 && (pin == b.led.pin || pin == b.led.power_pin);
+}
+
+// Set pins that are status LED pins (data or power), each once: allowed, with a warning in
+// the web UI, because the LED is not started while the W5500 uses them (US-171, #200)
+inline uint8_t ledPinWarnings(const BoardConfig& b, const EthSpiSettings& s, int8_t out[ETH_SPI_PIN_COUNT]) {
+    return collectEthSpiPins(s, [&b](int pin) { return isLedGpio(b, pin); }, out);
+}
+
+// The first status LED pin, in field order, that an enabled W5500 uses; -1 when none or
+// when the module is off (saved pins of a disabled module drive nothing)
+inline int8_t ethSpiLedConflict(const BoardConfig& b, const EthSpiSettings& s) {
+    if (!s.enabled) return -1;
+    int8_t taken[ETH_SPI_PIN_COUNT];
+    return ledPinWarnings(b, s, taken) > 0 ? taken[0] : -1;
+}
+
+// The profile in use: without the status LED when an enabled W5500 uses one of its pins.
+// The boot starts the LED from it and the Board page shows the LED only when it has one
+inline BoardConfig boardWithEthSpi(const BoardConfig& b, const EthSpiSettings& s) {
+    BoardConfig in_use = b;
+    if (ethSpiLedConflict(b, s) >= 0) {
+        in_use.led.pin = -1;
+        in_use.led.power_pin = -1;
+    }
+    return in_use;
 }
 
 // Ethernet configuration of the network module for the pins set by the user

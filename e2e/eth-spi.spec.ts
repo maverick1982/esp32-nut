@@ -18,10 +18,13 @@ const S3_CONFIG = {
 const NO_PINS = { sck: null, mosi: null, miso: null, cs: null, irq: null, rst: null };
 const EXAMPLE = { sck: 12, mosi: 11, miso: 13, cs: 10, irq: 9, rst: 14 };
 const STRAPPING = [0, 3, 45, 46];
+const LED_PINS = [48, 38];  // US-171: status LED of the S3 DevKit, data then power
+// LilyGO T-ETH-Elite (#200): W5500 on the LED pin 48 and the strapping pin 45, no RST
+const ELITE = { sck: 48, mosi: 21, miso: 47, cs: 45, irq: 14, rst: null };
 
 // mode (US-127): left out of the GET when undefined, as a firmware without the link choice
 const ethGet = (enabled: boolean, pins: object, state: string, reason?: string, mode?: string) => ({
-  available: true, enabled, ...(mode ? { mode } : {}), pins, strapping: STRAPPING,
+  available: true, enabled, ...(mode ? { mode } : {}), pins, strapping: STRAPPING, led_pins: LED_PINS,
   status: reason ? { state, reason } : { state },
 });
 const OFF = ethGet(false, NO_PINS, 'off');
@@ -118,6 +121,63 @@ test.describe('W5500 section of the Network page (US-126)', () => {
     await page.click('#btn-w5500');
     await expect(page.locator('#w5500-success')).toBeVisible();
     expect(posts).toEqual([{ enabled: true, pins: { ...EXAMPLE, rst: 3 }, mode: 'auto' }]);
+  });
+
+  test('LilyGO T-ETH-Elite pins: LED and strapping notes, saving sends the pins (US-171)', async ({ page }) => {
+    const warnings = [
+      'GPIO 45 is a strapping pin: the board may not boot if the module pulls it at power-on',
+      'GPIO 48 is a status LED pin: the LED stays off while the W5500 is enabled',
+    ];
+    const posts = await openNetwork(page, { json: OFF }, { json: { success: true, restart: true, warnings } });
+
+    await page.locator('#sec-w5500 .switch').click();
+    await fillPins(page, ELITE);
+
+    await expect(page.locator('#w5500-ledpin')).toBeVisible();
+    await expect(page.locator('#w5500-ledpin-text')).toContainText('GPIO 48 (SCK) is a status LED pin');
+    await expect(page.locator('#w5500-ledpin-text')).toContainText('The status LED stays off');
+    await expect(page.locator('#w5500-strapping')).toBeVisible();
+    await expect(page.locator('#w5500-strapping-text')).toContainText('GPIO 45 (CS) is a strapping pin');
+    await expect(page.locator('#btn-w5500')).toBeEnabled();
+
+    await page.click('#btn-w5500');
+    await expect(page.locator('#w5500-success')).toBeVisible();
+    await expect(page.locator('#w5500-countdown')).toHaveText(/^(15|14|13)$/);
+    expect(posts).toEqual([{ enabled: true, pins: ELITE, mode: 'auto' }]);
+  });
+
+  test('moving SCK off the LED pin hides the LED note while typing (US-171)', async ({ page }) => {
+    await openNetwork(page, { json: OFF });
+
+    await page.locator('#sec-w5500 .switch').click();
+    await fillPins(page, ELITE);
+    await expect(page.locator('#w5500-ledpin')).toBeVisible();
+
+    await pin(page, 'sck').fill('12');
+    await expect(page.locator('#w5500-ledpin')).toBeHidden();
+    await expect(page.locator('#w5500-strapping')).toBeVisible();
+  });
+
+  test('RST on the LED power pin 38 shows the LED note (US-171)', async ({ page }) => {
+    await openNetwork(page, { json: OFF });
+
+    await page.locator('#sec-w5500 .switch').click();
+    await fillPins(page, { ...EXAMPLE, rst: 38 });
+
+    await expect(page.locator('#w5500-ledpin')).toBeVisible();
+    await expect(page.locator('#w5500-ledpin-text')).toContainText('GPIO 38 (RST) is a status LED pin');
+    await expect(page.locator('#w5500-strapping')).toBeHidden();
+  });
+
+  test('a GET without led_pins (older firmware) shows no LED note (US-171)', async ({ page }) => {
+    const { led_pins: _omitted, ...older } = OFF;
+    await openNetwork(page, { json: older });
+
+    await page.locator('#sec-w5500 .switch').click();
+    await fillPins(page, ELITE);
+
+    await expect(page.locator('#w5500-strapping')).toBeVisible();
+    await expect(page.locator('#w5500-ledpin')).toBeHidden();
   });
 
   test('empty INT and RST are sent as null', async ({ page }) => {

@@ -1835,7 +1835,7 @@ void test_eth_spi_json_off(void) {
     String json = WebApiJson::ethSpiJson(board(), ethSpiDefaults(), "off", "");
     TEST_ASSERT_EQUAL_STRING(
         "{\"available\":true,\"enabled\":false,\"pins\":{\"sck\":null,\"mosi\":null,\"miso\":null,\"cs\":null,"
-        "\"irq\":null,\"rst\":null},\"strapping\":[0,3,45,46],\"status\":{\"state\":\"off\"}}",
+        "\"irq\":null,\"rst\":null},\"strapping\":[0,3,45,46],\"led_pins\":[48,38],\"status\":{\"state\":\"off\"}}",
         json.c_str());
 }
 
@@ -1843,7 +1843,7 @@ void test_eth_spi_json_active(void) {
     String json = WebApiJson::ethSpiJson(board(), ethExample(), "active", "");
     TEST_ASSERT_EQUAL_STRING(
         "{\"available\":true,\"enabled\":true,\"pins\":{\"sck\":12,\"mosi\":11,\"miso\":13,\"cs\":10,"
-        "\"irq\":9,\"rst\":14},\"strapping\":[0,3,45,46],\"status\":{\"state\":\"active\"}}",
+        "\"irq\":9,\"rst\":14},\"strapping\":[0,3,45,46],\"led_pins\":[48,38],\"status\":{\"state\":\"active\"}}",
         json.c_str());
 }
 
@@ -1916,6 +1916,44 @@ void test_eth_spi_body_forbidden_pin(void) {
     TEST_ASSERT_EQUAL_STRING("{\"error\":\"GPIO 300 does not exist on this board\"}", out.c_str());
 }
 
+// US-171 (#200): LilyGO T-ETH-Elite, W5500 on the status LED pin 48 of the S3 image
+static EthSpiSettings ethElite() {
+    EthSpiSettings s = { true, 48, 21, 47, 45, 14, -1 };
+    return s;
+}
+
+void test_eth_spi_body_led_pin_allowed_with_a_warning(void) {
+    EthSpiSettings next;
+    bool restart = false;
+    String out;
+    TEST_ASSERT_EQUAL(0, ethStatus("{\"enabled\":true,\"pins\":{\"sck\":48,\"mosi\":21,\"miso\":47,\"cs\":45,"
+                                   "\"irq\":14,\"rst\":null}}",
+                                   ethSpiDefaults(), next, restart, out));
+    TEST_ASSERT_TRUE(restart);
+    TEST_ASSERT_TRUE(next == ethElite());
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"success\":true,\"restart\":true,\"warnings\":["
+        "\"GPIO 45 is a strapping pin: the board may not boot if the module pulls it at power-on\","
+        "\"GPIO 48 is a status LED pin: the LED stays off while the W5500 is enabled\"]}",
+        out.c_str());
+}
+
+void test_board_json_without_led_when_the_w5500_takes_its_pin(void) {
+    const BoardConfig in_use = boardWithEthSpi(board(), ethElite());
+    JsonDocument doc;
+    TEST_ASSERT_FALSE(
+        deserializeJson(doc, WebApiJson::boardSettingsJson(in_use, defaultsFor(board()),
+                                                           AutoShutdownAvailability::AVAILABLE)));
+    TEST_ASSERT_TRUE(doc["led"].isNull());
+    TEST_ASSERT_EQUAL_STRING("otg", doc["usb"]["port"]);
+
+    BoardSettings cur = defaultsFor(board()), next;
+    bool restart;
+    String out;
+    TEST_ASSERT_EQUAL(400, checkBoard("{\"led_on\":false}", in_use, cur, next, restart, out));
+    TEST_ASSERT_EQUAL_STRING("{\"error\":\"No status LED on this board\"}", out.c_str());
+}
+
 void test_eth_spi_body_duplicate_and_required(void) {
     EthSpiSettings next;
     bool restart = false;
@@ -1963,7 +2001,8 @@ void test_eth_spi_json_with_mode(void) {
     String json = WebApiJson::ethSpiJson(board(), ethExample(), NetworkMode::ETHERNET, "active", "");
     TEST_ASSERT_EQUAL_STRING(
         "{\"available\":true,\"enabled\":true,\"mode\":\"ethernet\",\"pins\":{\"sck\":12,\"mosi\":11,\"miso\":13,"
-        "\"cs\":10,\"irq\":9,\"rst\":14},\"strapping\":[0,3,45,46],\"status\":{\"state\":\"active\"}}",
+        "\"cs\":10,\"irq\":9,\"rst\":14},\"strapping\":[0,3,45,46],\"led_pins\":[48,38],"
+        "\"status\":{\"state\":\"active\"}}",
         json.c_str());
 
     JsonDocument doc;
@@ -3248,6 +3287,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_eth_spi_body_forbidden_pin_wins_over_a_valid_mode);
     RUN_TEST(test_eth_spi_json_active_without_connection);
     RUN_TEST(test_eth_spi_body_us126_overload_ignores_the_mode);
+    RUN_TEST(test_eth_spi_body_led_pin_allowed_with_a_warning);
+    RUN_TEST(test_board_json_without_led_when_the_w5500_takes_its_pin);
     RUN_TEST(test_network_links_with_w5500);
     RUN_TEST(test_remote_log_json);
     RUN_TEST(test_remote_log_body_full_update);

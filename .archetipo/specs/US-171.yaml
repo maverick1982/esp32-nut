@@ -6,7 +6,7 @@ epic:
   title: Supporto multi-scheda (ESP32-P4, Ethernet)
 priority: MEDIUM
 points: 3
-status: PLANNED
+status: IN PROGRESS
 body: |-
   #### US-171: W5500 sui pin del LED di stato nell'immagine ESP32-S3, per la LilyGO T-ETH-Elite (#200)
 
@@ -39,8 +39,15 @@ body: |-
   - **RMT e SPI:** non avviando il LED, GPIO 48 non viene mai assegnato all'RMT, quindi non serve staccarlo prima che lo prenda l'SPI; si verifica in pianificazione leggendo il driver del LED.
   - **GPIO 38 sulla T-ETH-Elite:** da verificare sullo schema LilyGO che non sia collegato a qualcosa che il firmware non deve pilotare; con il LED non avviato il firmware non lo tocca.
   - **Fuori ambito:** profilo o immagine dedicata alla T-ETH-Elite, pin del W5500 preimpostati nel firmware, PoE, non avviare il LED quando l'utente lo ha spento senza conflitti di pin.
+
+  **Esito della prova sulla DevKit (2026-12-11, OTA di `test_us171_w5500_led_pins_v1.zip`, Eaton 3S agganciato)**
+  - (a) W5500 spento: `/api/board` con il LED (acceso, livello 1), `led_pins` [48, 38] in `GET /api/network/eth`, nessuna riga sul LED nel System Log.
+  - (b) Pin della Elite abilitati senza modulo (SCK 48, MOSI 21, MISO 47, CS 45, INT 14): POST 200 con gli avvisi di strapping (45) e LED (48); al riavvio `Status LED not started: GPIO 48 is used by the W5500`, W5500 `no_chip`, ritorno al Wi-Fi (stato `fallback`), UPS agganciato; `/api/board` senza LED, POST con `led_on` → 400 "No status LED on this board".
+  - (c) W5500 spento con i pin salvati: LED e sezione tornano (acceso, livello 1), nessuna riga sul LED nel log. Poi pin svuotati, scheda come prima della prova.
 history:
   - status: TODO
     at: "2026-12-11T11:40:42Z"
   - status: PLANNED
     at: "2026-12-11T11:44:47Z"
+  - status: IN PROGRESS
+    at: "2026-12-11T11:48:11Z"

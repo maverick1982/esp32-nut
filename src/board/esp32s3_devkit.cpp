@@ -2,7 +2,8 @@
 
 // ESP32-S3-DevKitC-1: Wi-Fi, no Ethernet, NeoPixel on GPIO 48 powered from GPIO 38.
 // US-126: an external W5500 can be wired to the free GPIOs; the pins are set by the user,
-// these are the ones the S3 can never give to it (the LED pins come from `led`).
+// these are the ones the S3 can never give to it. The LED pins are allowed: the LED is not
+// started while the W5500 uses one of them (US-171).
 static const BoardConfig ESP32S3_DEVKIT = {
     "esp32s3_devkit",
     "ESP32-S3 DevKitC-1",

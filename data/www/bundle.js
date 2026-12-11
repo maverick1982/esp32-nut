@@ -2206,6 +2206,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnW5500 = document.getElementById('btn-w5500');
     const W5500_BTN_IDLE = btnW5500 ? btnW5500.innerHTML : '';
     let w5500Strapping = [];
+    let w5500LedPins = [];  // US-171: allowed, the status LED stays off
     let w5500NoChangeTimer = null;
     const w5500Input = (f) => document.getElementById('w5500-' + f);
     const w5500Cell = (f) => w5500Input(f).closest('.pin-cell');
@@ -2286,16 +2287,29 @@ document.addEventListener('DOMContentLoaded', () => {
         return out;
     }
 
-    // Wire glow and strapping note, live while typing (strapping[] of the GET)
+    // Wire glow, strapping and status LED notes, live while typing (strapping[] and
+    // led_pins[] of the GET)
     function refreshW5500Pins() {
         const pins = readW5500Pins();
         const straps = [];
+        const leds = [];
         W5500_PINS.forEach(f => {
             w5500Cell(f).classList.toggle('is-set', pins[f] !== null);
             const isStrap = pins[f] !== null && w5500Strapping.includes(pins[f]);
             w5500Cell(f).classList.toggle('strap', isStrap);
             if (isStrap) straps.push(`GPIO ${pins[f]} (${W5500_LABEL[f]})`);
+            if (pins[f] !== null && w5500LedPins.includes(pins[f])) leds.push(`GPIO ${pins[f]} (${W5500_LABEL[f]})`);
         });
+        const ledBox = document.getElementById('w5500-ledpin');
+        if (leds.length) {
+            w5500Text(document.getElementById('w5500-ledpin-text'), [
+                { b: `${leds.join(', ')} ${leds.length > 1 ? 'are status LED pins' : 'is a status LED pin'}.` },
+                ' The status LED stays off while the W5500 is enabled; you can still save.'
+            ]);
+            ledBox.hidden = false;
+        } else {
+            ledBox.hidden = true;
+        }
         const box = document.getElementById('w5500-strapping');
         if (straps.length) {
             w5500Text(document.getElementById('w5500-strapping-text'), [
@@ -2342,6 +2356,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function renderW5500(data) {
         w5500Strapping = Array.isArray(data.strapping) ? data.strapping : [];
+        w5500LedPins = Array.isArray(data.led_pins) ? data.led_pins : [];
         const status = data.status || {};
         const st = document.getElementById('w5500-status');
         const stText = document.getElementById('w5500-status-text');

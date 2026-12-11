@@ -102,6 +102,9 @@ private:
     EthSpiStore* eth_spi_store = nullptr;
     EthSpiSettings eth_spi = { false, -1, -1, -1, -1, -1, -1 };
     NetworkMode eth_mode = NetworkMode::AUTO;
+    // Profile of the Board page: without the status LED when the W5500 of the boot uses
+    // one of its pins (US-171). Set by setEthSpi(), not by a save, which restarts the board
+    BoardConfig board_in_use = board();
     void handleGetEthSpi();
     void handleSetEthSpi();
     NvsNutOverrideStore* nut_override_store = nullptr;

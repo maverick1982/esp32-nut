@@ -267,8 +267,16 @@ void setup() {
     restart_policy = RestartPolicy(CrashDiag::consecutiveRestarts());
     chip_temperature.begin();
 
-    // Inizializzazione del LED diagnostico (pin dal profilo della scheda, US-090)
-    diagnostic_led.begin(board().led.pin, board().led.power_pin);
+    // W5500 wired by the user (US-126): off on every board until enabled in the Network page.
+    // Loaded before the LED, which is not started when the W5500 uses one of its pins (US-171)
+    EthSpiSettings eth_spi = eth_spi_store.load(board());
+    const int8_t led_taken = ethSpiLedConflict(board(), eth_spi);
+    if (led_taken >= 0) {
+        AppLogger::log("INFO", "[MAIN] Status LED not started: GPIO %d is used by the W5500", (int)led_taken);
+    }
+    // Status LED, pins from the profile in use (US-090)
+    const BoardConfig led_board = boardWithEthSpi(board(), eth_spi);
+    diagnostic_led.begin(led_board.led.pin, led_board.led.power_pin);
     BoardSettings board_settings = board_settings_store.load(board());
     diagnostic_led.setBrightness(ledBrightness(board_settings.led_level));
     diagnostic_led.setUserEnabled(board_settings.led_on);
@@ -280,8 +288,6 @@ void setup() {
     String saved_hostname = hostname_store.load();
     // Static IP of the Network page, off (DHCP) until saved (US-162)
     const StaticIpConfig static_ip = static_ip_store.load();
-    // W5500 wired by the user (US-126): off on every board until enabled in the Network page
-    EthSpiSettings eth_spi = eth_spi_store.load(board());
     // Link to use with the W5500 on (US-127): AUTO until the user picks one
     const NetworkMode net_mode = eth_spi_store.loadMode();
 

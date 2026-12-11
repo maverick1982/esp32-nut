@@ -689,6 +689,10 @@ static String ethSpiJsonImpl(const BoardConfig& board, const EthSpiSettings& set
     }
     JsonArray strapping = doc["strapping"].to<JsonArray>();
     for (uint8_t i = 0; i < board.spi_eth.strapping_count && i < 4; i++) strapping.add(board.spi_eth.strapping[i]);
+    // US-171: status LED pins, allowed with a warning (the LED is not started then)
+    JsonArray led_pins = doc["led_pins"].to<JsonArray>();
+    if (board.led.pin >= 0) led_pins.add(board.led.pin);
+    if (board.led.power_pin >= 0) led_pins.add(board.led.power_pin);
     JsonObject status = doc["status"].to<JsonObject>();
     status["state"] = state;
     if (reason && reason[0] != '\0') status["reason"] = reason;
@@ -774,6 +778,14 @@ int WebApiJson::checkEthSpiBody(JsonVariantConst body, const BoardConfig& board,
         snprintf(msg, sizeof(msg),
                  "GPIO %d is a strapping pin: the board may not boot if the module pulls it at power-on",
                  (int)straps[i]);
+        warnings.add(msg);
+    }
+    int8_t leds[ETH_SPI_PIN_COUNT];
+    const uint8_t n_leds = ledPinWarnings(board, next, leds);
+    for (uint8_t i = 0; i < n_leds; i++) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "GPIO %d is a status LED pin: the LED stays off while the W5500 is enabled",
+                 (int)leds[i]);
         warnings.add(msg);
     }
     std::string out;
