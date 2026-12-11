@@ -94,30 +94,26 @@ WifiCoprocessorStatus run(const WifiCoprocessor& c, uint32_t timeout_ms, void (*
 
 }  // namespace WifiCoprocessorProbe
 
-namespace WifiCoprocessorUpdate {
-
 #if CONFIG_ESP_HOSTED_ENABLED
-bool begin() {
+bool EspHostedCoprocessorWriter::begin() {
     return hostedBeginUpdate();
 }
 
-bool write(const uint8_t* data, size_t len) {
+bool EspHostedCoprocessorWriter::write(const uint8_t* data, size_t len) {
     // The core takes a non-const buffer; it only reads it
     return hostedWriteUpdate(const_cast<uint8_t*>(data), (uint32_t)len);
 }
 
-bool end() {
+bool EspHostedCoprocessorWriter::end() {
     return hostedEndUpdate();
 }
 
-bool activate() {
+bool EspHostedCoprocessorWriter::activate() {
     return hostedActivateUpdate();
 }
 #else
-bool begin() { return false; }
-bool write(const uint8_t*, size_t) { return false; }
-bool end() { return false; }
-bool activate() { return false; }
+bool EspHostedCoprocessorWriter::begin() { return false; }
+bool EspHostedCoprocessorWriter::write(const uint8_t*, size_t) { return false; }
+bool EspHostedCoprocessorWriter::end() { return false; }
+bool EspHostedCoprocessorWriter::activate() { return false; }
 #endif
-
-}  // namespace WifiCoprocessorUpdate

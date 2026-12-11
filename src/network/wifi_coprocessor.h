@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "board/board.h"
+#include "CoprocessorUploadSession.h"
 
 /**
  * @brief The Wi-Fi coprocessor of the board at boot (ADR 0016, sections 2 and 5).
@@ -38,18 +39,17 @@ WifiCoprocessorStatus run(const WifiCoprocessor& c, uint32_t timeout_ms, void (*
 
 /**
  * @brief Writes a new firmware to the coprocessor (ADR 0016, section 5): the ESP-Hosted update
- * API of the core. The coprocessor writes it to its other OTA partition, so an interrupted
- * update leaves the old firmware running; activate() makes it boot the new one. Only while
- * the coprocessor answers (the route exists only then); the caller checks the image first
- * (CoprocessorImage). loopTask.
+ * API of the core, for CoprocessorUploadSession, which checks the image first. The coprocessor
+ * writes it to its other OTA partition, so an interrupted update leaves the old firmware
+ * running; activate() makes it boot the new one. Only while the coprocessor answers (the route
+ * exists only then). loopTask.
  */
-namespace WifiCoprocessorUpdate {
-
-bool begin();
-bool write(const uint8_t* data, size_t len);
-bool end();
-bool activate();
-
-}  // namespace WifiCoprocessorUpdate
+class EspHostedCoprocessorWriter : public ICoprocessorWriter {
+public:
+    bool begin() override;
+    bool write(const uint8_t* data, size_t len) override;
+    bool end() override;
+    bool activate();
+};
 
 #endif  // NETWORK_WIFI_COPROCESSOR_H

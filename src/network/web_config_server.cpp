@@ -20,7 +20,6 @@
 #include "esp_timer.h"
 #include "esp_chip_info.h"
 #include "network/wifi_coprocessor.h"
-#include "CoprocessorImage.h"
 
 // PlatformIO environment of the image (scripts/build_env.py); empty when built without it
 #ifndef NUT_BUILD_ENV
@@ -1267,24 +1266,6 @@ void WebConfigServer::handleOTAUpload() {
 
 // --- Wi-Fi coprocessor firmware (ADR 0016, section 5) ---
 
-void WebConfigServer::coprocessorUploadFail(int status, const char* message) {
-    if (cp_failed) return;
-    cp_failed = true;
-    cp_status = status;
-    cp_error = message;
-    AppLogger::log("ERROR", "[NETWORK] Coprocessor update refused: %s", message);
-}
-
-bool WebConfigServer::coprocessorWrite(const uint8_t* data, size_t len) {
-    if (len == 0) return true;
-    if (!WifiCoprocessorUpdate::write(data, len)) {
-        coprocessorUploadFail(500, "The coprocessor did not accept the data: its old firmware stays");
-        return false;
-    }
-    cp_written += len;
-    return true;
-}
-
 void WebConfigServer::handleCoprocessorUpload() {
     // As handleOTAUpload(): a POST that is not multipart has no HTTPUpload
     if (!server.header("Content-Type").startsWith("multipart/")) return;
@@ -1292,98 +1273,64 @@ void WebConfigServer::handleCoprocessorUpload() {
     // coprocessor over SDIO: the loopTask watchdog is fed per chunk (US-085)
     esp_task_wdt_reset();
     HTTPUpload& upload = server.upload();
-    if (upload.status == UPLOAD_FILE_START) {
-        cp_upload_started = true;
-        cp_began = false;
-        cp_failed = false;
-        cp_status = 0;
-        cp_error = "";
-        cp_version = "";
-        cp_head_len = 0;
-        cp_written = 0;
-        cp_start_ms = millis();
-        if (!authorizedQuiet()) {
-            coprocessorUploadFail(401, "Not authenticated");
-        } else {
-            AppLogger::log("INFO", "[NETWORK] Coprocessor firmware upload started: %s", upload.filename.c_str());
-        }
-        return;
-    }
-    if (upload.status == UPLOAD_FILE_ABORTED) {
-        // No abort in the update API: without end() the coprocessor keeps booting its old firmware
-        AppLogger::log("ERROR", "[NETWORK] Coprocessor firmware upload aborted after %u bytes",
-                       (unsigned)cp_written);
-        cp_upload_started = false;
-        return;
-    }
-    if (cp_failed) return;  // refused: the rest of the file is read and dropped
-
-    const uint8_t* data = upload.buf;
-    size_t len = upload.status == UPLOAD_FILE_WRITE ? upload.currentSize : 0;
-    if (!cp_began) {
-        // The check needs the first 256 bytes: they may come in more than one chunk
-        const size_t take = len < sizeof(cp_head) - cp_head_len ? len : sizeof(cp_head) - cp_head_len;
-        memcpy(cp_head + cp_head_len, data, take);
-        cp_head_len += take;
-        data += take;
-        len -= take;
-        if (cp_head_len < sizeof(cp_head) && upload.status != UPLOAD_FILE_END) return;
-        const char* target = coprocessor ? coprocessor->target : "";
-        CoprocessorImage::Info info;
-        const CoprocessorImage::Result r = CoprocessorImage::check(cp_head, cp_head_len, target, info);
-        char msg[112];
-        CoprocessorImage::message(r, info, target, msg, sizeof(msg));
-        if (r != CoprocessorImage::Result::OK) {
-            coprocessorUploadFail(400, msg);
+    const bool start = upload.status == UPLOAD_FILE_START;
+    // What this chunk changed, for the log lines
+    const bool was_failed = !start && cp_session.failed();
+    const bool was_checked = !start && cp_session.version()[0] != '\0';
+    switch (upload.status) {
+        case UPLOAD_FILE_START:
+            cp_start_ms = millis();
+            cp_session.start(authorizedQuiet(), coprocessor ? coprocessor->target : "");
+            if (!cp_session.failed()) {
+                AppLogger::log("INFO", "[NETWORK] Coprocessor firmware upload started: %s", upload.filename.c_str());
+            }
+            break;
+        case UPLOAD_FILE_WRITE:
+            cp_session.write(upload.buf, upload.currentSize);
+            break;
+        case UPLOAD_FILE_END:
+            cp_session.finish();
+            break;
+        default:
+            // No abort in the update API: without end() the coprocessor keeps booting its old firmware
+            AppLogger::log("ERROR", "[NETWORK] Coprocessor firmware upload aborted after %u bytes",
+                           (unsigned)cp_session.written());
+            cp_session.abort();
             return;
-        }
-        cp_version = info.version;
-        AppLogger::log("INFO", "[NETWORK] Coprocessor update: %s, writing", msg);
-        if (!WifiCoprocessorUpdate::begin()) {
-            coprocessorUploadFail(500, "The coprocessor did not start the update: its old firmware stays");
-            return;
-        }
-        cp_began = true;
-        if (!coprocessorWrite(cp_head, cp_head_len)) return;
     }
-    if (!coprocessorWrite(data, len)) return;
-    if (upload.status == UPLOAD_FILE_END) {
-        if (!WifiCoprocessorUpdate::end()) {
-            coprocessorUploadFail(500, "The coprocessor refused the image: its old firmware stays");
-            return;
-        }
-        AppLogger::log("INFO", "[NETWORK] Coprocessor firmware %s written: %u bytes in %u ms", cp_version.c_str(),
-                       (unsigned)cp_written, (unsigned)(millis() - cp_start_ms));
+    if (!was_checked && cp_session.version()[0] != '\0') {
+        AppLogger::log("INFO", "[NETWORK] Coprocessor update: ESP-Hosted firmware %s for %s, writing",
+                       cp_session.version(), coprocessor ? coprocessor->target : "?");
+    }
+    if (!was_failed && cp_session.failed()) {
+        AppLogger::log("ERROR", "[NETWORK] Coprocessor update refused: %s", cp_session.error());
+    } else if (upload.status == UPLOAD_FILE_END && !cp_session.failed()) {
+        AppLogger::log("INFO", "[NETWORK] Coprocessor firmware %s written: %u bytes in %u ms", cp_session.version(),
+                       (unsigned)cp_session.written(), (unsigned)(millis() - cp_start_ms));
     }
 }
 
 void WebConfigServer::handleCoprocessorUploadDone() {
     server.sendHeader("Connection", "close");
-    if (!cp_upload_started) {
-        server.send(400, "application/json", "{\"error\":\"multipart upload required\"}");
-        return;
-    }
-    cp_upload_started = false;
-    if (cp_failed || !cp_began) {
-        JsonDocument doc;
-        doc["error"] = cp_failed ? cp_error : String("No file received");
-        String out;
-        serializeJson(doc, out);
-        server.send(cp_failed ? cp_status : 400, "application/json", out);
-        return;
-    }
+    const CoprocessorUploadSession::Response r = cp_session.close();
     JsonDocument doc;
-    doc["success"] = true;
-    doc["version"] = cp_version;
     String out;
+    if (r.status != 200) {
+        doc["error"] = r.error;
+        serializeJson(doc, out);
+        server.send(r.status, "application/json", out);
+        return;
+    }
+    doc["success"] = true;
+    doc["version"] = r.version;
     serializeJson(doc, out);
     server.send(200, "application/json", out);
     // The coprocessor boots the new firmware; the board restarts so ESP-Hosted connects to it.
     // A coprocessor that does not come back leaves the board without Wi-Fi (ADR 0016 section 2)
-    if (!WifiCoprocessorUpdate::activate()) {
+    if (!cp_writer.activate()) {
         AppLogger::log("WARN", "[NETWORK] Coprocessor did not confirm the activation: restarting anyway");
     }
-    AppLogger::log("INFO", "[NETWORK] Coprocessor firmware %s installed: restarting", cp_version.c_str());
+    AppLogger::log("INFO", "[NETWORK] Coprocessor firmware %s installed: restarting", r.version);
     should_restart = true;
     restart_request_time = millis();
 }
