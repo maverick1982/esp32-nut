@@ -26,6 +26,7 @@
 #include "network/syslog_output.h"
 #include "core/update_settings.h"
 #include "core/log_settings_store.h"
+#include "core/notifications_settings_store.h"
 #include "core/time_settings_store.h"
 #include "network/ntp_clock.h"
 
@@ -121,6 +122,10 @@ private:
     const ChipTemperatureReading* chip_temperature = nullptr;
     void handleGetTime();
     void handleSetTime();
+    NotificationsSettingsStore notifications_settings_store;
+    void handleGetNotifications();
+    void handleSetNotifications();
+    void handleNotificationsTestSmtp();
 
     void handleConnect();
     void handleLogs();

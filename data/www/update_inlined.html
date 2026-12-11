@@ -606,7 +606,8 @@ body {
 }
 
 input[type="text"],
-input[type="password"] {
+input[type="password"],
+input[type="number"] {
     background: rgba(0, 0, 0, 0.3);
     border: 1px solid var(--bg-panel-border);
     color: var(--text-primary);
@@ -1954,6 +1955,14 @@ input[readonly] {
     align-items: center;
     gap: 0.5rem;
 }
+#row-onbattery-reminder .board-control {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+#notifications-on-battery-reminder {
+    width: 7rem;
+}
 
 /* Wrapper for text input / select: holds the length counter or the chevron */
 .set-field {
@@ -1962,6 +1971,7 @@ input[readonly] {
     min-width: 0;
 }
 .set-field input[type="text"],
+.set-field input[type="number"],
 .set-field select {
     width: 100%;
     padding: 0.5rem 3.2rem 0.5rem 0.7rem;
@@ -3439,18 +3449,36 @@ body.auth-page {
 .rlog-form { display: flex; flex-direction: column; gap: 1rem; }
 .rlog-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem 1.25rem; }
 .rlog-fields .wide { grid-column: span 3; }
+.smtp-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.smtp-server-field { grid-column: span 2; }
+.smtp-fields > .form-group:nth-child(4),
+.smtp-fields > .form-group:nth-child(5),
+.smtp-fields > .form-group:nth-child(6),
+.smtp-fields > .form-group:nth-child(7) { grid-column: span 2; }
+#notifications-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+#notifications-status { display: flex; margin-top: 0.5rem; min-width: 0; white-space: normal; }
+#notifications-status:empty { display: none; }
 /* US-117: server and time zone, half each */
 .time-fields .form-group { grid-column: span 2; }
 .rlog-form .form-actions { display: flex; align-items: center; gap: 1rem; }
 .rlog-form .cmd-result { min-width: 0; white-space: normal; justify-content: flex-start; }
 @media (max-width: 1180px) {
     .rlog-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .smtp-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; }
     .rlog-fields .wide { grid-column: auto; }
     .time-fields .form-group { grid-column: span 1; }
 }
 @media (max-width: 768px) {
     .logs-status > * { flex: 1 1 auto; }
     .rlog-fields { grid-template-columns: 1fr; }
+    .smtp-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .smtp-server-field { grid-column: span 2; }
+    .smtp-fields > .form-group:nth-child(4),
+    .smtp-fields > .form-group:nth-child(5),
+    .smtp-fields > .form-group:nth-child(6),
+    .smtp-fields > .form-group:nth-child(7) { grid-column: span 1; }
+    #notifications-actions { flex-direction: row; align-items: center; }
+    #notifications-actions .btn { width: auto; }
     .rlog-form .form-actions { flex-direction: column; align-items: stretch; }
     .rlog-form .form-actions .btn { justify-content: center; }
 }

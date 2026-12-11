@@ -29,6 +29,9 @@
 #include "network/syslog_output.h"
 #include "network/ntp_clock.h"
 #include "core/time_settings_store.h"
+#include "core/notifications_settings_store.h"
+#include "core/on_battery_reminder.h"
+#include "network/smtp_notifier.h"
 
 USBHostUPS usb_ups;
 ConfigManager config_mgr;
@@ -62,6 +65,7 @@ static LogDispatcher log_dispatcher;
 static UpdateSettings update_settings;
 static SyslogOutput syslog_output;
 static LogSettingsStore log_settings_store;
+static NotificationsSettingsStore notifications_settings_store;
 
 // Network time and time zone of Board Settings (US-117, ADR 0009), NVS "time"
 static TimeSettingsStore time_settings_store;
@@ -482,6 +486,68 @@ void loop() {
     MemDiag::loop(now);
     ntp_clock.poll(now);
 
+    static NotificationsSettings notification_settings = notifications_settings_store.load();
+    static uint32_t notification_settings_loaded_at = 0;
+    if (now - notification_settings_loaded_at >= 1000) {
+        notification_settings = notifications_settings_store.load();
+        notification_settings_loaded_at = now;
+    }
+
+    // SMTP needs a valid system clock for its session, including TLS certificate checks.
+    // Wait for NTP sync as well as the network link before consuming the startup event.
+    static bool startup_notification_checked = false;
+    if (!startup_notification_checked && network_mgr.isConnected() && ntp_clock.status().has_time) {
+        startup_notification_checked = true;
+        if (notification_settings.smtp_enabled && notification_settings.on_startup) {
+            const String subject="ESP32-NUT started", body="The ESP32-NUT UPS monitor has started and network connectivity is ready.";
+            SmtpNotifier::sendAsync(notification_settings,subject,body);
+        }
+    }
+
+    // Notify on power-state changes and periodically while the UPS remains on battery.
+    static String previous_power_state;
+    static OnBatteryReminder on_battery_reminder;
+    if (usb_ups.isConnected() && !usb_ups.isDataStale()) {
+        String ups_status = usb_ups.getUPSStatusString();
+        bool on_battery = ups_status.startsWith("OB");
+        bool online = ups_status.startsWith("OL");
+        String current_power_state = on_battery ? "OB" : (online ? "OL" : "");
+        const bool state_changed = current_power_state.length() > 0 && previous_power_state.length() > 0 &&
+                                   current_power_state != previous_power_state;
+        if (state_changed && network_mgr.isConnected()) {
+            String subject, body;
+            bool selected=false;
+            if (current_power_state == "OB" && notification_settings.on_battery) {
+                subject="UPS power lost";
+                body="The UPS is running on battery power.";
+                selected=true;
+            }
+            else if (current_power_state == "OL" && notification_settings.back_online) {
+                subject="UPS power restored";
+                body="The UPS has returned to line power.";
+                selected=true;
+            }
+            if (selected && notification_settings.smtp_enabled) {
+                SmtpNotifier::sendAsync(notification_settings,subject,body);
+            }
+        }
+
+        const uint32_t repeat_at = millis();
+        const bool reminder_due = on_battery_reminder.due(
+            on_battery && notification_settings.on_battery && notification_settings.smtp_enabled,
+            notification_settings.on_battery_reminder_minutes, repeat_at);
+        if (reminder_due && network_mgr.isConnected()) {
+            String subject = "UPS still running on battery";
+            String body = "The UPS is still running on battery power.";
+            SmtpNotifier::sendAsync(notification_settings, subject, body);
+            on_battery_reminder.notified(repeat_at);
+        }
+        if (current_power_state.length() > 0) previous_power_state = current_power_state;
+    } else {
+        // Do not count time while UPS state is unavailable or stale as battery runtime.
+        on_battery_reminder.due(false, notification_settings.on_battery_reminder_minutes, millis());
+    }
+
     // Before the early return for an invalid config (the timer is disabled there anyway)
     if (ap_timeout.isEnabled()) {
         // The station count is read once per second: plenty for a 10 minute timeout
@@ -599,4 +665,3 @@ void loop() {
     delay(10);
 }
 #endif
-
