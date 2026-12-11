@@ -48,6 +48,7 @@ Chosen option: **B**, because it implements the capability ADR 0010 announced, k
 ### 2. Runtime Wi-Fi capability
 
 * At boot, before `planNetwork()`, a board with a coprocessor starts it once (bounded, under the Task WDT) and records the outcome: answered, or not, with the reason.
+* **Answered means a reply.** `hostedInitWiFi()` returns `true` once ESP-Hosted reconfigures its transport, also with no coprocessor at all: in a test on a P4-NANO with the C6 clock moved to another GPIO (2026-12-08), the SDIO card init failed 15 times, ESP-Hosted gave up after about 10 s and the call still returned `true`, so the board started the station on a dead transport and could not be reached over Wi-Fi. After `hostedInitWiFi()` the board therefore asks the coprocessor for its station MAC (`esp_wifi_remote_get_mac()`, which fails at once while the ESP-Hosted transport is down and otherwise goes over RPC). The firmware version query is not the criterion: the factory firmware of the measured C6 reports no version. The decision is pure logic (`CoprocessorVerdict`), the whole start stays within 10 s.
 * **Answered:** the board is a Wi-Fi board: Wi-Fi settings, access point, captive portal and the access point recovery of PDR 0001 (PDR 0002 D5).
 * **Not answered:** the board is planned exactly as a board without Wi-Fi (US-090..092): Ethernet, the recovery window after the double reset, no Wi-Fi page. The System Log says why, once, and the board page shows it. A broken coprocessor can therefore never lock the user out.
 * The capability is decided once per boot. A coprocessor that fails later is a link failure like any Wi-Fi loss, handled by the existing link logic.
@@ -78,15 +79,16 @@ Chosen option: **B**, because it implements the capability ADR 0010 announced, k
 
 The board page shows the chip model and revision and the PlatformIO environment the image was built for (`NUT_BUILD_ENV`), with the coprocessor of section 5. A user can tell from the board whether the installed image matches the chip revision (PDR 0002 D2) and whether the coprocessor works.
 
-### 7. First board: Waveshare ESP32-P4-NANO
+### 7. Boards: one generic profile, dedicated images
 
-* Profile `waveshare_p4_nano`: IP101 PHY at address 1, MDC 31, MDIO 52, RMII clock in on 50, PHY reset 51 (as `esp32p4_eth`); ESP32-C6 on SDIO CLK 18, CMD 19, D0-D3 14-17, reset 54; the UPS on the USB 2.0 High-Speed port (Type-A); no status LED (only a power LED); initial link mode Ethernet.
-* Two images as for the other P4 boards: `esp32-p4-nano` (chip v3.1+) and `esp32-p4-nano-v1` (chip v1.x), with release zips, web installer manifests, CI and README entries. The v1 image is built but untested until a tester confirms it.
-* The other P4 boards with a C6 (P4-WIFI6-POE-ETH, Function EV board) can follow with their own profile once their pins are checked against their schematics.
+* Profile `esp32p4_eth_wifi`, "ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)": IP101 PHY at address 1, MDC 31, MDIO 52, RMII clock in on 50, PHY reset 51 (as `esp32p4_eth`); ESP32-C6 on SDIO CLK 18, CMD 19, D0-D3 14-17, reset 54; the UPS on the USB 2.0 High-Speed port; no status LED; initial link mode Ethernet.
+* The boards checked against their schematics use exactly these pins: Waveshare ESP32-P4-NANO (the first board, tested), Waveshare ESP32-P4-WIFI6-POE-ETH, Waveshare ESP32-P4-WIFI6-DEV-KIT (Rev1.1 with chip v1.3, Rev1.2 with chip v3.1) and Espressif ESP32-P4-Function-EV-Board (v1.4 and v1.5.2).
+* **Dedicated images, not detection in the `esp32-p4-eth` image.** Without a coprocessor the start takes about 10 s and needs the check of section 2, and on a P4-ETH the SDIO and reset pins go only to the header, where the start would drive whatever the user wired there. Two images as for the other P4 boards: `esp32-p4-eth-wifi` (chip v3.1+) and `esp32-p4-eth-wifi-v1` (chip v1.x), with release zips, web installer manifests, CI and README entries. The v1 image is built but untested until a tester confirms it. The `esp32-p4-eth` images never start a coprocessor: on these boards they run on Ethernet only.
+* Boards with a C6 and no Ethernet (ESP32-P4-WIFI6, display boards) and boards wired differently need their own profile.
 
 ### 8. Tests
 
-* **Native:** `test_net_boot_plan` gains the rows of a board with built-in Ethernet and Wi-Fi in every mode, with and without a configured Wi-Fi network, with the double reset, and with a coprocessor that did not answer (planned as a board without Wi-Fi); the existing rows stay unchanged. The board profile test checks the P4-NANO data. The JSON of the board page and of the link mode get `test_web_api` cases.
+* **Native:** `test_net_boot_plan` gains the rows of a board with built-in Ethernet and Wi-Fi in every mode, with and without a configured Wi-Fi network, with the double reset, and with a coprocessor that did not answer (planned as a board without Wi-Fi); the existing rows stay unchanged. The board profile test checks the `esp32p4_eth_wifi` data and `withRuntimeWifi()`. `test_coprocessor_verdict` covers the outcome of the start (a started transport without a reply counts as not answered), `test_coprocessor_upload` the upload session of section 5. The JSON of the board page and of the link mode get `test_web_api` cases.
 * **E2E:** the link section of the Network page on a board with built-in Ethernet and Wi-Fi, and the board page with chip revision, image and coprocessor.
 * **Build:** all images, as in CI.
 * **Hardware** (Waveshare ESP32-P4-NANO, chip v3.x): Ethernet as today; Automatic, Ethernet and Wi-Fi modes; joining a Wi-Fi network; switching in Automatic when the cable is unplugged and plugged; the double reset starting the access point; the coprocessor information on the board page.
@@ -110,7 +112,8 @@ The board page shows the chip model and revision and the PlatformIO environment 
 ## Impact on Agent Implementation
 
 * Coprocessor pins are profile data (`board().wifi_coprocessor`), passed to `WiFi.setPins()` in the `net` adapter; never literals elsewhere, never a setting, no `#if` per board.
-* Code that offers Wi-Fi (routes, pages, the access point, the plan) asks the runtime capability, not `board().has_wifi` alone, on boards with a coprocessor.
+* Code that offers Wi-Fi (routes, pages, the access point, the plan) asks the runtime capability, not `board().has_wifi` alone, on boards with a coprocessor. `setup()` builds the runtime profile once (`withRuntimeWifi()`) and passes it, with the coprocessor status, to the network manager and the web server: no global holds them.
+* The coprocessor counts as answered only after a reply to a request (section 2), never on the result of `hostedInitWiFi()` alone.
 * `planNetwork()` stays pure and keeps every existing row of `test_net_boot_plan` unchanged; new behavior comes as new rows.
 * Write the coprocessor's flash only through the upload of section 5, after the image check, and only with the update API of the core; never let the board download the coprocessor firmware.
 * Keep the link mode storage (namespace `eth`, key `mode`) and its values: existing boards must keep their saved mode.
