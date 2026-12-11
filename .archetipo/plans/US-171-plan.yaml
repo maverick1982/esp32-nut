@@ -1,0 +1,355 @@
+schema: archetipo/plan/v2
+spec_code: US-171
+body: |
+  ---
+  type: plan
+  title: "US-171: W5500 sui pin del LED di stato nell'immagine ESP32-S3, per la LilyGO T-ETH-Elite (#200) — Piano di implementazione"
+  description: "Piano di implementazione per US-171"
+  tags: [plan, implementation, US-171]
+  ---
+  # US-171: W5500 sui pin del LED di stato nell'immagine ESP32-S3, per la LilyGO T-ETH-Elite (#200) — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-11
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-005 — Supporto multi-scheda (ESP32-P4, Ethernet)
+  **Priorità:** MEDIUM | **Punti:** 3
+
+  **User Story**
+  Come utente di una scheda ESP32-S3 con il W5500 integrato su GPIO 48, come la LilyGO T-ETH-Elite,
+  voglio inserire nella pagina Network i pin del W5500 anche quando coincidono con quelli del LED di stato della DevKit,
+  in modo da usare la rete via cavo con l'immagine `esp32-s3-standard`, senza un firmware dedicato alla mia scheda.
+
+  **Criteri di Accettazione**
+  Vedi la spec US-171 nel backlog: pin del LED ammessi, avviso, LED non avviato, pagina Board, nessuna regressione, test, documentazione, prova.
+
+  ---
+
+  ## Soluzione tecnica
+
+  Il conflitto si risolve con dati e logica pura in `include/board/eth_spi_settings.h`: la validazione smette di rifiutare i pin del LED, e una funzione deriva dal profilo e dalle impostazioni del W5500 il "profilo in uso", cioè il profilo senza LED quando il W5500 attivo ne usa un pin. Firmware e WebApi consumano quel profilo come già consumano `board()`, quindi la pagina Board e il `PUT /api/board` si comportano come su una scheda senza LED senza nuovi casi speciali (ADR 0010: decisione in un'unità senza hardware, adapter sottili).
+
+  - **Validazione (`checkEthSpiSettings`)**: tolto il controllo `pin == b.led.pin || pin == b.led.power_pin`. Restano GPIO inesistenti, intervalli riservati del profilo (USB, flash, PSRAM, console) e duplicati. `sanitizeEthSpi` quindi non spegne più un W5500 salvato sui pin del LED.
+  - **Avvisi**: nuova `ledPinWarnings(b, s, out[])`, gemella di `strappingWarnings`: i pin impostati che sono `b.led.pin` o `b.led.power_pin` (>= 0), ognuno una volta. Le due funzioni condividono un helper privato che raccoglie i pin impostati che soddisfano un predicato, per non duplicare il ciclo; l'estrazione dell'helper è un refactoring in un commit separato (ADR 0010).
+  - **Conflitto**: `ethSpiLedConflict(b, s)` restituisce il primo pin del LED (dati o alimentazione) usato da un W5500 **abilitato**, altrimenti -1. Con il modulo spento i pin salvati non contano. Abilitato vale anche in modalità Wi-Fi (US-127): la regola resta una sola e la pagina lo dice già nell'avviso.
+  - **Profilo in uso**: `boardWithEthSpi(b, s)` restituisce una copia di `BoardConfig` con `led = { -1, -1 }` quando `ethSpiLedConflict` >= 0, altrimenti una copia identica. `hasLed()` sulla copia è falso, quindi `boardSettingsJson` omette `led` e `checkBoardSettingsBody` risponde 400 "No status LED on this board" senza modifiche. `BoardSettings` in NVS non viene toccato: con il W5500 spento le impostazioni del LED tornano valide.
+  - **Boot (`src/core/main.cpp`)**: `eth_spi_store.load(board())` si sposta prima dell'avvio del LED. `diagnostic_led.begin()` riceve i pin di `boardWithEthSpi(board(), eth_spi)`; con il conflitto riceve -1/-1 e resta un no-op. Fatto verificato: `DiagnosticLED` costruisce `Adafruit_NeoPixel` con pin -1 e configura i pin solo in `begin()`, quindi senza `begin()` né l'RMT né `pinMode(38)` toccano i pin del W5500 (l'assunzione della spec su RMT/SPI è confermata). Riga INFO: `[MAIN] Status LED not started: GPIO %d is used by the W5500`.
+  - **Web server (`src/network/web_config_server.cpp`)**: un membro `BoardConfig board_in_use` (inizializzato a `board()` nel costruttore) viene calcolato in `setEthSpi()` con `boardWithEthSpi(board(), settings)` e non cambia al salvataggio del W5500 (il salvataggio riavvia la scheda): riflette lo stato del boot. `handleGetBoard()` e `handleSetBoard()` passano `board_in_use` a WebApiJson al posto di `board()`.
+  - **API W5500**: `GET /api/network/eth` aggiunge `"led_pins":[48,38]` (i pin del LED del profilo >= 0, vuoto senza LED), accanto a `"strapping"`. `POST /api/network/eth` aggiunge a `warnings` una voce per ogni pin del LED impostato: `GPIO 48 is a status LED pin: the LED stays off while the W5500 is enabled`. Le voci di strapping restano come oggi e vengono prima.
+  - **Web UI (`data/www/index.html`, `data/www/bundle.js`)**: un secondo riquadro `#w5500-ledpin` (stessa forma di `#w5500-strapping`) mostrato mentre si scrive quando un campo contiene un pin di `led_pins`: "GPIO 48 (SCK) is a status LED pin. The status LED stays off while the W5500 is enabled; you can still save." Il testo in fondo alla sezione toglie "and the status LED" dai pin non ammessi. La pagina Board non cambia: nasconde già la sezione senza `led`.
+  - **Documentazione**: README e README.it.md (punto "Pins that cannot be used" e riga della T-ETH-Elite nella tabella "Known pins", ripresa dalla PR #201 senza il riferimento all'immagine dedicata); PDR 0002 riga D4 con una nota datata su US-171; commenti di `eth_spi_settings.h` e `src/board/esp32s3_devkit.cpp`.
+  - **ADR**: rispetta ADR 0010 (logica pura, profilo come dato, nessun global, refactoring separato). Aggiorna con una nota PDR 0002 D4 (i pin del LED escono dall'elenco dei vietati; resta valido il ritorno al Wi-Fi o all'access point). Non introduce ADR nuove. Nessun nuovo env PlatformIO, asset di release o voce nell'installer.
+  - **Fuori ambito** (dalla spec): profilo dedicato, pin preimpostati, PoE, LED spento dall'utente senza conflitto (oggi `begin()` parte comunque).
+
+  ---
+
+  ## Strategia di test
+
+  Test prima del codice: i test nativi descrivono validazione, avvisi, conflitto e profilo in uso; i test di WebApi descrivono il JSON; l'e2e descrive l'avviso nella pagina Network. L'avvio del LED in `main.cpp` e il membro del web server sono adapter sottili: si verificano con la build e con la prova sulla scheda.
+
+  - `test/test_eth_spi_settings`: `test_status_led_pins_are_refused` diventa `test_status_led_pins_are_allowed` (pin della Elite 48/21/47/45/14 validi; GPIO 38 su CS valido); `ledPinWarnings` (48 e 38, ognuno una volta, nessun pin con l'esempio); `ethSpiLedConflict` (Elite abilitata → 48; solo 38 → 38; Elite disabilitata → -1; esempio → -1); `boardWithEthSpi` (con conflitto `hasLed` falso e gli altri campi uguali; senza conflitto `led` invariato); `sanitizeEthSpi` lascia abilitata la Elite. Le prove esistenti su riservati, duplicati e strapping restano invariate.
+  - `test/test_web_api`: `ethSpiJson` contiene `led_pins` [48,38]; `checkEthSpiBody` con i pin della Elite risponde 0 con due avvisi (strapping 45, poi LED 48); `boardSettingsJson(boardWithEthSpi(...))` senza `led`; `checkBoardSettingsBody` sullo stesso profilo con `led_on` → 400 "No status LED on this board".
+  - Suite nativa completa (`pio test -e native` più gli env nativi dei profili), build di `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`.
+  - Prova sulla DevKit di test (con consenso esplicito, OTA): W5500 spento → LED come prima e sezione Status LED presente; pin della Elite abilitati senza modulo → ritorno al Wi-Fi, LED spento, riga INFO nel System Log, sezione Status LED assente; W5500 spento di nuovo → LED e sezione tornano con il livello salvato. Poi firmware di prova su #200 per brentlopez.
+
+  ### Test E2E — Simulazione utente
+
+  **Framework:** Playwright (`e2e/`, `npm run e2e`)
+  **Video demo:** non previsto: l'effetto principale (LED spento, Ethernet sulla Elite) è su hardware; `archetipo-review` decide.
+
+  | Scenario | Flusso utente |
+  |---|---|
+  | Pin della Elite | L'utente apre Network, attiva il W5500, scrive SCK 48, MOSI 21, MISO 47, CS 45, INT 14: compaiono il riquadro LED ("GPIO 48 (SCK) is a status LED pin") e quello di strapping (GPIO 45); salva, il POST contiene i pin e parte il conto alla rovescia |
+  | Pin del LED tolto | L'utente cambia SCK da 48 a 12: il riquadro LED sparisce mentre scrive, quello di strapping resta per CS 45 |
+  | Solo GPIO 38 | L'utente mette 38 in RST: il riquadro LED compare con "GPIO 38 (RST)" |
+  | Board senza LED | Già coperto da `board-settings.spec.ts` "board without status LED: no LED section, USB section only": è la risposta che il firmware dà con il conflitto |
+
+  _Piano generato con ARchetipo Planning — 2026-12-11_
+tasks:
+  - id: TASK-01
+    title: 'Test nativi: pin del LED ammessi, avvisi, conflitto e profilo in uso'
+    type: Test
+    status: TODO
+    body: |
+      ## Descrizione
+      **Obiettivo:** descrivere con test che falliscono il nuovo comportamento di `eth_spi_settings.h`, prima del codice.
+
+      **Leggi:** `test/test_eth_spi_settings/test_main.cpp` (stile, helper `pins()`, `assertRefused`, `example()`); `include/board/eth_spi_settings.h`; `src/board/esp32s3_devkit.cpp` (LED 48/38, strapping 0/3/45/46).
+
+      **Modifica:** in `test/test_eth_spi_settings/test_main.cpp`, con un helper `elite()` = `pins(true, 48, 21, 47, 45, 14, -1)` e un commento "LilyGO T-ETH-Elite (#200, US-171)":
+      1. sostituisci `test_status_led_pins_are_refused` con `test_status_led_pins_are_allowed`: `checkEthSpiSettings(board(), elite())` vero; `pins(true, 12, 11, 13, 38, 9, 14)` vero;
+      2. `test_led_pin_warnings`: `ledPinWarnings(board(), elite(), out)` → 1 pin (48); con 48 su SCK e 38 su RST → 2 pin (48, 38); `example()` → 0;
+      3. `test_led_conflict`: `ethSpiLedConflict(board(), elite())` → 48; con solo 38 (RST) → 38; `elite()` con `enabled = false` → -1; `example()` → -1;
+      4. `test_board_with_eth_spi`: con `elite()` `hasLed(boardWithEthSpi(board(), elite()))` falso, `led.pin` e `led.power_pin` -1, `name`, `spi_eth.gpio_max` e `usb.port_count` uguali a `board()`; con `example()` `led.pin` 48 e `led.power_pin` 38;
+      5. `test_sanitize_keeps_the_elite_enabled`: `sanitizeEthSpi(board(), elite()).enabled` vero.
+      Registra i test in `main()`. `hasLed` è in `board/board_settings.h`: includilo se serve.
+
+      **Passi:** scrivi i test; esegui `pio test -e native -f test_eth_spi_settings` (PATH con `C:\msys64\ucrt64\bin`).
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_eth_spi_settings/test_main.cpp — nuovi test, uno sostituito
+
+      ## Criteri di Completamento
+      - [ ] I nuovi test compilano solo dopo TASK-02 o falliscono per il motivo atteso (funzioni mancanti, 48 ancora rifiutato)
+      - [ ] Nessun altro test esistente di `test_eth_spi_settings` è cambiato
+  - id: TASK-02
+    title: 'Refactoring: helper comune per gli avvisi sui pin in eth_spi_settings.h'
+    type: Impl
+    status: TODO
+    body: |
+      ## Descrizione
+      **Obiettivo:** preparare il riuso del ciclo di `strappingWarnings` senza cambiare comportamento (commit di refactoring separato, ADR 0010).
+
+      **Leggi:** `include/board/eth_spi_settings.h` (`strappingWarnings`, `isStrappingGpio`).
+
+      **Modifica:** estrai il ciclo "pin impostati che soddisfano un predicato, ognuno una volta" in un helper `inline` (per esempio un template `collectPins(const EthSpiSettings&, Pred, int8_t out[ETH_SPI_PIN_COUNT])`); `strappingWarnings` lo usa con `isStrappingGpio`. Nessun cambiamento di firma pubblica.
+
+      **Verifica:** `pio test -e native -f test_eth_spi_settings -f test_web_api` verde senza modifiche ai test (prima di TASK-01, oppure con i test di TASK-01 esclusi dal commit).
+
+      **Fatto:** commit `refactor(network): shared pin collector for the W5500 warnings (#200)` proposto al maintainer.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - include/board/eth_spi_settings.h — helper privato, `strappingWarnings` lo usa
+
+      ## Criteri di Completamento
+      - [ ] `strappingWarnings` ha la stessa firma e lo stesso risultato
+      - [ ] Test nativi esistenti verdi senza modifiche
+  - id: TASK-03
+    title: Pin del LED ammessi, ledPinWarnings, ethSpiLedConflict e boardWithEthSpi
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-01
+      - TASK-02
+    body: |
+      ## Descrizione
+      **Obiettivo:** far passare i test di TASK-01.
+
+      **Leggi:** `include/board/eth_spi_settings.h`, `include/board/board.h` (`BoardConfig`, `LedConfig`), `include/board/board_settings.h` (`hasLed`).
+
+      **Modifica:**
+      - in `checkEthSpiSettings` togli il blocco che rifiuta `b.led.pin` e `b.led.power_pin`;
+      - `ledPinWarnings(const BoardConfig&, const EthSpiSettings&, int8_t out[ETH_SPI_PIN_COUNT])` → numero di pin impostati che sono `led.pin` o `led.power_pin` (>= 0), con l'helper di TASK-02;
+      - `int8_t ethSpiLedConflict(const BoardConfig&, const EthSpiSettings&)` → -1 se `!s.enabled`, altrimenti il primo pin impostato, in ordine di campo, uguale a `led.pin` o `led.power_pin` (>= 0);
+      - `BoardConfig boardWithEthSpi(const BoardConfig& b, const EthSpiSettings& s)` → copia di `b`, con `led.pin = led.power_pin = -1` se `ethSpiLedConflict(b, s) >= 0`;
+      - aggiorna il commento di testa del file (i pin del LED non sono più riservati: il LED non parte, US-171, #200) e il commento di `src/board/esp32s3_devkit.cpp` righe 3-5.
+
+      **Verifica:** `pio test -e native -f test_eth_spi_settings` verde.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - include/board/eth_spi_settings.h — validazione e tre funzioni nuove
+      - src/board/esp32s3_devkit.cpp — solo commento
+
+      ## Criteri di Completamento
+      - [ ] Tutti i test di `test_eth_spi_settings` verdi
+      - [ ] Nessuna funzione nuova dipende da Arduino o ESP-IDF
+  - id: TASK-04
+    title: 'Test WebApi: led_pins, avvisi del POST e pagina Board senza LED'
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-03
+    body: |
+      ## Descrizione
+      **Obiettivo:** descrivere il JSON di `/api/network/eth` e di `/api/board` con il conflitto.
+
+      **Leggi:** `test/test_web_api/test_main.cpp` righe ~1460-1480 (LED) e ~1827-1930 (`ethExample`, `ethStatus`); `lib/WebApi/src/WebApiJson.h` righe 150-225.
+
+      **Modifica:** aggiungi in `test/test_web_api/test_main.cpp`:
+      1. `ethSpiJson(board(), ethSpiDefaults(), "off", "")` contiene `led_pins` = [48, 38];
+      2. POST `{"enabled":true,"pins":{"sck":48,"mosi":21,"miso":47,"cs":45,"irq":14,"rst":null}}` → 0, `restart` vero, `warnings` con 2 voci: `GPIO 45 is a strapping pin: ...` poi `GPIO 48 is a status LED pin: the LED stays off while the W5500 is enabled`;
+      3. `boardSettingsJson(boardWithEthSpi(board(), elite), settings, ...)` senza la chiave `led`;
+      4. `checkBoardSettingsBody` con `{"led_on":false}` sullo stesso profilo → 400 `{"error":"No status LED on this board"}`.
+
+      **Passi:** esegui `pio test -e native -f test_web_api`: 1 e 2 falliscono (chiave e avviso mancanti), 3 e 4 passano già grazie a TASK-03 (documentano il contratto).
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_web_api/test_main.cpp — quattro test nuovi
+
+      ## Criteri di Completamento
+      - [ ] I test 1 e 2 falliscono per il motivo atteso prima di TASK-05
+  - id: TASK-05
+    title: 'WebApiJson: led_pins nel GET e avviso LED nel POST di /api/network/eth'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-04
+    body: |
+      ## Descrizione
+      **Obiettivo:** far passare TASK-04.
+
+      **Leggi:** `lib/WebApi/src/WebApiJson.cpp` `ethSpiJsonImpl` e `checkEthSpiBody` (righe ~675-790).
+
+      **Modifica:**
+      - `ethSpiJsonImpl`: dopo `strapping`, `led_pins` con `board.led.pin` e `board.led.power_pin` quando >= 0 (array vuoto senza LED);
+      - `checkEthSpiBody`: dopo gli avvisi di strapping, uno per ogni pin di `ledPinWarnings`, testo esatto `GPIO %d is a status LED pin: the LED stays off while the W5500 is enabled`;
+      - commenti in `WebApiJson.h` (GET con `led_pins`, POST con gli avvisi del LED).
+
+      **Verifica:** `pio test -e native -f test_web_api` verde.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - lib/WebApi/src/WebApiJson.cpp — chiave e avviso
+      - lib/WebApi/src/WebApiJson.h — documentazione del contratto
+
+      ## Criteri di Completamento
+      - [ ] `test_web_api` verde
+      - [ ] Il testo dell'avviso coincide con quello usato dall'e2e (TASK-07)
+  - id: TASK-06
+    title: 'Boot e web server: LED non avviato e pagina Board dal profilo in uso'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-03
+    body: |
+      ## Descrizione
+      **Obiettivo:** usare `boardWithEthSpi` negli adapter. Codice che gira solo sulla scheda: niente test nativo, verifica con build e prova su hardware (TASK-09).
+
+      **Leggi:** `src/core/main.cpp` righe ~270-355; `src/network/web_config_server.cpp` (`setEthSpi`, `handleGetBoard`, `handleSetBoard`) e il suo header; `lib/DiagnosticLED/src/DiagnosticLED.cpp` (`begin` con pin -1 è un no-op).
+
+      **Modifica:**
+      - `main.cpp`: sposta `EthSpiSettings eth_spi = eth_spi_store.load(board());` prima di `diagnostic_led.begin(...)`; calcola `const BoardConfig led_board = boardWithEthSpi(board(), eth_spi);`; se `ethSpiLedConflict(board(), eth_spi) >= 0` scrivi `AppLogger::log("INFO", "[MAIN] Status LED not started: GPIO %d is used by the W5500", pin)`; `diagnostic_led.begin(led_board.led.pin, led_board.led.power_pin)`. Il resto (luminosità, `setUserEnabled`) resta uguale.
+      - `web_config_server`: membro `BoardConfig board_in_use` inizializzato a `board()` nel costruttore; in `setEthSpi()` `board_in_use = boardWithEthSpi(board(), settings)`; `handleGetBoard()` e `handleSetBoard()` passano `board_in_use` a `boardSettingsJson` e `checkBoardSettingsBody`. `handleSetEthSpi()` non lo aggiorna (il salvataggio riavvia la scheda; il profilo resta quello del boot).
+
+      **Verifica:** `pio run -e esp32-s3-standard`, `-e arduino-nano-esp32`, `-e esp32-p4-eth`, `-e esp32-p4-eth-v1` compilano.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - src/core/main.cpp — ordine di caricamento, riga INFO, pin del LED
+      - src/network/web_config_server.cpp — `board_in_use` nei due handler della pagina Board
+      - src/network/web_config_server.h (o l'header della classe) — membro nuovo
+
+      ## Criteri di Completamento
+      - [ ] Le quattro build compilano
+      - [ ] Nessun `#if` per scheda e nessun global nuovo
+  - id: TASK-07
+    title: 'E2E: avviso dei pin del LED nella pagina Network'
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-05
+    body: |
+      ## Descrizione
+      **Obiettivo:** descrivere in Playwright l'avviso mentre si scrive e il salvataggio con i pin della Elite.
+
+      **Leggi:** `e2e/eth-spi.spec.ts` (`ethGet`, `STRAPPING`, test "RST on a strapping pin shows a warning..."); `e2e/board-settings.spec.ts` test "board without status LED" (copre già la pagina Board con il conflitto).
+
+      **Modifica:** in `e2e/eth-spi.spec.ts` aggiungi `led_pins: [48, 38]` a `ethGet` e i test:
+      1. pin della Elite (48, 21, 47, 45, 14, RST vuoto): `#w5500-ledpin` visibile con "GPIO 48 (SCK) is a status LED pin", `#w5500-strapping` visibile con GPIO 45 (CS); salva: il POST contiene i pin esatti e `rst: null`, parte il conto alla rovescia;
+      2. SCK cambiato da 48 a 12: `#w5500-ledpin` nascosto, `#w5500-strapping` ancora visibile;
+      3. RST = 38 con gli altri pin dell'esempio: `#w5500-ledpin` con "GPIO 38 (RST)";
+      4. GET senza `led_pins` (firmware precedente): nessun riquadro LED, nessun errore.
+
+      **Passi:** `npx playwright test e2e/eth-spi.spec.ts`: i nuovi test falliscono (riquadro assente).
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - e2e/eth-spi.spec.ts — mock e quattro test
+
+      ## Criteri di Completamento
+      - [ ] I nuovi test falliscono per il motivo atteso prima di TASK-08
+      - [ ] I test esistenti di `eth-spi.spec.ts` restano verdi
+  - id: TASK-08
+    title: 'Web UI: riquadro dei pin del LED e testo della sezione W5500'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-07
+    body: |
+      ## Descrizione
+      **Obiettivo:** far passare TASK-07.
+
+      **Leggi:** `data/www/index.html` righe ~430-476 (`#w5500-strapping`, testo in fondo); `data/www/bundle.js` righe ~2200-2350 (`w5500Strapping`, `refreshW5500Pins`, `renderW5500`).
+
+      **Modifica:**
+      - `index.html`: dopo `#w5500-strapping` un riquadro `#w5500-ledpin` (`auth-alert warning`, `role="note"`, `hidden`) con `#w5500-ledpin-text`; nel testo in fondo togli "and the status LED" dai pin non ammessi e aggiungi "A status LED pin turns the LED off." senza cambiare il resto;
+      - `bundle.js`: `w5500LedPins` da `data.led_pins` (array vuoto se manca); in `refreshW5500Pins` raccogli i campi con un pin di `w5500LedPins` e mostra, con `w5500Text`, `{ b: 'GPIO 48 (SCK) is a status LED pin.' }` (plurale "are status LED pins" con più pin) seguito da ' The status LED stays off while the W5500 is enabled; you can still save.'; nascondi il riquadro senza pin del LED. Nessun cambiamento alla pagina Board.
+      - esegui `python scripts/embed_web.py`.
+
+      **Verifica:** `npx playwright test e2e/eth-spi.spec.ts e2e/board-settings.spec.ts` verde; `npm run e2e` verde.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - data/www/index.html — riquadro e testo
+      - data/www/bundle.js — lettura di `led_pins` e avviso live
+      - file generati da `scripts/embed_web.py` (pagine incorporate)
+
+      ## Criteri di Completamento
+      - [ ] e2e completo verde
+      - [ ] Pagine incorporate rigenerate e incluse nel commit
+  - id: TASK-09
+    title: 'Documentazione: README, README.it e nota sul PDR 0002 D4'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-03
+    body: |
+      ## Descrizione
+      **Obiettivo:** allineare la documentazione alla nuova regola.
+
+      **Leggi:** `README.md` e `README.it.md` righe ~215-240 ("Pins that cannot be used", "Known pins"); `docs/pdr/0002-supporto-multi-scheda-esp32-p4-ethernet.md` riga ~105; riga della Elite nella PR #201 (`gh pr diff 201`).
+
+      **Modifica:**
+      - README.md: dal punto "Pins that cannot be used" togli "the status LED pins (48 and 38 on the DevKit)"; aggiungi un punto: the status LED pins (48 and 38 on the DevKit) are allowed with a warning; while the W5500 is enabled on one of them the LED is not started and Board Settings shows no Status LED section;
+      - tabella "Known pins": riga `LilyGO T-ETH-Elite (ESP32-S3) | 48 | 21 | 47 | 45 | 14 | - | USB-C; with PoE power set the **OTG SW** switch to ON so the port supplies 5V | utilities.h (LILYGO_T_ETH_ELITE_ESP32S3); the status LED stays off (GPIO 48); tested with PoE ([#200](...))`. "tested" solo dopo la conferma di brentlopez: fino ad allora "reported in [#200]";
+      - README.it.md: le stesse modifiche tradotte, sezione per sezione;
+      - PDR 0002, riga D4: nota "Aggiornamento 2026-12 (US-171, #200): i pin del LED di stato sono ammessi con un avviso; con il W5500 attivo su uno di essi il LED non parte." senza riscrivere la decisione.
+
+      **Verifica:** rilettura del diff dei due README in parallelo; frontmatter del PDR invariato.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - README.md — pin non ammessi, tabella
+      - README.it.md — stesse modifiche in italiano
+      - docs/pdr/0002-supporto-multi-scheda-esp32-p4-ethernet.md — nota su D4
+
+      ## Criteri di Completamento
+      - [ ] README e README.it.md paralleli
+      - [ ] Nessun riferimento a un'immagine `lilygo-t-eth-elite`
+  - id: TASK-10
+    title: 'Verifica completa, prova sulla DevKit e firmware di prova per #200'
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-05
+      - TASK-06
+      - TASK-08
+      - TASK-09
+    body: |
+      ## Descrizione
+      **Obiettivo:** chiudere la verifica e preparare la prova di brentlopez.
+
+      **Passi:**
+      1. `pio test -e native` (PATH con `C:\msys64\ucrt64\bin`) e gli env nativi dei profili (`native-arduino-nano-esp32` e gli altri in `platformio.ini`); `npm run e2e`; `python -m unittest discover -s scripts/tests`;
+      2. build di `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`; `git diff --numstat` senza `-	-`;
+      3. prova sulla DevKit di test, **solo dopo un sì esplicito del maintainer** (OTA con le credenziali del file JSON locale, senza stamparle): (a) W5500 spento → LED come prima, sezione Status LED presente; (b) pin della Elite abilitati senza modulo → la scheda torna al Wi-Fi, LED spento, riga `Status LED not started: GPIO 48 is used by the W5500` nel System Log, sezione Status LED assente e POST con `led_on` → 400; (c) W5500 spento → LED e sezione tornano con il livello salvato. Riporta l'esito nella spec;
+      4. `firmware.bin` di `esp32-s3-standard` in `test_us171_w5500_led_pins_v1.zip` nella root; testo del commento per #200 (inglese, conciso) mostrato al maintainer prima di pubblicarlo;
+      5. aggiorna `docs/tracking/issues/issue-200.md` e `docs/tracking/index.md`.
+
+      **Blocchi:** prova su hardware e commento su GitHub richiedono conferma esplicita.
+
+      ## File Coinvolti
+      - test_us171_w5500_led_pins_v1.zip — firmware di prova (non versionato)
+      - docs/tracking/issues/issue-200.md — esito e cronologia
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa, e2e e quattro build verdi
+      - [ ] Prova sulla DevKit riportata (a, b, c)
+      - [ ] Zip pronto e testo del commento per #200 approvato dal maintainer

@@ -1,0 +1,46 @@
+schema: archetipo/spec/v2
+code: US-171
+title: W5500 sui pin del LED di stato nell'immagine ESP32-S3, per la LilyGO T-ETH-Elite (#200)
+epic:
+  code: EP-005
+  title: Supporto multi-scheda (ESP32-P4, Ethernet)
+priority: MEDIUM
+points: 3
+status: PLANNED
+body: |-
+  #### US-171: W5500 sui pin del LED di stato nell'immagine ESP32-S3, per la LilyGO T-ETH-Elite (#200)
+
+  **Epic:** EP-005 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente di una scheda ESP32-S3 con il W5500 integrato su GPIO 48, come la LilyGO T-ETH-Elite,
+  voglio inserire nella pagina Network i pin del W5500 anche quando coincidono con quelli del LED di stato della DevKit,
+  in modo da usare la rete via cavo con l'immagine `esp32-s3-standard`, senza un firmware dedicato alla mia scheda.
+
+  **Dimostrazione**
+  Su una ESP32-S3 DevKit con l'immagine `esp32-s3-standard`, nella pagina Network si inseriscono i pin della T-ETH-Elite (SCK 48, MOSI 21, MISO 47, CS 45, INT 14, RST vuoto) e si attiva il W5500. La pagina mostra un avviso per GPIO 48 (pin del LED di stato: il LED resterà spento) e uno per GPIO 45 (strapping); il salvataggio riesce e la scheda si riavvia. Al boot il LED non si accende, il System Log dice che il LED di stato non viene avviato perché GPIO 48 è usato dal W5500, e la pagina Board non mostra la sezione Status LED. Spegnendo il W5500 e salvando, dopo il riavvio il LED torna a funzionare e la sezione Status LED ricompare. Su una T-ETH-Elite (prova di brentlopez) la scheda prende l'indirizzo via Ethernet e serve i dati dell'UPS via NUT.
+
+  **Contesto**
+  La PR #201 di brentlopez propone un'immagine dedicata alla T-ETH-Elite, uguale a quella della DevKit ma senza LED. Il maintainer ha scelto di non aggiungere immagini per singola scheda (una in più a ogni release e nell'installer): nell'immagine standard i pin del LED (48 dati, 38 alimentazione) diventano ammessi per il W5500 con un avviso, come i pin di strapping. Oggi `checkEthSpiSettings()` li rifiuta ("status LED") e il LED viene avviato al boot su 48/38 anche quando l'utente lo ha spento, quindi pilota il pin del clock del W5500. La PR #201 si chiude al merge di questa US; la issue #200 resta aperta fino alla release.
+
+  **Criteri di Accettazione**
+  - [ ] **Pin del LED ammessi:** nella pagina Network e in `POST /api/network/eth`, i pin del LED del profilo della scheda (48 e 38 sulla DevKit) si possono assegnare a qualsiasi campo del W5500. Restano rifiutati, con l'errore 400 di oggi, GPIO inesistenti, flash e PSRAM, USB verso l'UPS, console seriale e pin duplicati.
+  - [ ] **Avviso:** un pin del LED inserito mostra nella pagina, mentre si scrive, un avviso che dice che il LED di stato resterà spento; l'avviso compare insieme a quello di strapping quando servono entrambi. `GET /api/network/eth` restituisce i pin del LED del profilo come oggi restituisce i pin di strapping.
+  - [ ] **LED non avviato:** se al boot il W5500 è attivo e usa almeno un pin del LED (anche solo GPIO 38), il firmware non avvia il LED di stato (nessuna configurazione di quei pin per il LED) e scrive una riga INFO nel System Log con il pin in conflitto. In tutti gli altri casi il LED si comporta come oggi.
+  - [ ] **Pagina Board:** in quel caso `/api/board` non presenta il LED e la pagina Board nasconde la sezione Status LED, come sulle schede senza LED; un `PUT` con `led_on` o `led_level` riceve il 400 "No status LED on this board". Le impostazioni del LED salvate restano in NVS e tornano valide se il W5500 viene spento o spostato su altri pin.
+  - [ ] **Nessuna regressione:** con il W5500 spento, o su pin diversi da quelli del LED, DevKit, Nano ESP32 e P4 si comportano esattamente come oggi; test nativi, fixture ed e2e esistenti invariati. Nessun nuovo env PlatformIO, nessun nuovo asset di release o voce nell'installer.
+  - [ ] **Test:** test nativi per la validazione dei pin (pin del LED ammessi con avviso, gli altri vietati ancora rifiutati) e per la decisione "LED avviato o no" in un'unità senza hardware (ADR 0010); e2e per l'avviso nella pagina Network e per la sezione Status LED nascosta nella pagina Board. Le build di tutte le schede compilano.
+  - [ ] **Documentazione:** README e README.it.md, tabella "Known pins": riga della LilyGO T-ETH-Elite presa dalla PR #201 (SCK 48, MOSI 21, MISO 47, CS 45, INT 14, senza RST; UPS sulla USB-C), con la nota che il LED di stato resta spento e che con alimentazione PoE l'interruttore OTG SW va su ON perché la USB-C alimenti l'UPS. Il testo che dice che i pin del LED non si possono usare (pagina Network, README, PDR 0002 D4) viene aggiornato.
+  - [ ] **Prova:** firmware di prova pubblicato su #200 per brentlopez; la modifica entra in una release solo dopo la sua conferma sulla T-ETH-Elite (Ethernet attiva, dati dell'UPS via NUT). Prova sulla DevKit di test che il LED funziona come prima con il W5500 spento.
+
+  **Assunzioni**
+  - **Rischio PDR 0002 D4:** ammettere i pin del LED non chiude fuori l'utente: se il W5500 non risponde la scheda torna al Wi-Fi o all'access point come oggi, e il solo effetto è il LED spento.
+  - **RMT e SPI:** non avviando il LED, GPIO 48 non viene mai assegnato all'RMT, quindi non serve staccarlo prima che lo prenda l'SPI; si verifica in pianificazione leggendo il driver del LED.
+  - **GPIO 38 sulla T-ETH-Elite:** da verificare sullo schema LilyGO che non sia collegato a qualcosa che il firmware non deve pilotare; con il LED non avviato il firmware non lo tocca.
+  - **Fuori ambito:** profilo o immagine dedicata alla T-ETH-Elite, pin del W5500 preimpostati nel firmware, PoE, non avviare il LED quando l'utente lo ha spento senza conflitti di pin.
+history:
+  - status: TODO
+    at: "2026-12-11T11:40:42Z"
+  - status: PLANNED
+    at: "2026-12-11T11:44:47Z"
