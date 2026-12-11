@@ -131,12 +131,13 @@ inline bool checkEthSpiSettings(const BoardConfig& b, const EthSpiSettings& s, E
     return true;
 }
 
-// Set pins that are strapping pins, each once: allowed, with a warning in the web UI
-inline uint8_t strappingWarnings(const BoardConfig& b, const EthSpiSettings& s, int8_t out[ETH_SPI_PIN_COUNT]) {
+// Set pins for which matches(pin) holds, each once, in field order; returns how many
+template <typename Pred>
+inline uint8_t collectEthSpiPins(const EthSpiSettings& s, Pred matches, int8_t out[ETH_SPI_PIN_COUNT]) {
     uint8_t n = 0;
     for (uint8_t i = 0; i < ETH_SPI_PIN_COUNT; i++) {
         const int8_t pin = ethSpiPin(s, i);
-        if (pin < 0 || !isStrappingGpio(b, pin)) continue;
+        if (pin < 0 || !matches(pin)) continue;
         bool seen = false;
         for (uint8_t j = 0; j < n; j++) {
             if (out[j] == pin) seen = true;
@@ -144,6 +145,11 @@ inline uint8_t strappingWarnings(const BoardConfig& b, const EthSpiSettings& s, 
         if (!seen) out[n++] = pin;
     }
     return n;
+}
+
+// Set pins that are strapping pins, each once: allowed, with a warning in the web UI
+inline uint8_t strappingWarnings(const BoardConfig& b, const EthSpiSettings& s, int8_t out[ETH_SPI_PIN_COUNT]) {
+    return collectEthSpiPins(s, [&b](int pin) { return isStrappingGpio(b, pin); }, out);
 }
 
 // Ethernet configuration of the network module for the pins set by the user
