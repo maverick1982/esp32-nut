@@ -18,6 +18,13 @@
 #include <Update.h>
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
+#include "esp_chip_info.h"
+#include "network/wifi_coprocessor.h"
+
+// PlatformIO environment of the image (scripts/build_env.py); empty when built without it
+#ifndef NUT_BUILD_ENV
+#define NUT_BUILD_ENV ""
+#endif
 
 #ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION "dev"
@@ -70,9 +77,10 @@ void WebConfigServer::begin(bool isAPMode) {
     credentials.begin();
     // Sessioni "Remember me" salvate nel blob NVS "sessions" (ADR 0009)
     sessions.begin();
-    // Passi di "Forgot your password?" nella pagina di login (US-149)
-    auth.setRecoveryMethod(board().has_wifi ? AuthService::RecoveryMethod::AccessPoint
-                                            : AuthService::RecoveryMethod::RecoveryWindow);
+    // Passi di "Forgot your password?" nella pagina di login (US-149). ADR 0016: a board whose
+    // Wi-Fi coprocessor did not answer has no access point, only the recovery window
+    auth.setRecoveryMethod(runtimeBoard().has_wifi ? AuthService::RecoveryMethod::AccessPoint
+                                                  : AuthService::RecoveryMethod::RecoveryWindow);
     AppLogger::log("INFO", credentials.hasCredentials()
         ? "[AUTH] Web UI credentials configured"
         : "[AUTH] No Web UI credentials: first-use setup required");
@@ -116,8 +124,9 @@ void WebConfigServer::begin(bool isAPMode) {
 
 
     // REST endpoints
-    // Boards without Wi-Fi have no Wi-Fi settings: the route is not registered (404, US-092)
-    if (board().has_wifi) {
+    // Boards without Wi-Fi have no Wi-Fi settings: the route is not registered (404, US-092).
+    // ADR 0016: nor a board whose Wi-Fi coprocessor did not answer at boot
+    if (runtimeBoard().has_wifi) {
         server.on("/api/wifi/connect", HTTP_POST, guarded([this]() { handleConnect(); }));
     }
     server.on("/api/nut/config", HTTP_POST, guarded([this]() { handleNutConfig(); }));
@@ -139,6 +148,19 @@ void WebConfigServer::begin(bool isAPMode) {
     if (board().spi_eth.available) {
         server.on("/api/network/eth", HTTP_GET, guarded([this]() { handleGetEthSpi(); }));
         server.on("/api/network/eth", HTTP_POST, guarded([this]() { handleSetEthSpi(); }));
+    }
+    // ADR 0016: the link mode of a board with its own Ethernet port and Wi-Fi (the W5500 page
+    // has its own); 404 elsewhere, and while the Wi-Fi coprocessor does not answer
+    if (runtimeBoard().has_ethernet && runtimeBoard().has_wifi) {
+        server.on("/api/network/link", HTTP_GET, guarded([this]() { handleGetLinkMode(); }));
+        server.on("/api/network/link", HTTP_POST, guarded([this]() { handleSetLinkMode(); }));
+    }
+    // ADR 0016 section 5: the firmware of the Wi-Fi coprocessor, uploaded from the board page.
+    // Only while the coprocessor answers: the update API needs the link to it. As /update, the
+    // check that counts is in the upload callback, before anything is written
+    if (coprocessorAnswered()) {
+        server.on("/api/coprocessor/update", HTTP_POST, guarded([this]() { handleCoprocessorUploadDone(); }),
+                  [this]() { handleCoprocessorUpload(); });
     }
     // Remote logging of the System Logs page (US-116): not public in AuthPolicy (ADR 0009),
     // so protected by the login
@@ -303,6 +325,11 @@ void WebConfigServer::setStatusLed(DiagnosticLED* led) {
     status_led = led;
 }
 
+void WebConfigServer::setRuntimeBoard(const BoardConfig* board, const WifiCoprocessorStatus* status) {
+    runtime_board = board;
+    coprocessor = status;
+}
+
 void WebConfigServer::setAutoShutdown(AutoShutdown* sd) {
     auto_shutdown = sd;
 }
@@ -320,9 +347,25 @@ void WebConfigServer::handleGetBoard() {
     BoardQxInfo qx = { nullptr };
     bool has_qx = usb_ups && usb_ups->qxDriverInfo(detected);
     qx.detected = detected.c_str();
+    // ADR 0016: the chip revision and the image it runs
+    esp_chip_info_t info;
+    esp_chip_info(&info);
+    const BoardChipInfo chip = { ESP.getChipModel(), info.revision, NUT_BUILD_ENV };
+    // ADR 0016: the Wi-Fi coprocessor, only on a board that has one
+    const WifiCoprocessorStatus cp = coprocessor ? *coprocessor : WifiCoprocessorStatus();
+    char firmware[16];
+    char host[16];
+    if (cp.slaveKnown()) {
+        snprintf(firmware, sizeof(firmware), "%u.%u.%u", cp.slave[0], cp.slave[1], cp.slave[2]);
+    } else {
+        snprintf(firmware, sizeof(firmware), "unknown");
+    }
+    snprintf(host, sizeof(host), "%u.%u.%u", cp.host[0], cp.host[1], cp.host[2]);
+    const BoardCoprocessorInfo cp_info = { cp.answered, cp.target, firmware, host, cp.update_available, cp.error };
     server.send(200, "application/json",
                 WebApiJson::boardSettingsJson(board(), board_settings, autoShutdownAvailability(),
-                                              has_qx ? &qx : nullptr));
+                                              has_qx ? &qx : nullptr, &chip,
+                                              cp.present ? &cp_info : nullptr));
 }
 
 void WebConfigServer::handleSetBoard() {
@@ -610,6 +653,42 @@ void WebConfigServer::handleSetEthSpi() {
     server.send(200, "application/json", response);
     AppLogger::log("INFO", "[NETWORK] W5500 settings saved (%s, link mode %s): restarting",
                    next.enabled ? "enabled" : "disabled", networkModeName(next_mode));
+    should_restart = true;
+    restart_request_time = millis();
+}
+
+// --- Link mode of a board with its own Ethernet port and Wi-Fi (ADR 0016) ---
+
+void WebConfigServer::handleGetLinkMode() {
+    server.send(200, "application/json",
+                WebApiJson::linkModeJson(eth_mode, network ? network->typeName() : ""));
+}
+
+void WebConfigServer::handleSetLinkMode() {
+    if (!requireJson()) return;
+    JsonDocument doc;
+    if (!server.hasArg("plain") || deserializeJson(doc, server.arg("plain"))) {
+        server.send(400, "application/json", "{\"error\":\"Invalid request\"}");
+        return;
+    }
+    NetworkMode next = eth_mode;
+    bool restart = false;
+    String response;
+    if (int status = WebApiJson::checkLinkModeBody(doc, eth_mode, next, restart, response)) {
+        server.send(status, "application/json", response);
+        return;
+    }
+    if (!restart) {
+        server.send(200, "application/json", response);
+        return;
+    }
+    if (!eth_spi_store || !eth_spi_store->saveMode(next)) {
+        server.send(500, "application/json", "{\"error\":\"Failed to save the link mode\"}");
+        return;
+    }
+    eth_mode = next;
+    server.send(200, "application/json", response);
+    AppLogger::log("INFO", "[NETWORK] Link mode saved (%s): restarting", networkModeName(next));
     should_restart = true;
     restart_request_time = millis();
 }
@@ -902,10 +981,10 @@ void WebConfigServer::handleGetConfig() {
     wifiObj["ssid"] = config_mgr.getWifiConfig().ssid;
     wifiObj["mode"] = is_ap_mode ? "AP" : "STA";
     // "ethernet" on boards without Wi-Fi (US-092); links: the sections of the Network page (US-112)
-    doc["network"]["type"] = board().has_wifi ? "wifi" : "ethernet";
+    doc["network"]["type"] = runtimeBoard().has_wifi ? "wifi" : "ethernet";
     // US-126: an enabled W5500 adds the Ethernet section on a Wi-Fi board
     // US-127: in Wi-Fi mode the W5500 is not used, so the board has no Ethernet link
-    WebApiJson::networkLinksJson(doc["network"]["links"].to<JsonArray>(), board(),
+    WebApiJson::networkLinksJson(doc["network"]["links"].to<JsonArray>(), runtimeBoard(),
                                  eth_spi.enabled && eth_mode != NetworkMode::WIFI);
     // Name in use, saved name and default (US-113)
     WebApiJson::hostnameJson(doc["network"]["hostname"].to<JsonObject>(), network ? network->hostname() : String(),
@@ -1183,6 +1262,77 @@ void WebConfigServer::handleOTAUpload() {
         ota_upload_started = false;
         AppLogger::log("ERROR", "[OTA] Upload aborted");
     }
+}
+
+// --- Wi-Fi coprocessor firmware (ADR 0016, section 5) ---
+
+void WebConfigServer::handleCoprocessorUpload() {
+    // As handleOTAUpload(): a POST that is not multipart has no HTTPUpload
+    if (!server.header("Content-Type").startsWith("multipart/")) return;
+    // WebServer reads the whole upload inside handleClient(), and every chunk goes to the
+    // coprocessor over SDIO: the loopTask watchdog is fed per chunk (US-085)
+    esp_task_wdt_reset();
+    HTTPUpload& upload = server.upload();
+    const bool start = upload.status == UPLOAD_FILE_START;
+    // What this chunk changed, for the log lines
+    const bool was_failed = !start && cp_session.failed();
+    const bool was_checked = !start && cp_session.version()[0] != '\0';
+    switch (upload.status) {
+        case UPLOAD_FILE_START:
+            cp_start_ms = millis();
+            cp_session.start(authorizedQuiet(), coprocessor ? coprocessor->target : "");
+            if (!cp_session.failed()) {
+                AppLogger::log("INFO", "[NETWORK] Coprocessor firmware upload started: %s", upload.filename.c_str());
+            }
+            break;
+        case UPLOAD_FILE_WRITE:
+            cp_session.write(upload.buf, upload.currentSize);
+            break;
+        case UPLOAD_FILE_END:
+            cp_session.finish();
+            break;
+        default:
+            // No abort in the update API: without end() the coprocessor keeps booting its old firmware
+            AppLogger::log("ERROR", "[NETWORK] Coprocessor firmware upload aborted after %u bytes",
+                           (unsigned)cp_session.written());
+            cp_session.abort();
+            return;
+    }
+    if (!was_checked && cp_session.version()[0] != '\0') {
+        AppLogger::log("INFO", "[NETWORK] Coprocessor update: ESP-Hosted firmware %s for %s, writing",
+                       cp_session.version(), coprocessor ? coprocessor->target : "?");
+    }
+    if (!was_failed && cp_session.failed()) {
+        AppLogger::log("ERROR", "[NETWORK] Coprocessor update refused: %s", cp_session.error());
+    } else if (upload.status == UPLOAD_FILE_END && !cp_session.failed()) {
+        AppLogger::log("INFO", "[NETWORK] Coprocessor firmware %s written: %u bytes in %u ms", cp_session.version(),
+                       (unsigned)cp_session.written(), (unsigned)(millis() - cp_start_ms));
+    }
+}
+
+void WebConfigServer::handleCoprocessorUploadDone() {
+    server.sendHeader("Connection", "close");
+    const CoprocessorUploadSession::Response r = cp_session.close();
+    JsonDocument doc;
+    String out;
+    if (r.status != 200) {
+        doc["error"] = r.error;
+        serializeJson(doc, out);
+        server.send(r.status, "application/json", out);
+        return;
+    }
+    doc["success"] = true;
+    doc["version"] = r.version;
+    serializeJson(doc, out);
+    server.send(200, "application/json", out);
+    // The coprocessor boots the new firmware; the board restarts so ESP-Hosted connects to it.
+    // A coprocessor that does not come back leaves the board without Wi-Fi (ADR 0016 section 2)
+    if (!cp_writer.activate()) {
+        AppLogger::log("WARN", "[NETWORK] Coprocessor did not confirm the activation: restarting anyway");
+    }
+    AppLogger::log("INFO", "[NETWORK] Coprocessor firmware %s installed: restarting", r.version);
+    should_restart = true;
+    restart_request_time = millis();
 }
 
 // --- Autenticazione (ADR 0009) ---

@@ -81,6 +81,20 @@ struct UsbConfig {
     UsbPort ports[2];
 };
 
+// Wi-Fi coprocessor on SDIO (ADR 0016): an ESP32-C6 running the ESP-Hosted slave firmware,
+// the radio of P4 boards. Fixed in the profile (PDR 0002 D4): wrong pins cost the Wi-Fi.
+// present false on boards whose radio is in the chip (ESP32-S3) and on boards without one
+struct WifiCoprocessor {
+    bool present;
+    int8_t clk;
+    int8_t cmd;
+    int8_t d0;
+    int8_t d1;
+    int8_t d2;
+    int8_t d3;
+    int8_t reset;  // reset of the coprocessor, driven by the host
+};
+
 struct BoardDefaults {
     const char* ap_ssid;
     const char* ap_password;
@@ -100,9 +114,20 @@ struct BoardConfig {
     LedConfig led;
     UsbConfig usb;
     BoardDefaults defaults;
+    WifiCoprocessor wifi_coprocessor;  // ADR 0016
 };
 
 // The profile of the board this image was built for
 const BoardConfig& board();
+
+// The profile with the capabilities found at boot (ADR 0010 section 3, ADR 0016 section 2):
+// the same as b, except that has_wifi of a board with a Wi-Fi coprocessor is true only once
+// the coprocessor answered. setup() builds it once and passes it to the code that offers
+// Wi-Fi (the network plan, the network manager, the Wi-Fi routes and pages)
+inline BoardConfig withRuntimeWifi(const BoardConfig& b, bool coprocessor_answered) {
+    BoardConfig runtime = b;
+    runtime.has_wifi = b.has_wifi && (!b.wifi_coprocessor.present || coprocessor_answered);
+    return runtime;
+}
 
 #endif // BOARD_H

@@ -23,6 +23,7 @@
 #include "NUTServer.h"
 #include "network/auth_platform.h"
 #include "network/network_manager.h"
+#include "network/wifi_coprocessor.h"
 #include "network/syslog_output.h"
 #include "core/update_settings.h"
 #include "core/log_settings_store.h"
@@ -46,6 +47,9 @@ public:
     // Board page (US-094): settings loaded at boot, and the LED to apply changes at once
     void setBoardSettings(BoardSettingsStore* store, const BoardSettings& settings);
     void setStatusLed(DiagnosticLED* led);
+    // ADR 0016: the board profile with the capabilities found at boot (withRuntimeWifi()) and
+    // the Wi-Fi coprocessor found at boot; both outlive the server. Set before begin()
+    void setRuntimeBoard(const BoardConfig* board, const WifiCoprocessorStatus* coprocessor);
     // Automatic shutdown on low battery (US-114): turned on and off from the Board page
     void setAutoShutdown(AutoShutdown* auto_shutdown);
     // Hostname of the Network page (US-113): store and name loaded at boot ("" = default)
@@ -93,6 +97,11 @@ private:
     BoardSettingsStore* board_store = nullptr;
     BoardSettings board_settings = {};
     DiagnosticLED* status_led = nullptr;
+    // ADR 0016: board() and no coprocessor until setRuntimeBoard()
+    const BoardConfig* runtime_board = nullptr;
+    const WifiCoprocessorStatus* coprocessor = nullptr;
+    const BoardConfig& runtimeBoard() const { return runtime_board ? *runtime_board : board(); }
+    bool coprocessorAnswered() const { return coprocessor && coprocessor->answered; }
     AutoShutdown* auto_shutdown = nullptr;
     HostnameStore* hostname_store = nullptr;
     String saved_hostname;
@@ -104,6 +113,16 @@ private:
     NetworkMode eth_mode = NetworkMode::AUTO;
     void handleGetEthSpi();
     void handleSetEthSpi();
+    // ADR 0016: link mode of a board with its own Ethernet port and Wi-Fi
+    void handleGetLinkMode();
+    void handleSetLinkMode();
+    // ADR 0016 section 5: upload of the Wi-Fi coprocessor firmware; the session checks and
+    // writes, the handlers translate HTTP and log
+    void handleCoprocessorUpload();
+    void handleCoprocessorUploadDone();
+    EspHostedCoprocessorWriter cp_writer;
+    CoprocessorUploadSession cp_session{cp_writer};
+    uint32_t cp_start_ms = 0;
     NvsNutOverrideStore* nut_override_store = nullptr;
     std::vector<NutOverride>* nut_overrides = nullptr;
     bool* nut_ignorelb = nullptr; // US-158

@@ -69,6 +69,25 @@ BOARDS = {
         "button": "the \"ESP32-P4 before v3 (v1.x)\" button",
         "tested": "tested on a v1.3 board",
     },
+    # ESP32-P4 Ethernet + Wi-Fi through an ESP32-C6 (ADR 0016): two images per chip revision
+    "esp32-p4-eth-wifi": {
+        "chip_family": "ESP32-P4",
+        "esptool_chip": "esp32p4",
+        "bootloader_offset": 0x2000,
+        "zip_suffix": "-esp32-p4-eth-wifi",
+        "label": "ESP32-P4 v3.1 or later (Ethernet + Wi-Fi, ESP32-C6)",
+        "button": "the \"ESP32-P4 Ethernet + Wi-Fi, v3.1 or later\" button",
+        "tested": "tested on a v3.x Waveshare ESP32-P4-NANO",
+    },
+    "esp32-p4-eth-wifi-v1": {
+        "chip_family": "ESP32-P4",
+        "esptool_chip": "esp32p4",
+        "bootloader_offset": 0x2000,
+        "zip_suffix": "-esp32-p4-eth-wifi-v1",
+        "label": "ESP32-P4 before v3 (v1.x, Ethernet + Wi-Fi, ESP32-C6)",
+        "button": "the \"ESP32-P4 Ethernet + Wi-Fi, before v3 (v1.x)\" button",
+        "tested": "not tested on hardware yet",
+    },
 }
 
 # Copied from the PlatformIO build directory; boot_app0.bin comes from the

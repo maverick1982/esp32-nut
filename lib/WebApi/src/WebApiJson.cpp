@@ -3,6 +3,7 @@
 #include "NetHostname.h"
 #include "FirmwareVersion.h"
 #include "ReleaseInfo.h"
+#include <stdio.h>
 #include <string.h>
 
 // -?(0|[1-9][0-9]*)(\.[0-9]+)?: the JSON number grammar without exponent. A leading zero
@@ -483,11 +484,65 @@ String WebApiJson::nutConfigAppliedJson(bool applied, bool changed, unsigned ses
     return String(out_std.c_str());
 }
 
+String WebApiJson::linkModeJson(NetworkMode mode, const char* active) {
+    JsonDocument doc;
+    doc["mode"] = networkModeName(mode);
+    doc["active"] = active ? active : "";
+    std::string out;
+    serializeJson(doc, out);
+    return String(out.c_str());
+}
+
+int WebApiJson::checkLinkModeBody(JsonVariantConst body, NetworkMode current, NetworkMode& next, bool& restart,
+                                  String& response) {
+    next = current;
+    restart = false;
+    if (!body.is<JsonObjectConst>()) return sendError(response, 400, "Invalid request");
+    JsonVariantConst mode = body.as<JsonObjectConst>()["mode"];
+    NetworkMode candidate = current;
+    if (!mode.is<const char*>() || !parseNetworkMode(mode.as<const char*>(), candidate)) {
+        return sendError(response, 400, INVALID_NETWORK_MODE_ERROR);
+    }
+    next = candidate;
+    restart = next != current;
+    JsonDocument doc;
+    doc["success"] = true;
+    doc["restart"] = restart;
+    std::string out;
+    serializeJson(doc, out);
+    response = String(out.c_str());
+    return 0;
+}
+
 String WebApiJson::boardSettingsJson(const BoardConfig& board, const BoardSettings& settings,
-                                     AutoShutdownAvailability auto_shutdown, const BoardQxInfo* qx) {
+                                     AutoShutdownAvailability auto_shutdown, const BoardQxInfo* qx,
+                                     const BoardChipInfo* chip, const BoardCoprocessorInfo* coprocessor) {
     JsonDocument doc;
     doc["id"] = board.name;
     doc["label"] = board.label;
+    // ADR 0016: which chip revision runs which image, so the right image can be checked
+    // without a serial cable (PDR 0002 D2)
+    if (chip) {
+        JsonObject c = doc["chip"].to<JsonObject>();
+        c["model"] = chip->model ? chip->model : "";
+        char rev[12];
+        snprintf(rev, sizeof(rev), "v%u.%u", (unsigned)(chip->revision / 100), (unsigned)(chip->revision % 100));
+        c["revision"] = rev;
+        c["image"] = chip->image ? chip->image : "";
+    }
+    // ADR 0016: whether the Wi-Fi coprocessor answered at boot, and its firmware
+    if (coprocessor) {
+        JsonObject w = doc["wifi_coprocessor"].to<JsonObject>();
+        w["answered"] = coprocessor->answered;
+        if (coprocessor->answered) {
+            w["target"] = coprocessor->target ? coprocessor->target : "";
+            w["firmware"] = coprocessor->firmware ? coprocessor->firmware : "";
+            w["host"] = coprocessor->host ? coprocessor->host : "";
+            w["update_available"] = coprocessor->update_available;
+        } else {
+            w["error"] = coprocessor->error ? coprocessor->error : "";
+        }
+    }
     if (hasLed(board)) {
         JsonObject led = doc["led"].to<JsonObject>();
         led["present"] = true;
