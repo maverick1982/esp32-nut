@@ -1,0 +1,493 @@
+schema: archetipo/plan/v2
+spec_code: US-093
+body: |-
+  # US-093: Immagini ESP32-P4 Ethernet + Wi-Fi tramite il coprocessore ESP32-C6 (PR #167) — Piano di Implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-11
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-005 — Supporto multi-scheda (ESP32-P4, Ethernet)
+  **Priorità:** MEDIUM | **Punti:** 8
+
+  **User Story**
+  Come utente di una scheda ESP32-P4 con Ethernet IP101 e coprocessore Wi-Fi ESP32-C6 (Waveshare ESP32-P4-NANO, ESP32-P4-WIFI6-POE-ETH, ESP32-P4-WIFI6-DEV-KIT, Espressif ESP32-P4-Function-EV-Board), voglio installare un'immagine per la mia scheda e scegliere se collegarla via Wi-Fi, via Ethernet o in automatico, in modo da usarla anche senza cavo, con la configurazione iniziale e il recupero tramite access point come sull'S3.
+
+  **Criteri di Accettazione**
+  Immagini e profilo generici; collegamento col C6 verificato; modalità di rete; access point e recupero; firmware del C6; distribuzione; ADR 0016; nessuna regressione; test; prova sull'hardware (testo completo nella spec).
+
+  ---
+
+  ## Punto di partenza
+
+  Il lavoro parte dal branch della PR #167 (`feat/p4-nano-board` del fork `josch0/esp32-nut`, modificabile dal maintainer), ribasato in locale su `main` `1073aa5` il 2026-12-11 nel branch `rebase/pr-167`: otto commit (cinque di josch0, autore conservato, e tre nostri del 2026-12-06), solo conflitti delle pagine incorporate, rigenerate con `scripts/embed_web.py`. La PR porta già: `WifiCoprocessor` nel profilo, probe di ESP-Hosted al boot (`src/network/wifi_coprocessor.*`), `activeBoard()` (`src/core/active_board.cpp`), piano di rete con porta Ethernet integrata accanto al Wi-Fi (`NetBootPlan`), route `/api/network/link`, revisione del chip e immagine nella pagina Board, controllo dell'immagine del C6 (`lib/NetCore/src/CoprocessorImage.h`) e upload in `WebConfigServer`, profilo e due immagini `esp32-p4-nano`/`-v1`, installer, CI, release, README. Questo piano lo porta alle decisioni del 2026-12-10 senza rifarlo.
+
+  ADR: **introduce** ADR 0016 (Proposed, dalla PR; resta Proposed fino alla prova di josch0 e viene aggiornato da questo piano); **rispetta** ADR 0010 (decisioni in unità senza hardware, adapter sottili, niente globali, commit di refactoring separati da quelli di comportamento), PDR 0002 (D3, D4, D5) e PDR 0001.
+
+  ## Soluzione Tecnica
+
+  Tre cambiamenti di sostanza (nomi generici, niente stato globale, controllo del collegamento col C6) e la distribuzione con i nuovi nomi. Ogni gruppo è un commit a sé: prima i refactoring con i test verdi, poi il cambio di comportamento con un test che fallisce prima.
+
+  - **Profilo e immagini generici (refactoring).** `src/board/waveshare_p4_nano.cpp` diventa `src/board/esp32p4_eth_wifi.cpp`, profilo `esp32p4_eth_wifi` con etichetta "ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)" e commento con le schede verificate sugli schemi (NANO, P4-WIFI6-POE-ETH, P4-WIFI6-DEV-KIT Rev1.1/Rev1.2, Function-EV-Board v1.4/v1.5.2) e i pin. Dati invariati (IP101 indirizzo 1, MDC 31, MDIO 52, clock 50, reset 51; C6 CLK 18, CMD 19, D0-D3 14-17, reset 54; porta USB HS; niente LED; Ethernet iniziale). Ambienti `esp32-p4-eth-wifi` (`esp32-p4_r3-evboard`) e `esp32-p4-eth-wifi-v1` (`esp32-p4-evboard`); test `test_p4_eth_wifi_profile` nell'ambiente `native-esp32-p4-eth-wifi`. Nessuna immagine `esp32-p4-nano` è mai uscita in una release, quindi non serve compatibilità con i vecchi nomi.
+  - **Profilo di runtime senza globali (refactoring).** Il calcolo "Wi-Fi solo se il C6 ha risposto" diventa una funzione pura `withRuntimeWifi(const BoardConfig&, bool coprocessor_answered)` in `include/board/board.h`, coperta da `test_board_profile`. `src/core/active_board.cpp`, `activeBoard()` e `setWifiCoprocessorAnswered()` spariscono. `WifiCoprocessorProbe::run()` restituisce un `WifiCoprocessorStatus` per valore (niente `status()` globale). `main.cpp`, radice di composizione come per gli altri servizi, tiene il profilo di runtime e lo stato del probe e li passa: ad `AppNetworkManager` (iniettato prima di `probeEthernet()`, che oggi legge `activeBoard()`) e a `WebConfigServer` con un setter, come `setUPS()`. Nessun chiamante controlla più `board()` dove conta la capacità di runtime.
+  - **Upload del C6 fuori da `WebConfigServer` (refactoring).** La macchina a stati dell'upload (primi 256 byte anche su più chunk, controllo con `CoprocessorImage::check()`, begin/write/end, errori 400/401/500 con il messaggio, upload interrotto, nessun file) passa in un header puro `lib/NetCore/src/CoprocessorUploadSession.h`, con un'interfaccia piccola `ICoprocessorWriter` (`begin`, `write`, `end`) iniettata. L'adapter `WifiCoprocessorUpdate` la implementa; `WebConfigServer` traduce solo `HTTPUpload` in chiamate alla sessione e la risposta in HTTP. Spariscono i dieci campi `cp_*` dalla classe. Prima i test di caratterizzazione sul comportamento di oggi, poi lo spostamento.
+  - **Collegamento col C6 verificato (comportamento).** Fatti: `hostedInitWiFi()` restituisce `true` quando `esp_hosted_connect_to_slave()` dà `ESP_OK`, anche senza C6 (log di josch0 del 2026-12-08, `esp32-hal-hosted.c:285-348`); `esp_hosted_get_coprocessor_fwversion()` probabilmente fallisce col firmware di fabbrica (ipotesi, domanda a josch0). Soluzione: dopo `hostedInitWiFi()`, nello stesso task del probe e dentro la stessa scadenza, una richiesta RPC che ogni firmware ESP-Hosted serve, `esp_wifi_remote_get_mac(WIFI_IF_STA, mac)` (pubblica, `espressif__esp_wifi_remote/include/esp_wifi_remote_with_hosted.h`); la versione resta un'informazione, non il criterio. La decisione è un'unità pura `lib/NetCore/src/CoprocessorVerdict.h`: dagli esiti (pin accettati, task creato, init, richiesta RPC, scadenza) dà risposto sì/no e il motivo da mostrare ("SDIO pins refused", "no answer within 10 s", "ESP-Hosted did not start", "no reply to the first request"). Con il C6 muto la scheda è pianificata come P4 senza Wi-Fi: nessun `WiFi.mode()`, quindi nessuna STA su un trasporto morto. Ipotesi da verificare sull'hardware: che il firmware di fabbrica risponda alla richiesta del MAC e che dopo il verdetto negativo ESP-Hosted non scriva altre righe sulla UART. Se il firmware di fabbrica non risponde al MAC, l'alternativa è `esp_hosted_get_cp_info()`; la scelta va nel commit, con il motivo.
+  - **Distribuzione.** `scripts/release_package.py` (due voci con zip `-esp32-p4-eth-wifi` e `-esp32-p4-eth-wifi-v1`, etichette e pulsanti), `web-installer/manifest-esp32-p4-eth-wifi*.json` rigenerati con lo script, sezione dell'installer "ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)" con l'elenco delle schede e un pulsante per revisione, matrici di `.github/workflows/ci.yml` e `release.yml`, passo del test del profilo nella CI.
+  - **Documentazione.** README e README.it in parallelo: la voce della NANO diventa la voce delle schede con C6 (immagini, schede verificate sugli schemi, livello di prova: NANO v3.x provata, il resto verificato sugli schemi); la P4-WIFI6-POE-ETH esce dalla frase "its ESP32-C6 Wi-Fi chip is not used" e passa alla nuova voce; la riga "Network: cable only ... no Wi-Fi" vale solo per l'immagine `esp32-p4-eth`. ADR 0016: sezioni 2 (controllo del collegamento), 7 (immagini e profilo generici, schede e pin dagli schemi) e 5 se cambia il punto in cui si legge la versione; stato Proposed fino alla prova.
+  - **Fuori dal piano:** cache in NVS, rilevamento del C6 nell'immagine `esp32-p4-eth`, schede P4 con C6 senza Ethernet, note di rilascio (si scrivono prima della release), manuale utente.
+
+  ## Rischi
+
+  - **Upload interrotto e nuovo `hostedBeginUpdate()`** (ipotesi della revisione del 2026-12-06): un begin senza end seguito da un nuovo begin non è verificato. La sessione pura lo rende esplicito; la prova sull'hardware dice se serve un riavvio prima di riprovare.
+  - **IP statico su due link con MAC diversi:** l'IP statico vale per il link attivo; dopo una commutazione in Automatico il router vede un altro MAC. Già scritto nel README della PR; si verifica nella prova di josch0.
+  - **Push forzato:** `feat/p4-nano-board` va riscritto (rebase e commit nuovi). Push con `--force-with-lease=feat/p4-nano-board:673fa7d` solo dopo conferma del maintainer; josch0 non pusha finché non annunciamo la build.
+
+  ---
+
+  ## Strategia di Test
+
+  Tutto ciò che decide qualcosa ha un test nativo senza hardware (ADR 0010); l'adapter ESP-Hosted e l'upload reale si provano sulla NANO di josch0. Ordine: test di caratterizzazione verdi prima dei refactoring, test rossi prima del cambio di comportamento.
+
+  - **Profilo:** `test_p4_eth_wifi_profile` (ambiente `native-esp32-p4-eth-wifi`) con id ed etichetta generici, pin di Ethernet e C6, valori iniziali.
+  - **Profilo di runtime:** `test_board_profile` con `withRuntimeWifi()`: S3 invariato, scheda con C6 che risponde (Wi-Fi), scheda con C6 muto (niente Wi-Fi, il resto uguale), P4-ETH invariata.
+  - **Verdetto del probe:** nuovo `test_coprocessor_verdict`, uno scenario per esito, compreso "init riuscito ma nessuna risposta alla prima richiesta" che oggi risulta presente (il caso del log di josch0).
+  - **Sessione di upload:** nuovo `test_coprocessor_upload` con un writer finto: intestazione su più chunk, immagine rifiutata (400, nessun begin), non autenticato (401), begin/write/end che falliscono (500 con il messaggio di oggi), upload interrotto, nessun file, successo con versione.
+  - **Piano di rete:** le righe di `test_net_boot_plan` restano tutte invariate (nessun cambio previsto).
+  - **Regressione:** `pio test -e native`, `native-arduino-nano-esp32`, `native-esp32-p4-eth-wifi`, build delle 6 immagini, `npm run e2e`, `python -m unittest discover -s scripts/tests`, `git diff --numstat` senza file binari.
+  - **Hardware:** zip di prova per josch0 (`test_pr167_eth_wifi_v1.zip`, immagine `esp32-p4-eth-wifi`) con la checklist del commento del 2026-12-10.
+
+  ### Test E2E — Simulazione Utente
+
+  **Framework:** Playwright (`playwright.config.ts`, `e2e/`)
+  **Demo video:** non previsto: il comportamento visibile dipende dal C6 e dal cavo, che i mock non riproducono in modo significativo; fa fede la prova di josch0.
+
+  | Scenario | Descrizione del flusso utente |
+  |---|---|
+  | Installer, schede con C6 | Apre il web installer: la sezione "ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)" elenca le schede e ha i pulsanti v3.1+ e pre-v3 legati a `manifest-esp32-p4-eth-wifi.json` e `manifest-esp32-p4-eth-wifi-v1.json`; i manifest coincidono con quelli generati dallo script. |
+  | Board, C6 che risponde | La pagina Board mostra "ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)", la revisione, l'immagine `esp32-p4-eth-wifi`, target, firmware e host del C6 con l'avviso di aggiornamento. |
+  | Board, C6 muto | La pagina Board mostra il motivo ("no reply to the first request") e che la scheda gira senza Wi-Fi; il modulo di aggiornamento non c'è. |
+  | Modalità di rete | La pagina Network mostra la sezione Link to use con Ethernet salvato; si sceglie Automatico, si salva e parte il riavvio. |
+  | Aggiornamento del C6 | Si carica un file rifiutato e si vede il messaggio della scheda; poi un file accettato: versione e conto alla rovescia del riavvio. |
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-12-11_
+tasks:
+  - id: TASK-01
+    title: Commit della spec riscritta e del piano sul branch ribasato
+    type: Impl
+    status: TODO
+    body: |-
+      ## Descrizione
+      **Obiettivo:** avere spec e piano nel branch della PR, in un commit `chore(backlog)` separato dal codice.
+
+      **Leggi:** `git status` sul branch locale `rebase/pr-167` (ribasato su `main` `1073aa5`).
+
+      **Modifica:** nessun sorgente. Commit di `.archetipo/specs/US-093.yaml` e `.archetipo/plans/US-093-plan.yaml`: `chore(backlog): US-093 rewritten on PR #167, and its plan (#167)`.
+
+      **Verifica:** `git log --oneline origin/main..HEAD` mostra gli otto commit della PR più questo.
+
+      **Blocchi:** commit solo con conferma del maintainer (AGENTS.local.md).
+
+      ## File Coinvolti
+      - .archetipo/specs/US-093.yaml — spec riscritta
+      - .archetipo/plans/US-093-plan.yaml — questo piano
+
+      ## Criteri di Completamento
+      - [ ] Un commit `chore(backlog)` con solo i due file
+      - [ ] Nessun push
+  - id: TASK-02
+    title: Test del profilo generico esp32p4_eth_wifi (rosso)
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** descrivere il profilo con nome generico prima di rinominarlo.
+
+      **Leggi:** `test/test_p4_nano_profile/test_main.cpp`, `platformio.ini` (ambienti `native` e `native-waveshare-p4-nano`).
+
+      **Modifica:**
+      1. `git mv test/test_p4_nano_profile test/test_p4_eth_wifi_profile`.
+      2. Nel test: `board().name` = `esp32p4_eth_wifi`, `board().label` = `ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)`; resto invariato (Ethernet, pin del C6, valori iniziali). Commento in testa: profilo delle schede con IP101 e C6 sugli stessi pin (ADR 0016).
+      3. `platformio.ini`: ambiente `native-waveshare-p4-nano` → `native-esp32-p4-eth-wifi` con `test_filter = test_p4_eth_wifi_profile`; nel `test_ignore` di `native` `test_p4_nano_profile` → `test_p4_eth_wifi_profile`. Il `build_src_filter` punta ancora al vecchio file finché TASK-03 non lo rinomina.
+
+      **Verifica:** `pio test -e native-esp32-p4-eth-wifi` fallisce sui due `TEST_ASSERT_EQUAL_STRING` di nome ed etichetta.
+
+      **Blocchi:** se fallisce per un altro motivo (build), correggere l'ambiente, non il test.
+
+      ## File Coinvolti
+      - test/test_p4_eth_wifi_profile/test_main.cpp — rinominato e aggiornato
+      - platformio.ini — ambiente nativo del profilo
+
+      ## Criteri di Completamento
+      - [ ] Il test fallisce solo su nome ed etichetta
+      - [ ] Nessun riferimento a `test_p4_nano_profile` in `platformio.ini`
+  - id: TASK-03
+    title: Profilo e ambienti esp32-p4-eth-wifi / -v1
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** profilo e immagini generici (refactoring: dati invariati).
+
+      **Leggi:** `src/board/waveshare_p4_nano.cpp`, `src/board/esp32p4_eth.cpp`, `platformio.ini` (`esp32-p4-nano`, `esp32-p4-nano-v1`), `.github/workflows/ci.yml` e `release.yml` (matrici, passo "Test Waveshare ESP32-P4-NANO profile").
+
+      **Modifica:**
+      1. `git mv src/board/waveshare_p4_nano.cpp src/board/esp32p4_eth_wifi.cpp`; variabile `ESP32P4_ETH_WIFI`, id `esp32p4_eth_wifi`, etichetta `ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)`. Commento: schede verificate sugli schemi (Waveshare ESP32-P4-NANO, ESP32-P4-WIFI6-POE-ETH, ESP32-P4-WIFI6-DEV-KIT Rev1.1 e Rev1.2, Espressif ESP32-P4-Function-EV-Board v1.4 e v1.5.2), pin del C6 e dell'IP101, UPS sulla porta USB 2.0 High-Speed; niente LED di stato. Dati identici.
+      2. `platformio.ini`: `[env:esp32-p4-eth-wifi]` (`esp32-p4_r3-evboard`, chip v3.1+) e `[env:esp32-p4-eth-wifi-v1]` (`esp32-p4-evboard`, pre-v3, non provata), `build_src_filter` sul nuovo file; ambiente nativo del profilo sul nuovo file. Commenti generici, senza "NANO" come unica scheda.
+      3. `src/board/esp32p4_eth.cpp`: nel commento la NANO resta tra le schede che funzionano anche con questa immagine (solo Ethernet).
+      4. CI e release: matrici con `esp32-p4-eth-wifi`, `esp32-p4-eth-wifi-v1`; passo "Test ESP32-P4 Ethernet + Wi-Fi profile" con `pio test -e native-esp32-p4-eth-wifi`.
+      5. `e2e/` e `test/test_web_api`: dove `esp32-p4-nano` è solo un esempio di immagine o `Waveshare ESP32-P4-NANO` l'etichetta di un mock, usare i nomi nuovi.
+
+      **Verifica:** `pio test -e native-esp32-p4-eth-wifi` verde; `pio run -e esp32-p4-eth-wifi` e `-e esp32-p4-eth-wifi-v1` ok; `git grep -n "esp32-p4-nano\|waveshare_p4_nano"` trova solo installer, release script, README e ADR (TASK-12, TASK-13).
+
+      **Blocchi:** nessuno. Commit: `refactor(board): generic ESP32-P4 Ethernet + Wi-Fi profile and images (#167)`.
+
+      ## File Coinvolti
+      - src/board/esp32p4_eth_wifi.cpp — rinominato da waveshare_p4_nano.cpp
+      - src/board/esp32p4_eth.cpp — commento
+      - platformio.ini — ambienti
+      - .github/workflows/ci.yml — matrice e passo del profilo
+      - .github/workflows/release.yml — matrice
+      - test/test_web_api/test_main.cpp — nomi negli esempi
+      - e2e/board-settings.spec.ts, e2e/link-mode.spec.ts — nomi nei mock
+
+      ## Criteri di Completamento
+      - [ ] Test del profilo verde, due immagini compilate
+      - [ ] Dati del profilo identici a quelli della PR
+      - [ ] Commit di solo refactoring
+  - id: TASK-04
+    title: Test di withRuntimeWifi() nel test del profilo
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** descrivere come una funzione pura il profilo di runtime che oggi calcola `active_board.cpp` con stato globale.
+
+      **Leggi:** `src/core/active_board.cpp`, `include/board/board.h`, `test/test_board_profile/test_main.cpp`.
+
+      **Modifica:** in `test/test_board_profile/test_main.cpp` casi per `withRuntimeWifi(const BoardConfig&, bool coprocessor_answered)`:
+      1. profilo S3 (`board()` dell'ambiente native): `has_wifi` resta `true` con `false` e con `true`;
+      2. profilo costruito nel test con `has_wifi = true` e `wifi_coprocessor.present = true`: `true` se ha risposto, `false` se no;
+      3. il resto del profilo (nome, Ethernet, LED, USB, valori iniziali) è uguale all'originale in entrambi i casi;
+      4. profilo senza Wi-Fi (`has_wifi = false`): resta `false` anche con `true`.
+
+      **Verifica:** `pio test -e native -f test_board_profile` non compila (funzione mancante): rosso atteso.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_board_profile/test_main.cpp — nuovi casi
+
+      ## Criteri di Completamento
+      - [ ] Quattro casi scritti, rossi per la funzione mancante
+  - id: TASK-05
+    title: Profilo di runtime e stato del probe iniettati, senza globali
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** togliere `activeBoard()`, `setWifiCoprocessorAnswered()` e `WifiCoprocessorProbe::status()` (AGENTS.md: niente nuovi globali) senza cambiare comportamento.
+
+      **Leggi:** `include/board/board.h`, `src/core/active_board.cpp`, `src/network/wifi_coprocessor.{h,cpp}`, `src/core/main.cpp` (setup, righe del probe e di `planNetwork`), `src/network/network_manager.cpp` (`probeEthernet`, `begin`), `include/network/network_manager.h`, `src/network/web_config_server.cpp` e `.h` (usi di `activeBoard()` e `WifiCoprocessorProbe::status()`).
+
+      **Modifica:**
+      1. `board.h`: `inline BoardConfig withRuntimeWifi(const BoardConfig& b, bool coprocessor_answered)` (copia con `has_wifi = b.has_wifi && (!b.wifi_coprocessor.present || coprocessor_answered)`); tolte le dichiarazioni di `activeBoard()` e `setWifiCoprocessorAnswered()`. Cancellare `src/core/active_board.cpp`.
+      2. `wifi_coprocessor.h/.cpp`: `WifiCoprocessorStatus WifiCoprocessorProbe::run(const WifiCoprocessor&, uint32_t timeout_ms, void (*tick)(uint32_t))` restituisce lo stato; niente `s_status` né `status()`. `WifiCoprocessorUpdate::begin()` non controlla più lo stato (la route esiste solo con il C6 che ha risposto).
+      3. `main.cpp`: variabili di file `wifi_coprocessor_status` e `runtime_board` (radice di composizione, accanto a `network_mgr` e `web_server`); `runtime_board = withRuntimeWifi(board(), status.answered)`; ogni `activeBoard()` diventa `runtime_board`.
+      4. `AppNetworkManager`: `setBoard(const BoardConfig&)` chiamato in `setup()` prima di `probeEthernet()`; `probeEthernet()` legge `m_board->has_wifi` e `m_board->has_ethernet` invece di `activeBoard()`/`board()`.
+      5. `WebConfigServer`: `setRuntimeBoard(const BoardConfig*, const WifiCoprocessorStatus*)` chiamato in `setup()` una volta, prima di entrambi i `web_server.begin()` (access point e STA); gli usi di `activeBoard()` e `WifiCoprocessorProbe::status()` leggono i puntatori.
+
+      **Verifica:** `pio test -e native -f test_board_profile` verde; `pio test -e native-esp32-p4-eth-wifi` verde; `pio run` di `esp32-p4-eth-wifi`, `esp32-p4-eth`, `esp32-s3-standard`; `git grep -n "activeBoard\|setWifiCoprocessorAnswered\|WifiCoprocessorProbe::status"` vuoto.
+
+      **Blocchi:** se un uso di `activeBoard()` non può ricevere il profilo senza toccare un'interfaccia condivisa, fermarsi e segnalarlo. Commit: `refactor(net): runtime board profile and coprocessor status passed in, no globals (#167)`.
+
+      ## File Coinvolti
+      - include/board/board.h — `withRuntimeWifi()`, dichiarazioni tolte
+      - src/core/active_board.cpp — cancellato
+      - src/network/wifi_coprocessor.h, src/network/wifi_coprocessor.cpp — stato per valore
+      - src/core/main.cpp — profilo di runtime e stato nella radice di composizione
+      - include/network/network_manager.h, src/network/network_manager.cpp — `setBoard()`
+      - include/network/web_config_server.h, src/network/web_config_server.cpp — `setRuntimeBoard()`
+
+      ## Criteri di Completamento
+      - [ ] Nessun globale nuovo, `active_board.cpp` cancellato
+      - [ ] Test del profilo e build verdi
+      - [ ] Comportamento invariato (commit di solo refactoring)
+  - id: TASK-06
+    title: Test di caratterizzazione della sessione di upload del C6
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare il comportamento di oggi dell'upload (in `WebConfigServer::handleCoprocessorUpload*`) prima di spostarlo.
+
+      **Leggi:** `src/network/web_config_server.cpp` (sezione "Wi-Fi coprocessor firmware"), `lib/NetCore/src/CoprocessorImage.h`, `test/test_coprocessor_image/test_main.cpp` (immagini di prova).
+
+      **Modifica:** nuovo `test/test_coprocessor_upload/test_main.cpp` per `CoprocessorUploadSession` (interfaccia descritta in TASK-07) con un writer finto che registra le chiamate e può fallire a comando:
+      1. immagine valida in un chunk: begin, write di tutto, end; risultato 200 con la versione;
+      2. intestazione di 256 byte divisa su tre chunk: il controllo avviene una volta sola, i byte scritti sono tutti e nell'ordine giusto;
+      3. file più corto di 256 byte: controllo alla fine (rifiutato se non valido);
+      4. immagine rifiutata (magic, chip, progetto): 400 con il messaggio di `CoprocessorImage::message()`, nessun begin, il resto del file ignorato;
+      5. non autenticato: 401 "Not authenticated", nessun begin;
+      6. begin, write o end che falliscono: 500 con i messaggi di oggi ("its old firmware stays");
+      7. upload interrotto: nessun end, sessione chiusa;
+      8. nessun file / nessun upload multipart: 400 come oggi.
+
+      **Verifica:** `pio test -e native -f test_coprocessor_upload` non compila (header mancante): rosso atteso.
+
+      **Blocchi:** se un caso non corrisponde al codice di oggi, il test segue il codice (è caratterizzazione); annotare la differenza per TASK-07.
+
+      ## File Coinvolti
+      - test/test_coprocessor_upload/test_main.cpp — nuovo
+
+      ## Criteri di Completamento
+      - [ ] Otto scenari scritti con messaggi e codici di oggi
+  - id: TASK-07
+    title: CoprocessorUploadSession in NetCore, WebConfigServer solo adapter HTTP
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-06
+    body: |-
+      ## Descrizione
+      **Obiettivo:** stato dell'upload del C6 fuori da `WebConfigServer` (refactoring).
+
+      **Leggi:** `src/network/web_config_server.cpp` e `.h` (campi `cp_*`, `handleCoprocessorUpload`, `handleCoprocessorUploadDone`, `coprocessorWrite`, `coprocessorUploadFail`), `lib/NetCore/src/CoprocessorImage.h`, `src/network/wifi_coprocessor.h`.
+
+      **Modifica:**
+      1. `lib/NetCore/src/CoprocessorUploadSession.h` (header puro, solo `<stdint.h>`, `<stddef.h>`, `<string.h>` e `CoprocessorImage.h`): `struct ICoprocessorWriter { virtual bool begin() = 0; virtual bool write(const uint8_t*, size_t) = 0; virtual bool end() = 0; }`; classe `CoprocessorUploadSession` con `start(bool authorized)`, `chunk(const uint8_t*, size_t)`, `finish()`, `abort()`, e il risultato `status()` (0 in corso, 200, 400, 401, 500), `error()`, `version()`, `written()`, `started()`. Riceve writer e target nel costruttore o in `start()`.
+      2. `wifi_coprocessor.h/.cpp`: classe `EspHostedCoprocessorWriter : ICoprocessorWriter` sulle funzioni di oggi; `activate()` resta fuori dall'interfaccia (lo chiama la route dopo la risposta).
+      3. `WebConfigServer`: un membro `CoprocessorUploadSession`; `handleCoprocessorUpload()` traduce `UPLOAD_FILE_START/WRITE/END/ABORTED` e fa `esp_task_wdt_reset()` e i log; `handleCoprocessorUploadDone()` traduce il risultato in JSON. Tolti `cp_upload_started`, `cp_began`, `cp_failed`, `cp_status`, `cp_error`, `cp_version`, `cp_head`, `cp_head_len`, `cp_written`, `cp_start_ms`.
+
+      **Verifica:** `pio test -e native -f test_coprocessor_upload` e `-f test_coprocessor_image` verdi; `pio run -e esp32-p4-eth-wifi` ok; e2e `link-mode.spec.ts` verde.
+
+      **Blocchi:** nessuno. Commit: `refactor(net): coprocessor upload session out of the web server (#167)`.
+
+      ## File Coinvolti
+      - lib/NetCore/src/CoprocessorUploadSession.h — nuovo
+      - src/network/wifi_coprocessor.h, src/network/wifi_coprocessor.cpp — writer ESP-Hosted
+      - include/network/web_config_server.h, src/network/web_config_server.cpp — solo adapter
+
+      ## Criteri di Completamento
+      - [ ] Test di caratterizzazione verdi
+      - [ ] Nessun campo `cp_*` in `WebConfigServer`
+      - [ ] Risposte HTTP identiche (e2e verdi)
+  - id: TASK-08
+    title: 'Test del verdetto del probe: C6 presente solo se risponde alla prima richiesta (rosso)'
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** riprodurre con un test il caso del log di josch0 (init riuscito senza C6, scheda irraggiungibile in Wi-Fi).
+
+      **Leggi:** `src/network/wifi_coprocessor.cpp` (`run()`), commenti in `pr-167` (log del 2026-12-08), `lib/NetCore/src/EthBootProbe.h` (stile delle unità pure).
+
+      **Modifica:** nuovo `test/test_coprocessor_verdict/test_main.cpp` per `CoprocessorVerdict::decide(const CoprocessorSteps&)` (header descritto in TASK-09), con `CoprocessorSteps { bool pins_ok; bool task_started; bool timed_out; bool init_ok; bool request_ok; uint32_t timeout_ms; }`:
+      1. tutto ok → risposto, nessun motivo;
+      2. `init_ok` ma `request_ok` falso → **non** risposto, motivo "no reply to the first request" (oggi risulterebbe risposto);
+      3. `init_ok` falso → non risposto, "ESP-Hosted did not start";
+      4. `timed_out` → non risposto, "no answer within 10 s" (dal timeout);
+      5. pin rifiutati → "SDIO pins refused by the Wi-Fi library"; task non creato → "no memory for the start of the coprocessor";
+      6. il motivo sta nei 64 caratteri di `WifiCoprocessorStatus::error`.
+
+      **Verifica:** `pio test -e native -f test_coprocessor_verdict` rosso (header mancante), e il caso 2 descrive il comportamento nuovo.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_coprocessor_verdict/test_main.cpp — nuovo
+
+      ## Criteri di Completamento
+      - [ ] Sei casi, il 2 documenta il bug del log del 2026-12-08
+  - id: TASK-09
+    title: Controllo del collegamento col C6 nel probe
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-08
+    body: |-
+      ## Descrizione
+      **Obiettivo:** il C6 conta come presente solo se risponde a una richiesta dopo l'avvio di ESP-Hosted (cambio di comportamento).
+
+      **Leggi:** `src/network/wifi_coprocessor.cpp`; `~/.platformio/packages/framework-arduinoespressif32/cores/esp32/esp32-hal-hosted.c` (righe 54-140 e 285-348); `framework-arduinoespressif32-libs/esp32p4/include/espressif__esp_wifi_remote/include/esp_wifi_remote_with_hosted.h` (`esp_wifi_remote_get_mac`); `espressif__esp_hosted/host/esp_hosted.h` (`esp_hosted_get_cp_info`).
+
+      **Modifica:**
+      1. `lib/NetCore/src/CoprocessorVerdict.h` (header puro): `CoprocessorSteps`, `struct CoprocessorVerdict { bool answered; char reason[64]; }`, `decide()` come nei test di TASK-08.
+      2. `wifi_coprocessor.cpp`: nel task del probe, dopo `hostedInitWiFi()` riuscito, `esp_wifi_remote_get_mac(WIFI_IF_STA, mac)`; `request_ok = (ret == ESP_OK)`. Il ciclo di attesa e la scadenza restano quelli di oggi (10 s totali, `tick`, watchdog). `run()` riempie `CoprocessorSteps` e usa `decide()` per `answered` ed `error`; versioni, target e `update_available` solo se ha risposto.
+      3. Commento nel codice: perché non basta `hostedInitWiFi()` (fatti del 2026-12-08) e perché la versione non è il criterio (firmware di fabbrica). Se la prova mostrerà che il firmware di fabbrica non risponde al MAC, sostituire la richiesta con `esp_hosted_get_cp_info()` e scrivere il motivo nel commit.
+      4. `main.cpp`: la riga WARN usa il motivo del verdetto (invariata nella forma).
+
+      **Verifica:** `pio test -e native -f test_coprocessor_verdict` verde; nativi completi verdi; `pio run -e esp32-p4-eth-wifi` e `-v1` ok.
+
+      **Blocchi:** se `esp_wifi_remote_get_mac` richiede `esp_wifi_init()` prima (errore `ESP_ERR_WIFI_NOT_INIT` dal codice del componente), usare `esp_hosted_get_cp_info()` e annotarlo. Commit: `fix(net): the Wi-Fi coprocessor counts only once it answers a request (#167)`.
+
+      ## File Coinvolti
+      - lib/NetCore/src/CoprocessorVerdict.h — nuovo
+      - src/network/wifi_coprocessor.cpp — richiesta dopo l'init e verdetto
+      - src/core/main.cpp — riga di log
+
+      ## Criteri di Completamento
+      - [ ] Il caso "init ok, nessuna risposta" non dà più Wi-Fi
+      - [ ] Nessun nuovo `#if` oltre a `CONFIG_ESP_HOSTED_ENABLED`
+      - [ ] Commit di comportamento separato dai refactoring
+  - id: TASK-10
+    title: Release, manifest e installer con i nomi nuovi
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Obiettivo:** distribuzione delle due immagini generiche.
+
+      **Leggi:** `scripts/release_package.py` (voci `esp32-p4-nano`, `esp32-p4-nano-v1`), `web-installer/index.html` (sezione `p4nano`), `web-installer/manifest-esp32-p4-nano*.json`, `e2e/installer.spec.ts`.
+
+      **Modifica:**
+      1. `release_package.py`: voci `esp32-p4-eth-wifi` (chipFamily `ESP32-P4`, bootloader `0x2000`, zip `-esp32-p4-eth-wifi`, etichetta "ESP32-P4 Ethernet + Wi-Fi (ESP32-C6), v3.1 or later") e `esp32-p4-eth-wifi-v1` ("..., before v3 (v1.x)"), con i pulsanti corrispondenti.
+      2. `git rm` dei due manifest vecchi; nuovi `manifest-esp32-p4-eth-wifi.json` e `-v1.json` generati con `python scripts/release_package.py manifests --version latest`.
+      3. Installer: sezione "ESP32-P4 Ethernet + Wi-Fi (ESP32-C6)" (id `p4wifi-*`) con l'elenco delle schede verificate sugli schemi, il rimando alla revisione del chip come per la P4-ETH e la nota: UPS sulla porta USB 2.0 High-Speed (USB-A sulla NANO); una scheda con l'immagine `esp32-p4-eth` resta solo in Ethernet.
+      4. `e2e/installer.spec.ts`: sezione, pulsanti e manifest con i nomi nuovi; elenco degli ambienti e degli zip.
+
+      **Verifica:** `npx playwright test e2e/installer.spec.ts` verde; `git grep -n "esp32-p4-nano" web-installer scripts e2e` vuoto.
+
+      **Blocchi:** nessuno. Commit: `refactor(release): ESP32-P4 Ethernet + Wi-Fi images in the release and the installer (#167)`.
+
+      ## File Coinvolti
+      - scripts/release_package.py — voci delle immagini
+      - web-installer/index.html — sezione
+      - web-installer/manifest-esp32-p4-eth-wifi.json, web-installer/manifest-esp32-p4-eth-wifi-v1.json — nuovi
+      - web-installer/manifest-esp32-p4-nano.json, web-installer/manifest-esp32-p4-nano-v1.json — cancellati
+      - e2e/installer.spec.ts — scenari
+
+      ## Criteri di Completamento
+      - [ ] Manifest generati dallo script e coerenti con l'e2e
+      - [ ] Installer con elenco schede e due pulsanti
+  - id: TASK-11
+    title: E2E della pagina Board e della modalità di rete con il C6 muto
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-09
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire nell'interfaccia il caso nuovo del verdetto e i nomi generici.
+
+      **Leggi:** `e2e/link-mode.spec.ts`, `e2e/board-settings.spec.ts`, `data/www/bundle.js` (riga ~5006, `wifi_coprocessor`).
+
+      **Modifica:** nei mock usare `id: 'esp32p4_eth_wifi'`, etichetta generica e immagine `esp32-p4-eth-wifi`; nello scenario "not answering" il motivo `no reply to the first request`: la pagina mostra il motivo e che la scheda gira senza Wi-Fi, senza modulo di aggiornamento; con quel profilo `/api/network/link` risponde 404 e la sezione Link to use non compare. Nessuna modifica a `data/www` attesa; se serve, rigenerare con `python scripts/embed_web.py`.
+
+      **Verifica:** `npm run e2e` verde.
+
+      **Blocchi:** se l'interfaccia non mostra il motivo, fermarsi: è un cambio di UI non previsto dal piano.
+
+      ## File Coinvolti
+      - e2e/link-mode.spec.ts — mock e scenario del C6 muto
+      - e2e/board-settings.spec.ts — nomi
+
+      ## Criteri di Completamento
+      - [ ] Scenari della tabella E2E coperti
+      - [ ] e2e completi verdi
+  - id: TASK-12
+    title: README, README.it e ADR 0016 sulle decisioni
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-09
+      - TASK-10
+    body: |-
+      ## Descrizione
+      **Obiettivo:** documentazione coerente con immagini generiche e controllo del collegamento.
+
+      **Leggi:** `README.md` e `README.it.md` (sezione ESP32-P4, installer, ambienti, zip di release), `docs/adr/0016-wifi-coprocessor-esp-hosted.md`, `docs/adr/README.md` (riga 0016).
+
+      **Modifica:**
+      1. README (EN e IT, sezione per sezione): la voce "Waveshare ESP32-P4-NANO" diventa "ESP32-P4 boards with Ethernet and an ESP32-C6" con le immagini `esp32-p4-eth-wifi`/`-v1`, l'elenco delle schede verificate sugli schemi e il livello di prova (NANO v3.x provata da josch0, le altre e l'immagine v1 verificate solo sugli schemi); la P4-WIFI6-POE-ETH passa qui (via "its ESP32-C6 Wi-Fi chip is not used"); "Network: cable only ... no Wi-Fi" riferito all'immagine `esp32-p4-eth`; il punto "Coprocessor" dice che il C6 deve rispondere a una richiesta; installer, ambienti PlatformIO e zip con i nomi nuovi.
+      2. ADR 0016: sezione 2 (verdetto dopo una richiesta al C6, non sul solo esito di `hostedInitWiFi()`, con i fatti del 2026-12-08), sezione 7 (immagini e profilo generici, schede e pin dagli schemi, NANO come prima scheda provata), sezione 8 (test del verdetto e della sessione di upload), "Impact on Agent Implementation" (profilo di runtime passato, niente globali). Stato Proposed. Riga di `docs/adr/README.md` aggiornata.
+
+      **Verifica:** `git grep -n "esp32-p4-nano"` trova solo note di rilascio passate e ADR 0014; README e README.it hanno le stesse sezioni.
+
+      **Blocchi:** nessuno. Niente note di rilascio né manuale utente. Commit: `docs: ESP32-P4 Ethernet + Wi-Fi images in the README and ADR 0016 (#167)`.
+
+      ## File Coinvolti
+      - README.md, README.it.md — sezione ESP32-P4, installer, ambienti, zip
+      - docs/adr/0016-wifi-coprocessor-esp-hosted.md — sezioni 2, 7, 8, impatto
+      - docs/adr/README.md — sintesi della 0016
+
+      ## Criteri di Completamento
+      - [ ] README e README.it paralleli
+      - [ ] ADR 0016 coerente con il codice, ancora Proposed
+  - id: TASK-13
+    title: Regressione completa e firmware di prova
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-11
+      - TASK-12
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare tutto prima del push e preparare la build per josch0.
+
+      **Leggi:** AGENTS.md ("Build and test"), AGENTS.local.md (firmware da far provare).
+
+      **Modifica:** nessun sorgente.
+      1. `pio test -e native`, `pio test -e native-arduino-nano-esp32`, `pio test -e native-esp32-p4-eth-wifi` (GCC di MSYS2 nel PATH).
+      2. `pio run` di `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`, `esp32-p4-eth-wifi`, `esp32-p4-eth-wifi-v1`; RAM e flash confrontate con `main`.
+      3. `npm run e2e`; `python -m unittest discover -s scripts/tests`.
+      4. `git diff --numstat origin/main` senza `-	-`.
+      5. Zip di prova `test_pr167_eth_wifi_v1.zip` nella root con `firmware.bin` e immagine completa di `esp32-p4-eth-wifi`.
+
+      **Verifica:** tutto verde; numeri di memoria annotati in `docs/tracking/pulls/pr-167.md`.
+
+      **Blocchi:** push forzato su `feat/p4-nano-board` (`--force-with-lease=feat/p4-nano-board:673fa7d`) e commento a josch0 solo con conferma del maintainer.
+
+      ## File Coinvolti
+      - test_pr167_eth_wifi_v1.zip — zip di prova (non versionato)
+      - docs/tracking/pulls/pr-167.md — esiti
+
+      ## Criteri di Completamento
+      - [ ] Nativi, build, e2e e script verdi
+      - [ ] Zip pronto, push e annuncio confermati dal maintainer
+  - id: TASK-14
+    title: Prova di josch0 sulla NANO e ADR 0016 Accepted
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-13
+    body: |-
+      ## Descrizione
+      **Obiettivo:** chiudere i criteri che richiedono l'hardware.
+
+      **Leggi:** commento del 2026-12-10 sulla PR #167 (checklist), risposta di josch0 sul firmware di fabbrica del C6.
+
+      **Modifica:** nessuna, salvo correzioni emerse dalla prova (con un test prima, come da AGENTS.md).
+      1. josch0, con lo zip di TASK-13: Automatico con cavo staccato e riattaccato, doppio reset, aggiornamento del C6, IP statico sulla porta Ethernet; prova con il C6 muto (CLK su GPIO21): scheda raggiungibile in Ethernet, C6 segnalato mancante, nessuna riga ESP-Hosted dopo il verdetto; export delle diagnostiche dopo ~10 min in Ethernet e in Wi-Fi.
+      2. Se il firmware di fabbrica non risponde alla richiesta del MAC: applicare l'alternativa di TASK-09.
+      3. Dopo la conferma: ADR 0016 a Accepted (`docs(adr): ADR 0016 accepted after the P4-NANO test (#167)`).
+
+      **Verifica:** checklist confermata da josch0 sulla PR.
+
+      **Blocchi:** merge solo dopo la conferma; issue collegate con `Refs #N`.
+
+      ## File Coinvolti
+      - docs/adr/0016-wifi-coprocessor-esp-hosted.md — stato Accepted
+      - docs/adr/README.md — stato
+
+      ## Criteri di Completamento
+      - [ ] Checklist hardware confermata
+      - [ ] ADR 0016 Accepted
