@@ -79,7 +79,7 @@ tasks:
   - id: TASK-01
     title: Commit della spec riscritta e del piano sul branch ribasato
     type: Impl
-    status: TODO
+    status: DONE
     body: |-
       ## Descrizione
       **Obiettivo:** avere spec e piano nel branch della PR, in un commit `chore(backlog)` separato dal codice.
@@ -99,10 +99,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Un commit `chore(backlog)` con solo i due file
       - [ ] Nessun push
+    ref: TASK-01
   - id: TASK-02
     title: Test del profilo generico esp32p4_eth_wifi (rosso)
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-01
     body: |-
@@ -127,10 +128,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Il test fallisce solo su nome ed etichetta
       - [ ] Nessun riferimento a `test_p4_nano_profile` in `platformio.ini`
+    ref: TASK-02
   - id: TASK-03
     title: Profilo e ambienti esp32-p4-eth-wifi / -v1
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-02
     body: |-
@@ -163,10 +165,11 @@ tasks:
       - [ ] Test del profilo verde, due immagini compilate
       - [ ] Dati del profilo identici a quelli della PR
       - [ ] Commit di solo refactoring
+    ref: TASK-03
   - id: TASK-04
     title: Test di withRuntimeWifi() nel test del profilo
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
     body: |-
@@ -190,10 +193,11 @@ tasks:
 
       ## Criteri di Completamento
       - [ ] Quattro casi scritti, rossi per la funzione mancante
+    ref: TASK-04
   - id: TASK-05
     title: Profilo di runtime e stato del probe iniettati, senza globali
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-04
     body: |-
@@ -225,10 +229,11 @@ tasks:
       - [ ] Nessun globale nuovo, `active_board.cpp` cancellato
       - [ ] Test del profilo e build verdi
       - [ ] Comportamento invariato (commit di solo refactoring)
+    ref: TASK-05
   - id: TASK-06
     title: Test di caratterizzazione della sessione di upload del C6
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-05
     body: |-
@@ -256,10 +261,11 @@ tasks:
 
       ## Criteri di Completamento
       - [ ] Otto scenari scritti con messaggi e codici di oggi
+    ref: TASK-06
   - id: TASK-07
     title: CoprocessorUploadSession in NetCore, WebConfigServer solo adapter HTTP
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-06
     body: |-
@@ -286,10 +292,11 @@ tasks:
       - [ ] Test di caratterizzazione verdi
       - [ ] Nessun campo `cp_*` in `WebConfigServer`
       - [ ] Risposte HTTP identiche (e2e verdi)
+    ref: TASK-07
   - id: TASK-08
     title: 'Test del verdetto del probe: C6 presente solo se risponde alla prima richiesta (rosso)'
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-07
     body: |-
@@ -315,10 +322,11 @@ tasks:
 
       ## Criteri di Completamento
       - [ ] Sei casi, il 2 documenta il bug del log del 2026-12-08
+    ref: TASK-08
   - id: TASK-09
     title: Controllo del collegamento col C6 nel probe
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-08
     body: |-
@@ -346,10 +354,11 @@ tasks:
       - [ ] Il caso "init ok, nessuna risposta" non dà più Wi-Fi
       - [ ] Nessun nuovo `#if` oltre a `CONFIG_ESP_HOSTED_ENABLED`
       - [ ] Commit di comportamento separato dai refactoring
+    ref: TASK-09
   - id: TASK-10
     title: Release, manifest e installer con i nomi nuovi
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
     body: |-
@@ -378,10 +387,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Manifest generati dallo script e coerenti con l'e2e
       - [ ] Installer con elenco schede e due pulsanti
+    ref: TASK-10
   - id: TASK-11
     title: E2E della pagina Board e della modalità di rete con il C6 muto
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-09
     body: |-
@@ -403,10 +413,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Scenari della tabella E2E coperti
       - [ ] e2e completi verdi
+    ref: TASK-11
   - id: TASK-12
     title: README, README.it e ADR 0016 sulle decisioni
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-09
       - TASK-10
@@ -432,10 +443,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] README e README.it paralleli
       - [ ] ADR 0016 coerente con il codice, ancora Proposed
+    ref: TASK-12
   - id: TASK-13
     title: Regressione completa e firmware di prova
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-11
       - TASK-12
@@ -463,6 +475,7 @@ tasks:
       ## Criteri di Completamento
       - [ ] Nativi, build, e2e e script verdi
       - [ ] Zip pronto, push e annuncio confermati dal maintainer
+    ref: TASK-13
   - id: TASK-14
     title: Prova di josch0 sulla NANO e ADR 0016 Accepted
     type: Test
@@ -491,3 +504,4 @@ tasks:
       ## Criteri di Completamento
       - [ ] Checklist hardware confermata
       - [ ] ADR 0016 Accepted
+    ref: TASK-14

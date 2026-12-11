@@ -6,7 +6,7 @@ epic:
   title: Supporto multi-scheda (ESP32-P4, Ethernet)
 priority: MEDIUM
 points: 8
-status: PLANNED
+status: IN PROGRESS
 body: |-
   #### US-093: Immagini ESP32-P4 Ethernet + Wi-Fi tramite il coprocessore ESP32-C6 (PR #167)
 
@@ -48,3 +48,5 @@ history:
     at: "2026-10-21T16:25:57Z"
   - status: PLANNED
     at: "2026-12-11T13:26:07Z"
+  - status: IN PROGRESS
+    at: "2026-12-11T13:33:49Z"
