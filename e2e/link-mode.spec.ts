@@ -130,6 +130,18 @@ test.describe('Board page, Wi-Fi coprocessor (ADR 0016)', () => {
     await expect(page.locator('#cp-update')).toBeHidden();
   });
 
+  // ESP-Hosted started but the C6 never replied (PR #167, 2026-12-08): the board runs on
+  // Ethernet, without the update form and without the link choice (/api/network/link is 404)
+  test('started without a reply: the reason, no update form, no link choice', async ({ page }) => {
+    await openBoard(page, { ...ETH_WIFI_BOARD, wifi_coprocessor: { answered: false, error: 'no reply to the first request' } });
+    await expect(page.locator('#board-cp-text')).toHaveText('Not answering: no reply to the first request. The board runs without Wi-Fi.');
+    await expect(page.locator('#cp-update')).toBeHidden();
+    await page.route('**/api/network/link', route => route.fulfill({ status: 404, json: {} }));
+    await page.click('button[data-target="network"]');
+    await expect(page.locator('h1.page-title')).toHaveText('Network');
+    await expect(section(page)).toBeHidden();
+  });
+
   test('refused image: the message of the board, the form stays usable', async ({ page }) => {
     await openBoard(page, { ...ETH_WIFI_BOARD, wifi_coprocessor: { answered: true, target: 'esp32c6', firmware: 'unknown', host: '2.12.13', update_available: true } });
     let uploads = 0;
