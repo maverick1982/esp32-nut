@@ -335,7 +335,7 @@ tasks:
   - id: TASK-10
     title: 'Verifica completa, prova sulla DevKit e firmware di prova per #200'
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-05
       - TASK-06

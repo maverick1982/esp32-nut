@@ -6,7 +6,7 @@ epic:
   title: Supporto multi-scheda (ESP32-P4, Ethernet)
 priority: MEDIUM
 points: 3
-status: IN PROGRESS
+status: DONE
 body: |-
   #### US-171: W5500 sui pin del LED di stato nell'immagine ESP32-S3, per la LilyGO T-ETH-Elite (#200)
 
@@ -37,7 +37,7 @@ body: |-
   **Assunzioni**
   - **Rischio PDR 0002 D4:** ammettere i pin del LED non chiude fuori l'utente: se il W5500 non risponde la scheda torna al Wi-Fi o all'access point come oggi, e il solo effetto è il LED spento.
   - **RMT e SPI:** non avviando il LED, GPIO 48 non viene mai assegnato all'RMT, quindi non serve staccarlo prima che lo prenda l'SPI; si verifica in pianificazione leggendo il driver del LED.
-  - **GPIO 38 sulla T-ETH-Elite:** da verificare sullo schema LilyGO che non sia collegato a qualcosa che il firmware non deve pilotare; con il LED non avviato il firmware non lo tocca.
+  - **GPIO 38 sulla T-ETH-Elite:** verificato (2026-12-12) sullo schema LilyGO `schematic/T-ETH-ELite.pdf` (rev. 2421, foglio SOC) e in `utilities.h` (`LED_PIN 38`): GPIO 38 accende il LED verde LED1 (R31 4,7 kΩ verso GND, attivo alto) ed è portato anche sul pin 18 del connettore J1. Nient'altro sulla scheda base; il firmware, con il LED non avviato, non lo configura, quindi il LED verde resta spento e nessun circuito della scheda viene pilotato.
   - **Fuori ambito:** profilo o immagine dedicata alla T-ETH-Elite, pin del W5500 preimpostati nel firmware, PoE, non avviare il LED quando l'utente lo ha spento senza conflitti di pin.
 
   **Esito della prova sulla DevKit (2026-12-11, OTA di `test_us171_w5500_led_pins_v1.zip`, Eaton 3S agganciato)**
@@ -51,3 +51,7 @@ history:
     at: "2026-12-11T11:44:47Z"
   - status: IN PROGRESS
     at: "2026-12-11T11:48:11Z"
+  - status: REVIEW
+    at: "2026-12-12T06:58:38Z"
+  - status: DONE
+    at: "2026-12-12T07:03:18Z"
