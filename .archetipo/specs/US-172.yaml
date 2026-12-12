@@ -1,0 +1,54 @@
+schema: archetipo/spec/v2
+code: US-172
+title: Report descriptor HID fino a 6144 byte come NUT, per l'Eaton 5PX (#212)
+epic:
+  code: EP-001
+  title: Gestione USB Host
+priority: MEDIUM
+points: 3
+status: REVIEW
+body: |
+  #### US-172: Report descriptor HID fino a 6144 byte come NUT, per l'Eaton 5PX (#212)
+
+  **Epic:** EP-001 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente di un Eaton 5PX (odb1981 nella discussion #212, ESP32-S3 N16R8 con l'immagine `esp32-s3-standard`),
+  voglio che la scheda accetti un report descriptor HID fino a 6144 byte, come NUT,
+  in modo che il 5PX, che ne dichiara 2580, venga preso in carico dal driver Eaton invece di essere scartato con `Report descriptor not available` e `ERR DATA-STALE`.
+
+  **Dimostrazione**
+  - **Test nativi:** la scelta delle lunghezze accetta 2580 e 6144 byte e scarta 6145; i casi EcoFlow danno lo stesso risultato con il nuovo limite.
+  - **Replay:** la fixture dall'export del 5PX (0463:ffff, 2580 byte) è servita dal driver Eaton con le variabili principali (stato, batteria, autonomia, ingresso e uscita).
+  - **Sulla scheda (Eaton 3S):** descriptor, valori serviti ed export USB Diagnostics uguali a v1.23.0; `heap_free`, `heap_min_free` e `heap_largest_block` dopo il claim non peggiori di v1.23.0.
+  - **Dal reporter:** con il firmware di prova (`test_fix_discussion_212_v1.zip`) il 5PX è preso in carico senza modifiche locali e l'export riporta l'heap con l'UPS collegato.
+
+  **Criteri di Accettazione**
+  - [ ] Il limite del report descriptor è 6144 byte (`MAX_REPORT_SIZE` 0x1800 di `nut_repo/drivers/libusb1.c`) sia nello stack HID vendorizzato, con la deviazione marcata `[esp32-nut, discussion 212]`, sia in `ReportDescLength`; i due valori coincidono e il commento di ciascuno rimanda all'altro.
+  - [ ] Una lunghezza oltre 6144 è scartata come oggi oltre 2048; per i descriptor fino a 2048 byte non cambia nulla (stessa richiesta, stessa memoria).
+  - [ ] Il buffer del descriptor resta allocato alla lunghezza dichiarata dal dispositivo.
+  - [ ] Commit di refactoring separato, senza cambi di comportamento: durante il claim la tabella delle usage non viene più duplicata e la copia esadecimale del descriptor è costruita con lo spazio riservato in anticipo. Il picco di heap del claim non cresce e a regime la tabella non trattiene capacità inutilizzata.
+  - [ ] Fixture di replay del 5PX in `test/fixtures/eaton/` dall'export della discussion, con il numero di serie anonimizzato come nelle altre fixture, e test in `test_record_replay`.
+  - [ ] Test scritti prima del codice: i casi 2580 e 6144 di `test_report_desc_length` falliscono con il limite di 2048.
+  - [ ] Regressione: suite nativa completa ed e2e verdi; fixture di replay esistenti senza differenze nei valori serviti.
+  - [ ] Prova sull'Eaton 3S riportata nella spec (export confrontato con v1.23.0; heap libero, minimo e blocco più grande dopo il claim) prima di dare il firmware di prova al reporter.
+
+  **Assunzioni**
+  - **Origine:** discussion #212 (2026-12-12), analisi in `docs/tracking/issues/issue-212.md`. Export del reporter (sua build modificata): 0463:ffff "Eaton 5PX", 2580 byte, `EatonDriver`, 26/26 letture, link senza errori; heap libero da circa 137 a circa 71 KB, poi stabile.
+  - **Scelta del maintainer (2026-12-12):** 6144 come NUT; non 8192 come proposto dal reporter, né un'opzione nella UI: il limite è un tetto di sicurezza.
+  - **Rischio noto, non risolto da questa spec:** un descriptor vicino a 6144 byte potrebbe non entrare nella RAM dell'immagine S3 standard (senza PSRAM); stima in proporzione al 5PX, non verificata. Nessun dispositivo noto oltre 2580 byte. Controllo dell'heap prima del parsing e riduzione di `HIDUsageDef` (`path[80]`) fuori ambito.
+  - **Nota per il piano:** spostare il vector e basta mantiene la capacità in eccesso della crescita, che a regime può costare più della copia di oggi (di solito con capacità esatta). Il piano sceglie una tecnica che riduca il picco senza aumentare la memoria a regime, e la verifica sulla scheda.
+  - **Fuori ambito:** variabili Eaton di bypass/ECO (US-070 archiviata): il 5PX dichiara `Switchable` ma non `SwitchOnControl`/`SwitchOffControl`. Ramo Eaton v2.02 di `libusb1.c` non portato.
+  - **ADR:** rispetta ADR 0003 (limite di `libusb1.c`) e ADR 0010 (lunghezze nell'unità pura, refactoring in commit separato). Tocca ADR 0007/0008: deviazione marcata nello stack vendorizzato, solo il valore del limite.
+  - **Verifica sul guasto reale:** solo con il 5PX del reporter, tramite firmware di prova.
+  - **Prova sull'Eaton 3S (2026-12-12 15:22):** v1.23.0 riavviata e letta dopo 2 minuti, poi OTA della build del branch (`esp32-s3-standard`) e stesse letture dopo 2,5 minuti. Export USB Diagnostics: stesse chiavi, descriptor identico (926 byte), stessi `vid`, `pid`, `quirks`, `driver`, `link`, stessi 24 report e stessi 43 valori; `upsc`, `upscmd` e `upsrw` identici. Heap dopo il claim (v1.23.0 → branch): `heap_min_free` 130180 → 135148, `heap_free` 140112 → 137684 e `heap_largest_block` 98292 → 96244 alla lettura di stato (letture puntuali; all'export 134544 → 134572 e 94196 → 94196). System Log senza WARN né ERROR: claim a 7,2 s, primo poll in 1716 ms (1719 ms con v1.23.0). Sul 5PX la tabella delle usage passa da capacità 256 a 234 voci, senza la copia temporanea del claim.
+history:
+  - status: TODO
+    at: "2026-12-12T13:09:03Z"
+  - status: PLANNED
+    at: "2026-12-12T13:12:28Z"
+  - status: IN PROGRESS
+    at: "2026-12-12T13:15:45Z"
+  - status: REVIEW
+    at: "2026-12-12T14:25:24Z"
