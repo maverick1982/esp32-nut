@@ -1,6 +1,7 @@
 #include "WebApiJson.h"
 #include "ChunkWriter.h"
 #include "UsbDiagJson.h"
+#include "LedApiJson.h"
 #include "AuthPolicy.h"
 #include "AuthService.h"
 #include "UpsCommands.h"
@@ -129,6 +130,9 @@ void WebConfigServer::begin(bool isAPMode) {
     // Board page (US-094): not public in AuthPolicy, so protected by the login
     server.on("/api/board", HTTP_GET, guarded([this]() { handleGetBoard(); }));
     server.on("/api/board", HTTP_POST, guarded([this]() { handleSetBoard(); }));
+    server.on("/api/led", HTTP_GET, guarded([this]() { handleGetLed(); }));
+    server.on("/api/led", HTTP_POST, guarded([this]() { handleSetLed(); }));
+    server.on("/api/led/preview", HTTP_POST, guarded([this]() { handleLedPreview(); }));
     // Hostname (US-113), on every board; not public in AuthPolicy, so protected by the login
     server.on("/api/network/hostname", HTTP_POST, guarded([this]() { handleSetHostname(); }));
     // Static IP of the Wi-Fi station (US-162) and of Ethernet (US-163), on every board; in AP
@@ -378,6 +382,98 @@ void WebConfigServer::handleSetBoard() {
         should_restart = true;
         restart_request_time = millis();
     }
+}
+
+void WebConfigServer::setLedSettings(LedSettingsStore* store, LedSettings* settings) {
+    led_store = store;
+    led_cfg = settings;
+}
+
+// How long the preview button shows a state before the real one comes back
+static const uint32_t LED_PREVIEW_MS = 10000;
+// How long "locate" blinks the LED white
+static const uint32_t LED_LOCATE_MS = 60000;
+
+void WebConfigServer::handleGetLed() {
+    if (!led_cfg) {
+        server.send(503, "application/json", "{\"error\":\"LED settings not available\"}");
+        return;
+    }
+    // Night mode needs the clock: the page shows the time the LED uses, its time zone and
+    // whether night mode is on right now, so a wrong zone or a missing time is easy to see
+    LedClockInfo clock;
+    clock.time_ok = false;
+    clock.hour = 0;
+    clock.minute = 0;
+    clock.night_active = status_led && status_led->isNightActive();
+    if (ntp_clock) {
+        NtpClock::Status st = ntp_clock->status();
+        clock.zone = st.settings.zone;
+        if (st.has_time) {
+            struct tm local;
+            NtpClock::localTm(st.epoch_ms, local);
+            clock.time_ok = true;
+            clock.hour = local.tm_hour;
+            clock.minute = local.tm_min;
+        }
+    }
+    server.send(200, "application/json", LedApiJson::settingsJson(*led_cfg, clock));
+}
+
+void WebConfigServer::handleSetLed() {
+    if (!requireJson()) return;
+    if (!led_cfg || !led_store) {
+        server.send(503, "application/json", "{\"error\":\"LED settings not available\"}");
+        return;
+    }
+    JsonDocument doc;
+    if (!server.hasArg("plain") || deserializeJson(doc, server.arg("plain"))) {
+        server.send(400, "application/json", "{\"error\":\"Invalid request\"}");
+        return;
+    }
+    LedSettings next;
+    String rejected;
+    if (int status = LedApiJson::checkSettingsBody(doc, *led_cfg, next, rejected)) {
+        server.send(status, "application/json", rejected);
+        return;
+    }
+    if (!led_store->save(next)) {
+        server.send(500, "application/json", "{\"error\":\"Failed to save settings\"}");
+        return;
+    }
+    *led_cfg = next;
+    if (status_led) status_led->setStyles(next.styles);
+    AppLogger::log("INFO", "[BOARD] Status LED customization saved (by '%s')", webUiUser().c_str());
+    server.send(200, "application/json", "{\"success\":true}");
+}
+
+void WebConfigServer::handleLedPreview() {
+    if (!requireJson()) return;
+    if (board().led.pin < 0 || !status_led) {
+        server.send(400, "application/json", "{\"error\":\"No status LED on this board\"}");
+        return;
+    }
+    JsonDocument doc;
+    if (!server.hasArg("plain") || deserializeJson(doc, server.arg("plain"))) {
+        server.send(400, "application/json", "{\"error\":\"Invalid request\"}");
+        return;
+    }
+    bool clear = false;
+    bool locate = false;
+    LedState state = CONNECTING;
+    LedStyle style = ledStyle(0, 0, 0, LedPattern::OFF);
+    String rejected;
+    LedSettings fallback = ledDefaults();
+    if (int status = LedApiJson::checkPreviewBody(doc, led_cfg ? *led_cfg : fallback, clear, locate, state, style,
+                                                  rejected)) {
+        server.send(status, "application/json", rejected);
+        return;
+    }
+    // The page sends the colours and pattern being edited, so the preview shows them before
+    // they are saved; locate blinks the LED white for a minute to find the board
+    if (clear) status_led->clearPreview();
+    else status_led->setPreview(state, locate ? LED_LOCATE_MS : LED_PREVIEW_MS, &style);
+    server.send(200, "application/json", "{\"success\":true}");
 }
 
 void WebConfigServer::setHostnameStore(HostnameStore* store, const String& saved) {

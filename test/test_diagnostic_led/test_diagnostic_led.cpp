@@ -33,6 +33,11 @@ void setUp(void) {
 }
 
 void tearDown(void) {
+    // Back to the defaults of what the customization tests change (begin() keeps them)
+    led.clearPreview();
+    led.setNight(false, 0);
+    led.setUserEnabled(true);
+    led.setStyles(ledDefaults().styles);
     // Spegni il LED a fine test per lasciare lo stato pulito
     led.setState(CONNECTING); // Questo imposta COLOR_OFF
 }
@@ -219,6 +224,201 @@ void test_transition_from_operational_resets_led(void) {
     TEST_ASSERT_EQUAL(CONNECTING, led.getState());
 }
 
+// ---------------------------------------------------------------------------
+// LED customization: states that show the UPS status, user styles, preview, night mode
+// ---------------------------------------------------------------------------
+#define C(r, g, b) Adafruit_NeoPixel::Color(r, g, b)
+
+// 8. Default style of each UPS-status state, at the start and after the pattern changes
+void test_ups_states_default_styles(void) {
+    // On mains, charging: slow pulse, at its peak (1.5 s) it is full green
+    led.setState(ONLINE_CHARGING);
+    delay(1500);
+    led.update();
+    TEST_ASSERT_EQUAL(C(0, 255, 0), led.getCurrentColor());
+
+    // On battery, good charge: orange, then green after 1 s (alternating slowly)
+    led.setState(ON_BATTERY);
+    led.update();
+    TEST_ASSERT_EQUAL(C(255, 100, 0), led.getCurrentColor());
+    delay(1050);
+    led.update();
+    TEST_ASSERT_EQUAL(C(0, 255, 0), led.getCurrentColor());
+
+    // On battery, medium charge: orange, then yellow
+    led.setState(ON_BATTERY_MEDIUM);
+    led.update();
+    TEST_ASSERT_EQUAL(C(255, 100, 0), led.getCurrentColor());
+    delay(1050);
+    led.update();
+    TEST_ASSERT_EQUAL(C(255, 220, 0), led.getCurrentColor());
+
+    // On battery, low charge: orange, then red after 250 ms (alternating fast)
+    led.setState(LOW_BATTERY);
+    led.update();
+    TEST_ASSERT_EQUAL(C(255, 100, 0), led.getCurrentColor());
+    delay(260);
+    led.update();
+    TEST_ASSERT_EQUAL(C(255, 0, 0), led.getCurrentColor());
+
+    // Alarm: purple, fast blink (dark first, lit after 62 ms)
+    led.setState(UPS_ALARM);
+    led.update();
+    TEST_ASSERT_EQUAL(TEST_COLOR_OFF, led.getCurrentColor());
+    delay(70);
+    led.update();
+    TEST_ASSERT_EQUAL(C(160, 0, 255), led.getCurrentColor());
+
+    // UPS connected but not answering: cyan, slow blink
+    led.setState(DATA_STALE);
+    delay(550);
+    led.update();
+    TEST_ASSERT_EQUAL(C(0, 200, 255), led.getCurrentColor());
+}
+
+// 9. OPERATIONAL (UPS status unknown) follows the style of ONLINE_FULL
+void test_operational_follows_online_full_style(void) {
+    LedSettings cfg = ledDefaults();
+    cfg.styles[ONLINE_FULL] = ledStyle(10, 20, 30, LedPattern::SOLID);
+    led.setStyles(cfg.styles);
+    led.setState(OPERATIONAL);
+    led.update();
+    TEST_ASSERT_EQUAL(C(10, 20, 30), led.getCurrentColor());
+}
+
+// 10. setStyles() changes the colour of a state; a null pointer changes nothing
+void test_setStyles_changes_state_colour(void) {
+    LedSettings cfg = ledDefaults();
+    cfg.styles[ERROR] = ledStyle(1, 2, 3, LedPattern::SOLID);
+    led.setStyles(cfg.styles);
+    led.setState(ERROR);
+    led.update();
+    TEST_ASSERT_EQUAL(C(1, 2, 3), led.getCurrentColor());
+
+    led.setStyles(nullptr);
+    led.update();
+    TEST_ASSERT_EQUAL(C(1, 2, 3), led.getCurrentColor());
+}
+
+// 11. The access point animation is fixed: its style cannot be changed
+void test_ap_mode_is_not_customizable(void) {
+    LedSettings cfg = ledDefaults();
+    cfg.styles[AP_MODE] = ledStyle(9, 9, 9, LedPattern::SOLID);
+    led.setStyles(cfg.styles);
+    led.setState(AP_MODE);
+    led.update();
+    TEST_ASSERT_EQUAL(TEST_COLOR_AP_MODE_BLUE, led.getCurrentColor());
+}
+
+// 12. A pattern that is OFF keeps the LED dark
+void test_pattern_off_is_dark(void) {
+    LedSettings cfg = ledDefaults();
+    cfg.styles[ONLINE_CHARGING] = ledStyle(0, 255, 0, LedPattern::OFF);
+    led.setStyles(cfg.styles);
+    led.setState(ONLINE_CHARGING);
+    delay(700);
+    led.update();
+    TEST_ASSERT_EQUAL(TEST_COLOR_OFF, led.getCurrentColor());
+}
+
+// 13. Preview: shows another state for a while, never changes the real one, then goes back
+void test_preview_then_back_to_real_state(void) {
+    led.setState(CONNECTING);
+    led.setPreview(UPS_ALARM, 1000);
+    delay(70);
+    led.update();
+    TEST_ASSERT_EQUAL(C(160, 0, 255), led.getCurrentColor());
+    TEST_ASSERT_EQUAL(CONNECTING, led.getState());  // the preview is never the state
+
+    delay(1000);  // the preview is over: CONNECTING again (slow blink, dark in the first half)
+    led.update();
+    TEST_ASSERT_EQUAL(CONNECTING, led.getState());
+    TEST_ASSERT_EQUAL(TEST_COLOR_OFF, led.getCurrentColor());
+}
+
+// 14. Preview with the style being edited (not saved yet)
+void test_preview_with_explicit_style(void) {
+    led.setState(CONNECTING);
+    const LedStyle edited = ledStyle(5, 6, 7, LedPattern::SOLID);
+    led.setPreview(ERROR, 5000, &edited);
+    led.update();
+    TEST_ASSERT_EQUAL(C(5, 6, 7), led.getCurrentColor());
+}
+
+// 15. clearPreview() goes back to the real state at once
+void test_clearPreview_returns_at_once(void) {
+    led.setState(CONNECTING);
+    const LedStyle edited = ledStyle(5, 6, 7, LedPattern::SOLID);
+    led.setPreview(ERROR, 60000, &edited);
+    led.update();
+    TEST_ASSERT_EQUAL(C(5, 6, 7), led.getCurrentColor());
+    led.clearPreview();
+    TEST_ASSERT_EQUAL(TEST_COLOR_OFF, led.getCurrentColor());
+    led.update();
+    TEST_ASSERT_EQUAL(TEST_COLOR_OFF, led.getCurrentColor());  // CONNECTING starts dark
+}
+
+// 16. Night mode: reported while active, the pattern keeps running underneath
+void test_night_mode_keeps_pattern_running(void) {
+    LedSettings cfg = ledDefaults();
+    cfg.styles[ERROR] = ledStyle(1, 2, 3, LedPattern::SOLID);
+    led.setStyles(cfg.styles);
+    led.setState(ERROR);
+    TEST_ASSERT_FALSE(led.isNightActive());
+    led.setNight(true, 0);   // 0 = dark
+    TEST_ASSERT_TRUE(led.isNightActive());
+    led.update();
+    TEST_ASSERT_EQUAL(C(1, 2, 3), led.getCurrentColor());
+    led.setNight(true, 1);   // dimmer instead of dark
+    TEST_ASSERT_TRUE(led.isNightActive());
+    led.setNight(false, 0);
+    TEST_ASSERT_FALSE(led.isNightActive());
+    led.update();
+    TEST_ASSERT_EQUAL(C(1, 2, 3), led.getCurrentColor());
+}
+
+// 17. LED turned off by the user: the state and the pattern keep following the system
+void test_user_off_keeps_following_state(void) {
+    led.setUserEnabled(false);
+    led.setState(UPS_ALARM);
+    TEST_ASSERT_EQUAL(UPS_ALARM, led.getState());
+    delay(70);
+    led.update();
+    TEST_ASSERT_EQUAL(C(160, 0, 255), led.getCurrentColor());
+}
+
+// 18. Colour test at start: red, green, blue for 0.25 s each, then dark
+void test_bootTest_runs_three_colours_then_dark(void) {
+    const unsigned long t0 = millis();
+    led.bootTest();
+    const unsigned long took = millis() - t0;
+    TEST_ASSERT_TRUE(took >= 700 && took <= 900);
+    TEST_ASSERT_EQUAL(TEST_COLOR_OFF, led.getCurrentColor());
+}
+
+// 19. Colour test does nothing while the LED is off by the user
+void test_bootTest_skipped_when_user_off(void) {
+    led.setUserEnabled(false);
+    const unsigned long t0 = millis();
+    led.bootTest();
+    TEST_ASSERT_TRUE(millis() - t0 < 50);
+}
+
+// 20. Board without a status LED (Arduino Nano ESP32 profile: pin -1): nothing blocks, nothing is drawn
+void test_board_without_led_is_inert(void) {
+    DiagnosticLED none;
+    none.begin(-1, -1);
+    const unsigned long t0 = millis();
+    none.bootTest();
+    none.setPreview(UPS_ALARM, 1000);
+    none.setNight(true, 0);
+    none.setState(ON_BATTERY);
+    none.update();
+    TEST_ASSERT_TRUE(millis() - t0 < 50);
+    TEST_ASSERT_EQUAL(ON_BATTERY, none.getState());
+}
+#undef C
+
 void setup() {
     delay(2000);  // Stabilizzazione porta seriale
 
@@ -231,6 +431,19 @@ void setup() {
     RUN_TEST(test_error_blink_fast);
     RUN_TEST(test_setState_same_state_is_noop);
     RUN_TEST(test_transition_from_operational_resets_led);
+    RUN_TEST(test_ups_states_default_styles);
+    RUN_TEST(test_operational_follows_online_full_style);
+    RUN_TEST(test_setStyles_changes_state_colour);
+    RUN_TEST(test_ap_mode_is_not_customizable);
+    RUN_TEST(test_pattern_off_is_dark);
+    RUN_TEST(test_preview_then_back_to_real_state);
+    RUN_TEST(test_preview_with_explicit_style);
+    RUN_TEST(test_clearPreview_returns_at_once);
+    RUN_TEST(test_night_mode_keeps_pattern_running);
+    RUN_TEST(test_user_off_keeps_following_state);
+    RUN_TEST(test_bootTest_runs_three_colours_then_dark);
+    RUN_TEST(test_bootTest_skipped_when_user_off);
+    RUN_TEST(test_board_without_led_is_inert);
     UNITY_END();
 }
 

@@ -984,6 +984,126 @@
                             </div>
                         </section>
 
+                        <!-- LED customization (only if the profile has a LED): colour and pattern of each state -->
+                        <section class="board-section" id="ledx-section" hidden>
+                            <div class="cred-section">LED customization</div>
+                            <p class="board-hint ledx-intro">Colour and pattern of the status LED for each state of the UPS.
+                                On battery, the orange alternates with a second colour that tells the charge left
+                                (green good, yellow medium, red low). The access point animation (blue and red) is fixed.
+                                &ldquo;Test&rdquo; shows the colours and pattern you picked on the LED for 10 seconds, saved or not.</p>
+
+                            <div class="ledx-list" id="ledx-list"></div>
+
+                            <div class="ledx-subtitle">Battery thresholds</div>
+                            <div class="board-row">
+                                <div class="board-label">
+                                    <span class="board-name">Low battery</span>
+                                    <span class="board-hint">On battery at or below this level (or when the UPS reports low battery).</span>
+                                </div>
+                                <div class="board-control ledx-inline">
+                                    <input type="number" class="ledx-num" id="ledx-low" min="5" max="50" step="1" inputmode="numeric" aria-label="Low battery threshold in percent">
+                                    <span>%</span>
+                                </div>
+                            </div>
+                            <div class="board-row">
+                                <div class="board-label">
+                                    <span class="board-name">Medium battery</span>
+                                    <span class="board-hint">On battery below this level (and above the low one) the charge counts as medium.</span>
+                                </div>
+                                <div class="board-control ledx-inline">
+                                    <input type="number" class="ledx-num" id="ledx-medium" min="20" max="90" step="1" inputmode="numeric" aria-label="Medium battery threshold in percent">
+                                    <span>%</span>
+                                </div>
+                            </div>
+                            <div class="board-row">
+                                <div class="board-label">
+                                    <span class="board-name">Battery full</span>
+                                    <span class="board-hint">On mains at or above this level the battery counts as full; below it, as charging. A LiFePO4 battery often stays at 97-98%: set this at or below that.</span>
+                                </div>
+                                <div class="board-control ledx-inline">
+                                    <input type="number" class="ledx-num" id="ledx-full" min="80" max="100" step="1" inputmode="numeric" aria-label="Battery full threshold in percent">
+                                    <span>%</span>
+                                </div>
+                            </div>
+
+                            <div class="ledx-subtitle">Night mode</div>
+                            <div class="board-row">
+                                <div class="board-label">
+                                    <span class="board-name">Night mode</span>
+                                    <span class="board-hint">Another brightness in a daily time window, for a room that should stay dark.</span>
+                                </div>
+                                <div class="board-control led-toggle">
+                                    <label class="switch">
+                                        <input type="checkbox" id="ledx-night-on" aria-label="Night mode on">
+                                        <span class="slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="board-row" id="ledx-night-row">
+                                <div class="board-label">
+                                    <span class="board-name">Window and brightness</span>
+                                    <span class="board-hint">Local time of the time zone in the Time settings below.</span>
+                                </div>
+                                <div class="board-control ledx-inline">
+                                    <select class="ledx-select" id="ledx-night-start" aria-label="Night mode starts at"></select>
+                                    <span>to</span>
+                                    <select class="ledx-select" id="ledx-night-end" aria-label="Night mode ends at"></select>
+                                    <select class="ledx-select" id="ledx-night-level" aria-label="Night mode brightness"></select>
+                                </div>
+                            </div>
+                            <div class="board-hint ledx-clock" id="ledx-clock" aria-live="polite"></div>
+                            <div class="auth-alert info" id="ledx-time-note" role="note" hidden>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="10" />
+                                    <path d="M12 16v-4M12 8h.01" />
+                                </svg>
+                                <span>The network time is not synchronized, so night mode does nothing yet. Turn on NTP in the Time settings.</span>
+                            </div>
+
+                            <div class="ledx-subtitle">Other</div>
+                            <div class="board-row">
+                                <div class="board-label">
+                                    <span class="board-name">Colour test at start</span>
+                                    <span class="board-hint">Red, green and blue for a moment when the board starts, to check the LED.</span>
+                                </div>
+                                <div class="board-control led-toggle">
+                                    <label class="switch">
+                                        <input type="checkbox" id="ledx-boot-test" aria-label="Colour test at start">
+                                        <span class="slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="board-row">
+                                <div class="board-label">
+                                    <span class="board-name">Find this board</span>
+                                    <span class="board-hint">Blinks the LED white for a minute, to tell this board from others.</span>
+                                </div>
+                                <div class="board-control ledx-inline">
+                                    <button type="button" class="btn btn-outline" id="ledx-locate">
+                                        <span class="btn-label">Blink white</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="ledx-actions">
+                                <button type="button" class="btn btn-primary" id="ledx-save">
+                                    <span class="glow"></span>
+                                    <span class="btn-label">Save LED settings</span>
+                                </button>
+                                <button type="button" class="btn btn-outline" id="ledx-reset">
+                                    <span class="btn-label">Reset to defaults</span>
+                                </button>
+                                <span class="cmd-result" id="ledx-result" aria-live="polite"></span>
+                            </div>
+                            <div class="auth-alert" id="ledx-error" role="alert" hidden>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="10" />
+                                    <path d="M12 8v4M12 16h.01" />
+                                </svg>
+                                <span id="ledx-error-text"></span>
+                            </div>
+                        </section>
+
                         <!-- UPS USB port (only if the profile has 2+ USB host ports) -->
                         <section class="board-section" id="usb-section" hidden>
                             <div class="cred-section">UPS USB port</div>
