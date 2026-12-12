@@ -753,6 +753,62 @@ void test_feature_and_output_same_id_keep_feature_layout(void) {
     TEST_ASSERT_EQUAL_UINT16(2, parser.getExpectedLength(1, 2)); // ID + 8 bits
 }
 
+// US-172 (discussion #212): the usage table is allocated at its exact size, so a large
+// descriptor (Eaton 5PX, 2580 bytes) leaves no unused capacity on the heap of the board.
+// Five Feature fields of distinct usages: grown one push_back at a time the capacity is 8.
+static const uint8_t kFiveFeatureFields[] = {
+    0x05, 0x84, 0x09, 0x04, 0xA1, 0x01,
+    0x85, 0x01, 0x75, 0x08, 0x95, 0x05,
+    0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x33, 0x09, 0x34,
+    0xB1, 0x02,
+    0xC0
+};
+
+static const uint8_t kThreeFeatureFields[] = {
+    0x05, 0x84, 0x09, 0x04, 0xA1, 0x01,
+    0x85, 0x02, 0x75, 0x08, 0x95, 0x03,
+    0x09, 0x40, 0x09, 0x41, 0x09, 0x42,
+    0xB1, 0x02,
+    0xC0
+};
+
+void test_usage_table_has_exact_capacity(void) {
+    HIDParser parser;
+    TEST_ASSERT_TRUE(parser.parseReportDescriptor(kFiveFeatureFields, sizeof(kFiveFeatureFields)));
+    TEST_ASSERT_EQUAL(5, parser.getUsages().size());
+    TEST_ASSERT_EQUAL(5, parser.getUsages().capacity());
+    // Same definitions as before: order, offsets and lengths
+    for (size_t i = 0; i < 5; i++) {
+        const HIDUsageDef& u = parser.getUsages()[i];
+        TEST_ASSERT_EQUAL_UINT32(0x00840030 + i, u.usage);
+        TEST_ASSERT_EQUAL_UINT8(1, u.report_id);
+        TEST_ASSERT_EQUAL_UINT8(3, u.report_type);
+        TEST_ASSERT_EQUAL_UINT16(8 * i, u.bit_offset);
+        TEST_ASSERT_EQUAL_UINT16(8, u.bit_size);
+    }
+    TEST_ASSERT_EQUAL_UINT16(6, parser.getExpectedLength(1, 3)); // ID + 5 bytes
+}
+
+void test_usage_table_exact_capacity_on_eaton_5px(void) {
+    std::vector<uint8_t> raw = loadFixtureDescriptor("test/fixtures/eaton/eaton_5px_vid0463_pidffff_discussion212.json");
+    TEST_ASSERT_EQUAL(2580, raw.size());
+    HIDParser parser;
+    TEST_ASSERT_TRUE(parser.parseReportDescriptor(raw.data(), raw.size()));
+    TEST_ASSERT_TRUE(parser.getUsages().size() > 0);
+    TEST_ASSERT_EQUAL(parser.getUsages().size(), parser.getUsages().capacity());
+}
+
+// A parser parsed again keeps neither the capacity nor the reports of the earlier descriptor
+void test_reparse_keeps_exact_capacity(void) {
+    HIDParser parser;
+    TEST_ASSERT_TRUE(parser.parseReportDescriptor(kFiveFeatureFields, sizeof(kFiveFeatureFields)));
+    TEST_ASSERT_TRUE(parser.parseReportDescriptor(kThreeFeatureFields, sizeof(kThreeFeatureFields)));
+    TEST_ASSERT_EQUAL(3, parser.getUsages().size());
+    TEST_ASSERT_EQUAL(3, parser.getUsages().capacity());
+    TEST_ASSERT_EQUAL_UINT16(64, parser.getExpectedLength(1, 3)); // report 1 gone: fallback
+    TEST_ASSERT_EQUAL_UINT16(4, parser.getExpectedLength(2, 3)); // ID + 3 bytes
+}
+
 #ifdef PIO_UNIT_TESTING
 #ifndef ARDUINO
 int main(int argc, char **argv) {
@@ -792,6 +848,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_repeated_last_of_explicit_usages);
     RUN_TEST(test_output_items_are_output_reports);
     RUN_TEST(test_feature_and_output_same_id_keep_feature_layout);
+    RUN_TEST(test_usage_table_has_exact_capacity);
+    RUN_TEST(test_usage_table_exact_capacity_on_eaton_5px);
+    RUN_TEST(test_reparse_keeps_exact_capacity);
     return UNITY_END();
 }
 #else
@@ -832,6 +891,9 @@ void setup() {
     RUN_TEST(test_repeated_last_of_explicit_usages);
     RUN_TEST(test_output_items_are_output_reports);
     RUN_TEST(test_feature_and_output_same_id_keep_feature_layout);
+    RUN_TEST(test_usage_table_has_exact_capacity);
+    RUN_TEST(test_usage_table_exact_capacity_on_eaton_5px);
+    RUN_TEST(test_reparse_keeps_exact_capacity);
     UNITY_END();
 }
 void loop() {}

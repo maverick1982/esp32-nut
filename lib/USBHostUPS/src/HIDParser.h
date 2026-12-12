@@ -28,6 +28,10 @@ public:
     
 private:
     static const uint32_t MAX_USAGE_RANGE = 256;
+    // Walks the descriptor and returns the number of usage definitions; with store false it
+    // only counts them, so parseReportDescriptor() reserves the exact size (US-172)
+    size_t parseItems(const uint8_t* desc, size_t len, bool store);
+    void clearReportLengths();
     std::vector<HIDUsageDef> _usages;
     std::map<uint8_t, uint16_t> _input_lengths;
     std::map<uint8_t, uint16_t> _output_lengths;

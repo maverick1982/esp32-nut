@@ -12,11 +12,27 @@ static void appendPathSegment(char* path, size_t cap, const char* seg) {
     strncat(path, seg, cap - strlen(path) - 1);
 }
 
+// Two passes (US-172): the first counts the usage definitions, so the table is allocated at
+// its exact size. Grown one push_back at a time it kept up to twice the memory it needs.
 bool HIDParser::parseReportDescriptor(const uint8_t* desc, size_t len) {
     _usages.clear();
+    _usages.shrink_to_fit();
+    clearReportLengths();
+    const size_t count = parseItems(desc, len, false);
+    clearReportLengths();
+    _usages.reserve(count);
+    parseItems(desc, len, true);
+    return true;
+}
+
+void HIDParser::clearReportLengths() {
     _input_lengths.clear();
     _output_lengths.clear();
     _feature_lengths.clear();
+}
+
+size_t HIDParser::parseItems(const uint8_t* desc, size_t len, bool store) {
+    size_t count = 0;
     uint32_t current_usage_page = 0;
     uint8_t current_report_id = 0;
     uint16_t report_size = 0;
@@ -96,7 +112,9 @@ bool HIDParser::parseReportDescriptor(const uint8_t* desc, size_t len) {
                         repeated = c > 0;
                     }
 
-                    if (offsets_map && usage != 0 && !repeated) {
+                    const bool defines = offsets_map && usage != 0 && !repeated;
+                    if (defines) count++;
+                    if (defines && store) {
                         HIDUsageDef def;
                         def.usage = usage;
                         def.report_id = current_report_id;
@@ -195,7 +213,7 @@ bool HIDParser::parseReportDescriptor(const uint8_t* desc, size_t len) {
             }
         }
     }
-    return true;
+    return count;
 }
 
 uint16_t HIDParser::getExpectedLength(uint8_t report_id, uint8_t report_type) const {
