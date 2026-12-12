@@ -1,0 +1,326 @@
+schema: archetipo/plan/v2
+spec_code: US-172
+body: |
+  ---
+  type: plan
+  title: "US-172: Report descriptor HID fino a 6144 byte come NUT — Piano di Implementazione"
+  description: "Piano di implementazione per US-172"
+  tags: [plan, implementation, US-172, discussion-212, eaton, descriptor]
+  ---
+  # US-172: Report descriptor HID fino a 6144 byte come NUT, per l'Eaton 5PX (#212) — Piano di Implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-12
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-001 — Gestione USB Host
+  **Priorità:** MEDIUM | **Punti:** 3
+
+  **User Story**
+  Come utente di un Eaton 5PX (odb1981 nella discussion #212, ESP32-S3 N16R8 con l'immagine `esp32-s3-standard`), voglio che la scheda accetti un report descriptor HID fino a 6144 byte, come NUT, in modo che il 5PX, che ne dichiara 2580, venga preso in carico dal driver Eaton invece di essere scartato con `Report descriptor not available` e `ERR DATA-STALE`.
+
+  **Criteri di Accettazione**
+  - [ ] Limite di 6144 byte (`MAX_REPORT_SIZE` 0x1800 di `libusb1.c`) in `hid_host.c` (deviazione `[esp32-nut, discussion 212]`) e in `ReportDescLength`, con commenti che rimandano l'uno all'altro.
+  - [ ] Oltre 6144 scartato come oggi oltre 2048; fino a 2048 nulla cambia.
+  - [ ] Buffer allocato alla lunghezza dichiarata.
+  - [ ] Commit di refactoring separato: tabella delle usage non duplicata nel claim, String esadecimale con spazio riservato; picco e regime non peggiori.
+  - [ ] Fixture di replay del 5PX con il seriale anonimizzato e test in `test_record_replay`.
+  - [ ] Test prima del codice: 2580 e 6144 falliscono con il limite di 2048.
+  - [ ] Regressione: suite nativa ed e2e verdi, fixture esistenti invariate.
+  - [ ] Prova sull'Eaton 3S riportata nella spec prima del firmware di prova.
+
+  ---
+
+  ## Soluzione Tecnica
+
+  Due modifiche indipendenti, in commit separati come vuole ADR 0010: un cambio di comportamento (il limite) e un refactoring senza cambi di comportamento (la memoria del claim).
+
+  - **Limite a 6144 byte (comportamento).** `HID_MAX_REPORT_DESC_LEN` in `lib/usb_host_hid/hid_host.c:26` passa da `2048u` a `6144u`, con il commento `[esp32-nut, discussion 212]` che cita `MAX_REPORT_SIZE` 0x1800 di `nut_repo/drivers/libusb1.c:61` e rimanda a `ReportDescLength::MAX_LENGTH`. `ReportDescLength::MAX_LENGTH` in `lib/USBHostUPS/src/ReportDescLength.h:24` passa a `6144`, con il commento che rimanda a `hid_host.c`. Le due costanti restano due (lo stack vendorizzato è C e non include gli header di `USBHostUPS`): nessun nuovo header condiviso. Il controllo a `hid_host.c:1350`, la `malloc(length)` e la gestione della risposta corta non cambiano: il buffer resta della lunghezza dichiarata. Il riallocamento di `ctrl_xfer` (`hid_device_ensure_ctrl_size()`) segue già la lunghezza della richiesta. Il timeout di 5 s basta: il 5PX ha letto 2580 byte senza errori.
+  - **ADR 0007.** Nuovo addendum breve (US-172, discussion #212): il limite passa a 6144 come `libusb1.c`; l'addendum US-166 resta com'è, con una riga che rimanda al nuovo.
+  - **Tabella delle usage senza copia e senza capacità in eccesso (refactoring).** Oggi `HIDParser::parseReportDescriptor()` riempie `_usages` con `push_back`: il vector cresce raddoppiando, e `claimInterface()` copia il parser (`_hid_parser = temp_parser`, `USBHostUPS.cpp:782`), quindi per un attimo esistono la tabella temporanea con capacità fino al doppio più la copia. Soluzione scelta: **due passate nel parser**. Il ciclo sugli item diventa un metodo privato `size_t parseItems(const uint8_t* desc, size_t len, bool store)` che restituisce il numero di definizioni; con `store == false` conta soltanto (senza costruire `HIDUsageDef` né il path), con `store == true` fa esattamente quello che fa oggi. `parseReportDescriptor()` azzera tutto, conta, azzera le mappe delle lunghezze, fa `_usages.reserve(n)` e ripete con `store == true`. Risultato: capacità uguale alla dimensione, nessuna riallocazione durante il parsing. In `claimInterface()` l'assegnazione diventa `_hid_parser = std::move(temp_parser);` (il move assignment implicito di `HIDParser` esiste: nessun distruttore o copia dichiarati), così la tabella non viene duplicata e la vecchia viene liberata. Picco del claim: da circa due-tre volte la tabella a una volta. Alternativa scartata: `shrink_to_fit()` più move, che ha lo stesso picco della copia di oggi (vecchia capacità più tabella esatta). Alternativa scartata: solo `std::move`, che tiene a regime la capacità in eccesso.
+  - **String esadecimale (refactoring).** Prima del ciclo a `USBHostUPS.cpp:789`, `_cached_report_descriptor_hex.reserve(desc_len * 2)`: una sola allocazione invece di una crescita a passi di due caratteri. Contenuto identico.
+  - **Fuori ambito:** controllo dell'heap prima del parsing, riduzione di `HIDUsageDef` (`path[80]`), variabili bypass/ECO (US-070), ramo Eaton v2.02 di `libusb1.c`.
+  - **ADR:** rispetta ADR 0003 (limite di `libusb1.c`) e ADR 0010 (unità pura per le lunghezze, refactoring in commit separato, nessuna nuova globale). Tocca ADR 0007/0008: deviazione marcata nello stack vendorizzato, solo il valore del limite; nessuna modifica ai trasferimenti in volo. Non introduce ADR nuove.
+
+  **Fatti e ipotesi.** Fatto: il 5PX dichiara 2580 byte e con il limite alzato viene preso in carico (export della discussion). Ipotesi non verificata: che un descriptor vicino a 6144 byte non entri nella RAM dell'immagine S3 standard; nessun dispositivo noto la mette alla prova.
+
+  **Rischi.** `parseItems()` duplica il percorso del ciclo in due modalità: la condizione che decide se aggiungere una definizione deve essere unica, altrimenti `reserve()` sottostima (solo inefficienza, non un errore). Lo coprono il test della capacità e le fixture di replay, che devono restare identiche.
+
+  ---
+
+  ## Strategia di Test
+
+  TDD dove il codice gira sul PC (`ReportDescLength`, `HIDParser`, replay); lo stack vendorizzato e `claimInterface()` non compilano nell'ambiente `native` e si verificano con le build, la prova sull'Eaton 3S e il firmware di prova del reporter.
+
+  - **`test/test_report_desc_length`:** limite 6144 (`MAX_LENGTH`), Eaton 0463:ffff con `cfgLen` 2580 → una sola richiesta da 2580, 6144 accettato, 6145 scartato; i casi EcoFlow "oltre il limite" riscritti con lunghezze oltre 6144. Prima della modifica falliscono per il valore del limite.
+  - **`test/test_hid_parser`:** dopo `parseReportDescriptor()` `getUsages().capacity() == getUsages().size()` su un descriptor sintetico con 5 o più campi (oggi fallisce: capacità 8 per 5 voci); le definizioni sono identiche a quelle di oggi (stesso ordine, offset e path).
+  - **`test/test_record_replay`:** nuova fixture `test/fixtures/eaton/eaton_5px_vid0463_pidffff_discussion212.json` dall'export, seriale `TEST0000`, `notes` con origine e differenze; `test_replay_eaton_5px_discussion212` con i valori dell'export; la fixture aggiunta alle liste esplicite (`test_status_baseline_all_fixtures`, `kAllFixtures`). È copertura, non un test rosso: il replay non passa da `hid_host.c`.
+  - **Regressione:** suite nativa completa (tutte le fixture esistenti invariate), `npm run e2e` (nessuna modifica alla web UI), build dei quattro ambienti (`esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`).
+  - **Hardware (Eaton 3S, solo dopo il consenso del maintainer):** confronto con v1.23.0 di export USB Diagnostics, valori serviti, `heap_free`, `heap_min_free` e `heap_largest_block` dopo il claim. Poi `test_fix_discussion_212_v1.zip` per odb1981.
+
+  Nessuna modifica alla web UI: niente test e2e nuovi né video dimostrativo.
+
+  ---
+
+  _Piano generato via ARchetipo Planning — 2026-12-12_
+tasks:
+  - id: TASK-01
+    title: Test del limite di 6144 byte in test_report_desc_length
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare con test che falliscono il nuovo limite di 6144 byte, prima del codice.
+
+      **Leggi:** `test/test_report_desc_length/test_main.cpp` (tutto); `lib/USBHostUPS/src/ReportDescLength.h`; `nut_repo/drivers/libusb1.c:61` (`MAX_REPORT_SIZE 0x1800`).
+
+      **Modifica:** in `test/test_report_desc_length/test_main.cpp`:
+      1. `test_ecoflow_limit_itself_accepted`: `MAX_LENGTH` atteso 6144; `order(0x3746, 0xFFFF, 6144, 376)` → `{6144, 376}`.
+      2. `test_ecoflow_longer_over_limit_skipped`: `order(0x3746, 0xFFFF, 6145, 376)` → `{376}`.
+      3. `test_ecoflow_both_over_limit`: `order(0x3746, 0xFFFF, 7000, 6145)` → count 0.
+      4. Nuovo `test_eaton_5px_length_accepted` (discussion #212): `order(0x0463, 0xFFFF, -1, 2580)` → `{2580}`.
+      5. Nuovo `test_over_limit_skipped_for_other_devices`: `order(0x0463, 0xFFFF, -1, 6145)` → count 0.
+      6. Aggiorna il commento in testa (US-172, discussion #212: limite di `libusb1.c`) e registra i nuovi test in `main()` e in `setup()` se presenti.
+
+      **Verifica:** `export PATH="/c/msys64/ucrt64/bin:$PATH"` poi `pio test -e native -f test_report_desc_length`: falliscono i casi 1 e 4 (per `MAX_LENGTH` = 2048); è atteso che 2, 3 e 5 passino già, perché oltre 6144 si è anche oltre 2048.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_report_desc_length/test_main.cpp — casi sopra
+
+      ## Criteri di Completamento
+      - [ ] I casi 2580, 6144 e 6145 sono coperti, anche per un dispositivo diverso da 3746:ffff
+      - [ ] Il test fallisce per il limite di 2048, non per errori di compilazione
+      - [ ] Nessun test esistente rimosso senza un sostituto equivalente
+    ref: TASK-01
+  - id: TASK-02
+    title: Limite del report descriptor a 6144 byte in hid_host.c e ReportDescLength
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** far passare TASK-01 alzando il limite nei due punti, senza altri cambi.
+
+      **Leggi:** `lib/usb_host_hid/hid_host.c` righe 23-26 e 1339-1390; `lib/USBHostUPS/src/ReportDescLength.h`; `nut_repo/drivers/libusb1.c:61` e 805-810.
+
+      **Modifica:**
+      1. `hid_host.c:26`: `#define HID_MAX_REPORT_DESC_LEN 6144u`. Sopra, commento: `// [esp32-nut, discussion 212] 6144 (MAX_REPORT_SIZE 0x1800 of NUT libusb1.c) rather than upstream's 2048: the Eaton 5PX declares 2580 bytes. Same value as ReportDescLength::MAX_LENGTH.` Lascia il commento upstream sulle righe 23-24.
+      2. `ReportDescLength.h:23-24`: `static const uint16_t MAX_LENGTH = 6144;` con commento `// MAX_REPORT_SIZE of nut_repo/drivers/libusb1.c (discussion #212); same value as HID_MAX_REPORT_DESC_LEN of hid_host.c`.
+      3. Nel commento di testa di `ReportDescLength.h` la riga "A length over MAX_LENGTH is skipped, as NUT skips one over sizeof(rdbuf)." resta vera: nessuna modifica.
+      4. Non toccare il controllo a riga 1350, la `malloc`, `hid_device_ensure_ctrl_size()` né `HID_MIN_REPORT_DESC_LEN`.
+
+      **Verifica:** `pio test -e native -f test_report_desc_length` verde; `pio run -e esp32-s3-standard` compila.
+
+      **Commit (dopo conferma del maintainer):** `fix(usb): accept HID report descriptors up to 6144 bytes, as NUT (#212)` con TASK-01.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - lib/usb_host_hid/hid_host.c — `HID_MAX_REPORT_DESC_LEN` a 6144 con deviazione marcata
+      - lib/USBHostUPS/src/ReportDescLength.h — `MAX_LENGTH` a 6144
+
+      ## Criteri di Completamento
+      - [ ] I due valori sono 6144 e ciascun commento rimanda all'altro e a `libusb1.c`
+      - [ ] La deviazione è marcata `[esp32-nut, discussion 212]`
+      - [ ] `test_report_desc_length` verde e build S3 riuscita
+      - [ ] `git diff --numstat` non mostra file binari
+    ref: TASK-02
+  - id: TASK-03
+    title: Addendum di ADR 0007 per il limite di 6144 byte
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** documentare la nuova deviazione dello stack vendorizzato.
+
+      **Leggi:** `docs/adr/0007*.md` (addendum US-161 e US-166, formato e frontmatter OKF); `docs/adr/index.md`.
+
+      **Modifica:**
+      1. Nuovo `### Addendum: report descriptor limit of 6144 bytes (US-172, discussion #212, 2026-12-12)` dopo l'addendum US-166, con tre punti come gli altri: **Problem** (Eaton 5PX 0463:ffff dichiara 2580 byte, scartato dal limite di 2048, interfaccia abbandonata e `ERR DATA-STALE`), **Rule** (limite 6144 = `MAX_REPORT_SIZE` di `libusb1.c`, in `HID_MAX_REPORT_DESC_LEN` e `ReportDescLength::MAX_LENGTH`; buffer sempre della lunghezza dichiarata; oltre il limite la lunghezza è saltata come prima), **Stack deviation** (solo il valore, marcato `[esp32-nut, discussion 212]`).
+      2. Nell'addendum US-166, dopo "over `HID_MAX_REPORT_DESC_LEN` (2048)", aggiungi "(6144 since US-172)".
+      3. Tono formale, in inglese, nessun codice US nel testo oltre ai titoli degli addendum già in uso.
+
+      **Verifica:** rilettura; frontmatter del file invariato e valido.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - docs/adr/0007-*.md — nuovo addendum e rimando nell'addendum US-166
+
+      ## Criteri di Completamento
+      - [ ] L'addendum segue il formato dei precedenti
+      - [ ] Il riferimento a 2048 nell'addendum US-166 rimanda al nuovo limite
+      - [ ] Nessuna altra parte dell'ADR modificata
+    ref: TASK-03
+  - id: TASK-04
+    title: Fixture di replay dell'Eaton 5PX e test in test_record_replay
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** coprire il descriptor da 2580 byte del 5PX con il driver Eaton nel replay.
+
+      **Leggi:** `docs/tracking/issues/issue-212-logs/usb_diagnostics.6.json` (export); `test/fixtures/eaton/eaton_ellipse_pro_650_vid0463_pidffff_issue110.json` (campo `notes`, seriale anonimizzato); `test/test_record_replay/test_main.cpp` righe 95-260 (test Eaton), 1089-1170 (`test_status_baseline_all_fixtures`, `kAllFixtures`), 2380-2460 (`main()` e `setup()`); `test/test_record_replay/FixtureReplayRunner.h` righe 351-400.
+
+      **Modifica:**
+      1. Crea `test/fixtures/eaton/eaton_5px_vid0463_pidffff_discussion212.json` copiando l'export con il Write tool (LF): `serial_number` = `TEST0000`; togli `export_read`; aggiungi `notes` subito dopo `serial_number`: origine (discussion #212, 2026-12-12, export fatto con la build del reporter `dev`, limite alzato a mano), descriptor di 2580 byte. Gli altri campi restano quelli dell'export.
+      2. In `test_main.cpp` aggiungi `test_replay_eaton_5px_discussion212()` subito dopo `test_replay_eaton_5p()`: `FixtureReplayRunner::runFixtureTest("test/fixtures/eaton/eaton_5px_vid0463_pidffff_discussion212.json")` con i soli valori attesi della fixture (nessuna lista di righe NUT né comandi in questa spec). Commento: discussion #212, descriptor oltre il vecchio limite di 2048 byte.
+      3. Aggiungi la fixture a `test_status_baseline_all_fixtures` (stato atteso: quello calcolato oggi dal replay, verosimilmente `OL`; se diverso, annota nel commento il perché ricavato da `mge-hid.c`) e a `kAllFixtures`, accanto alle altre Eaton.
+      4. Registra il test in `main()` e in `setup()` accanto a `test_replay_eaton_5p`.
+      5. Se un valore atteso dell'export non corrisponde al replay su main, non cambiare il codice dei driver: verifica la causa su `nut_repo/drivers/mge-hid.c`, correggi il valore nella fixture solo se il replay di main è quello giusto e scrivilo nelle `notes`; altrimenti fermati e segnala al maintainer.
+
+      **Verifica:** `pio test -e native -f test_record_replay` verde.
+
+      **Commit (dopo conferma):** `test(replay): Eaton 5PX fixture, 2580-byte report descriptor (#212)`.
+
+      **Blocchi:** differenze fra export e replay non spiegabili dal sorgente NUT.
+
+      ## File Coinvolti
+      - test/fixtures/eaton/eaton_5px_vid0463_pidffff_discussion212.json — nuova fixture
+      - test/test_record_replay/test_main.cpp — test nuovo e liste esplicite
+
+      ## Criteri di Completamento
+      - [ ] Nessun numero di serie reale nella fixture
+      - [ ] Il replay del 5PX serve i valori attesi con `EatonDriver`
+      - [ ] La fixture è nelle liste esplicite di baseline
+      - [ ] `test_record_replay` verde e le altre fixture invariate
+    ref: TASK-04
+  - id: TASK-05
+    title: Test della tabella delle usage senza capacità in eccesso in test_hid_parser
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Obiettivo:** fissare che il parser alloca la tabella delle usage con capacità esatta, e che il contenuto non cambia.
+
+      **Leggi:** `test/test_hid_parser/test_hid_parser.cpp` (stile dei descriptor sintetici, `main()`/`setup()`); `lib/USBHostUPS/src/HIDParser.h` e `.cpp`.
+
+      **Modifica:** in `test/test_hid_parser/test_hid_parser.cpp`:
+      1. `test_usage_table_has_exact_capacity`: descriptor sintetico con un report Feature con 5 campi a usage distinte (Usage Page 0x84, 5 Usage, Report Size 8, Report Count 5, Feature); dopo `parseReportDescriptor()` `getUsages().size() == 5` e `getUsages().capacity() == 5`. Oggi fallisce (capacità 8).
+      2. `test_usage_table_exact_capacity_on_eaton_5px`: carica `report_descriptor_hex` della fixture di TASK-04 solo se il file di test ha già un helper per leggere le fixture; altrimenti salta questo caso (nessun nuovo helper).
+      3. `test_reparse_keeps_exact_capacity`: lo stesso parser chiamato due volte con descriptor diversi (prima 5 campi, poi 3) → capacità uguale alla dimensione dopo la seconda chiamata (`clear()` non libera: va gestito da TASK-06).
+      4. Registra i test in `main()` e `setup()`.
+
+      **Verifica:** `pio test -e native -f test_hid_parser`: i nuovi test falliscono sulla capacità, quelli esistenti restano verdi.
+
+      **Blocchi:** nessuno.
+
+      ## File Coinvolti
+      - test/test_hid_parser/test_hid_parser.cpp — test nuovi
+
+      ## Criteri di Completamento
+      - [ ] Il fallimento è sulla capacità, non su dimensione o contenuto
+      - [ ] Nessun test esistente modificato
+    ref: TASK-05
+  - id: TASK-06
+    title: 'Refactoring: parser a due passate, move nel claim e reserve della String esadecimale'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-05
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** far passare TASK-05 e ridurre il picco di heap del claim, senza cambi di comportamento.
+
+      **Leggi:** `lib/USBHostUPS/src/HIDParser.h`, `HIDParser.cpp` (tutto `parseReportDescriptor`); `lib/USBHostUPS/src/USBHostUPS.cpp` righe 750-795.
+
+      **Modifica:**
+      1. `HIDParser.h`: metodo privato `size_t parseItems(const uint8_t* desc, size_t len, bool store);` con commento: "Walks the descriptor; with store false it only counts the usage definitions, so parseReportDescriptor() reserves the exact size (US-172)."
+      2. `HIDParser.cpp`: sposta in `parseItems()` le variabili di stato locali e il ciclo `while` di oggi, senza cambiarne la logica. Nel punto che oggi fa `_usages.push_back(def)` (condizione `offsets_map && usage != 0 && !repeated`): incrementa un contatore; costruisci `def` e fai `push_back` solo se `store`. Le mappe delle lunghezze si aggiornano in entrambe le passate. Ritorna il contatore.
+      3. `parseReportDescriptor()`: `_usages.clear(); _usages.shrink_to_fit();` (così un parser riusato non tiene la capacità precedente), azzera le mappe, `size_t n = parseItems(desc, len, false);`, azzera di nuovo le mappe, `_usages.reserve(n);`, `parseItems(desc, len, true);`, `return true;` come oggi.
+      4. `USBHostUPS.cpp:782`: `_hid_parser = std::move(temp_parser);` con commento `// Moved, not copied: the usage table is not duplicated during the claim (US-172)`; aggiungi `#include <utility>` se manca.
+      5. `USBHostUPS.cpp:788-789`: dopo `_cached_report_descriptor_hex = "";` aggiungi `_cached_report_descriptor_hex.reserve(desc_len * 2);`.
+      6. Nessun'altra modifica; nessun cambio di firma pubblica.
+
+      **Verifica:** `pio test -e native -f test_hid_parser` verde; `pio test -e native -f test_record_replay` verde senza differenze; `pio run -e esp32-s3-standard` compila.
+
+      **Commit separato (dopo conferma):** `refactor(usb): parse the usage table at its exact size and move it into the claim (#212)`.
+
+      **Blocchi:** se una fixture cambia valori, la condizione di conteggio diverge da quella di inserimento: correggere, non adattare le fixture.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/HIDParser.h — metodo privato `parseItems`
+      - lib/USBHostUPS/src/HIDParser.cpp — due passate e `reserve`
+      - lib/USBHostUPS/src/USBHostUPS.cpp — `std::move` e `reserve` della String
+
+      ## Criteri di Completamento
+      - [ ] Capacità uguale alla dimensione dopo ogni parsing
+      - [ ] Una sola condizione decide se una definizione viene contata e inserita
+      - [ ] Tutte le fixture di replay invariate
+      - [ ] Commit distinto da quello del limite
+    ref: TASK-06
+  - id: TASK-07
+    title: 'Regressione: suite nativa completa, e2e e build delle quattro schede'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-03
+      - TASK-04
+      - TASK-06
+    body: |-
+      ## Descrizione
+      **Obiettivo:** dimostrare che nulla è cambiato oltre al limite.
+
+      **Leggi:** `AGENTS.md` (Build and test).
+
+      **Passi:**
+      1. `export PATH="/c/msys64/ucrt64/bin:$PATH"` poi `pio test -e native` (intera suite).
+      2. `npm run e2e`.
+      3. `pio run -e esp32-s3-standard`, `-e arduino-nano-esp32`, `-e esp32-p4-eth`, `-e esp32-p4-eth-v1`; annota le dimensioni di RAM e flash rispetto a main.
+      4. `git diff --numstat main...HEAD`: nessun `-	-` su file sorgente.
+
+      **Verifica:** tutto verde; esiti e numeri riportati nella spec.
+
+      **Blocchi:** test rossi non legati alla spec: segnalarli, non correggerli qui.
+
+      ## File Coinvolti
+      - nessuno (solo esecuzione)
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa verde
+      - [ ] e2e verdi
+      - [ ] Quattro build riuscite
+      - [ ] Nessun file diventato binario
+    ref: TASK-07
+  - id: TASK-08
+    title: Prova sull'Eaton 3S e firmware di prova test_fix_discussion_212_v1.zip
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-07
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare sulla scheda che nulla cambi per un UPS sotto i 2048 byte e preparare il firmware per il reporter.
+
+      **Leggi:** `AGENTS.local.md` (conferme, credenziali OTA in file locale da non stampare); `docs/tracking/issues/issue-212.md`.
+
+      **Passi (solo dopo il consenso esplicito del maintainer per questa prova):**
+      1. Con v1.23.0 sulla scheda: salva export USB Diagnostics, valori serviti (`LIST VAR`), `heap_free`, `heap_min_free`, `heap_largest_block` (API delle diagnostiche) dopo il claim.
+      2. OTA del firmware del branch (`esp32-s3-standard`), stesse letture.
+      3. Confronta: descriptor, `vid`/`pid`/`quirks`/`driver`/`link` identici; valori serviti uguali salvo letture live; heap non peggiore; System Log senza WARN/ERROR nuovi.
+      4. Riporta esito e numeri nelle Assunzioni della spec (come US-166).
+      5. Copia `.pio/build/esp32-s3-standard/firmware.bin` in `test_fix_discussion_212_v1.zip` nella root del progetto.
+      6. Aggiorna `docs/tracking/issues/issue-212.md` e prepara il testo per odb1981 (inglese, conciso) da approvare.
+
+      **Blocchi:** nessun consenso alla prova; heap peggiore di v1.23.0 (fermarsi e analizzare).
+
+      ## File Coinvolti
+      - .archetipo/specs/US-172.yaml — esito della prova nelle Assunzioni (via CLI archetipo)
+      - docs/tracking/issues/issue-212.md — cronologia
+      - test_fix_discussion_212_v1.zip — firmware di prova (non versionato)
+
+      ## Criteri di Completamento
+      - [ ] Prova fatta solo dopo il consenso
+      - [ ] Confronto con v1.23.0 riportato nella spec con i tre valori di heap
+      - [ ] Zip pronto e testo per il reporter da approvare
+    ref: TASK-08
