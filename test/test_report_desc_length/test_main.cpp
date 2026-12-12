@@ -41,16 +41,26 @@ void test_ecoflow_both_failed(void) {
 }
 
 void test_ecoflow_longer_over_limit_skipped(void) {
-    assertAttempts(ReportDescLength::order(0x3746, 0xFFFF, 3000, 376), 1, 376);
+    assertAttempts(ReportDescLength::order(0x3746, 0xFFFF, 6145, 376), 1, 376);
 }
 
 void test_ecoflow_both_over_limit(void) {
-    assertAttempts(ReportDescLength::order(0x3746, 0xFFFF, 3000, 2500), 0);
+    assertAttempts(ReportDescLength::order(0x3746, 0xFFFF, 7000, 6145), 0);
 }
 
+// US-172 (discussion #212): the limit is MAX_REPORT_SIZE (0x1800) of libusb1.c
 void test_ecoflow_limit_itself_accepted(void) {
-    TEST_ASSERT_EQUAL_UINT16(2048, ReportDescLength::MAX_LENGTH);
-    assertAttempts(ReportDescLength::order(0x3746, 0xFFFF, 2048, 376), 2, 2048, 376);
+    TEST_ASSERT_EQUAL_UINT16(6144, ReportDescLength::MAX_LENGTH);
+    assertAttempts(ReportDescLength::order(0x3746, 0xFFFF, 6144, 376), 2, 6144, 376);
+}
+
+// The Eaton 5PX declares 2580 bytes, over the earlier limit of 2048 (discussion #212)
+void test_eaton_5px_length_accepted(void) {
+    assertAttempts(ReportDescLength::order(0x0463, 0xFFFF, -1, 2580), 1, 2580);
+}
+
+void test_over_limit_skipped_for_other_devices(void) {
+    assertAttempts(ReportDescLength::order(0x0463, 0xFFFF, -1, 6145), 0);
 }
 
 void test_zero_length_skipped(void) {
@@ -87,6 +97,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_ecoflow_longer_over_limit_skipped);
     RUN_TEST(test_ecoflow_both_over_limit);
     RUN_TEST(test_ecoflow_limit_itself_accepted);
+    RUN_TEST(test_eaton_5px_length_accepted);
+    RUN_TEST(test_over_limit_skipped_for_other_devices);
     RUN_TEST(test_zero_length_skipped);
     RUN_TEST(test_other_device_uses_config_descriptor_only);
     RUN_TEST(test_other_ecoflow_pid_uses_config_descriptor_only);

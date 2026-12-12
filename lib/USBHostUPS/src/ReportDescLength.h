@@ -20,8 +20,9 @@
  */
 namespace ReportDescLength {
 
+// MAX_REPORT_SIZE of nut_repo/drivers/libusb1.c (discussion #212); same value as
 // HID_MAX_REPORT_DESC_LEN of hid_host.c
-static const uint16_t MAX_LENGTH = 2048;
+static const uint16_t MAX_LENGTH = 6144;
 
 struct Attempts {
     uint8_t count = 0;

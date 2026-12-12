@@ -23,7 +23,9 @@
 // We are allowing realloc ctrl_xfer buffer, so max report desc size is limited by sane value
 // based on very large, exotic devices: can go into the low kilobytes
 #define HID_MIN_REPORT_DESC_LEN     512u
-#define HID_MAX_REPORT_DESC_LEN     2048u
+// [esp32-nut, discussion 212] 6144 (MAX_REPORT_SIZE 0x1800 of NUT libusb1.c) rather than
+// upstream's 2048: the Eaton 5PX declares 2580 bytes. Same value as ReportDescLength::MAX_LENGTH.
+#define HID_MAX_REPORT_DESC_LEN     6144u
 
 // HID spinlock
 static portMUX_TYPE hid_lock = portMUX_INITIALIZER_UNLOCKED;
