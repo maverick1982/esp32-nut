@@ -14,6 +14,7 @@
 #include "QxSerialTransport.h"
 #include <stdarg.h>
 #include <math.h>
+#include <utility>
 #include "esp_task_wdt.h"
 
 // Beeper field setBeeper() writes: the path getActiveBeeperPath() picks (first
@@ -779,13 +780,15 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
     _qx_transport = nullptr;
     _unsupported_device = "";
     _in_pipe_wanted = true;
-    _hid_parser = temp_parser;
+    // Moved, not copied: the usage table is not duplicated during the claim (US-172)
+    _hid_parser = std::move(temp_parser);
     _cached_reports.clear();
     _diag.clear();
     _diag_requested = false;
 
     _report_desc_lengths = desc_lengths;
     _cached_report_descriptor_hex = "";
+    _cached_report_descriptor_hex.reserve(desc_len * 2); // one allocation (US-172)
     for (size_t i = 0; i < desc_len; i++) {
         char hex[4];
         snprintf(hex, sizeof(hex), "%02X", desc[i]);
