@@ -6,7 +6,7 @@ epic:
   title: Gestione USB Host
 priority: MEDIUM
 points: 3
-status: REVIEW
+status: DONE
 body: |
   #### US-172: Report descriptor HID fino a 6144 byte come NUT, per l'Eaton 5PX (#212)
 
@@ -52,3 +52,5 @@ history:
     at: "2026-12-12T13:15:45Z"
   - status: REVIEW
     at: "2026-12-12T14:25:24Z"
+  - status: DONE
+    at: "2026-12-13T14:29:00Z"
