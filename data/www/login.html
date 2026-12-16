@@ -84,11 +84,13 @@
                     <h3 class="forgot-title">Boards with Wi-Fi (ESP32-S3, Nano ESP32)</h3>
                     <ol>
                         <li>Power-cycle the board twice within 3 seconds (double reset).</li>
-                        <li>Connect to the access point <code>NUT_ESP32_Config</code> (password <code>12345678</code>)
-                            and open the Web UI.</li>
+                        <li>Connect to the access point <code id="forgot-ap-ssid">ESP32-NUT-xxxxxx</code> (password
+                            <code>12345678</code>) and open the Web UI.</li>
                         <li>Go to the <strong>Web Login</strong> tab and use <strong>Reset credentials</strong>: the
                             current password is not needed.</li>
                     </ol>
+                    <p class="forgot-note" id="forgot-ap-hint"><code>xxxxxx</code> are the last 6 characters of the
+                        board's default hostname (<code>esp32-nut-xxxxxx</code>) and of its device ID.</p>
                     <p class="forgot-note">While the access point is on, NUT clients cannot reach the board. It goes
                         back to the home network when restarted, or by itself 10 minutes after the last device leaves
                         the access point.</p>

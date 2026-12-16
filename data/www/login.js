@@ -46,6 +46,14 @@
         document.querySelectorAll('.forgot-title').forEach((h) => { h.hidden = !(wifi && noWifi); });
     }
 
+    // US-173: the exact name of the access point when the status gives it, otherwise the
+    // pattern with the hint on where to find the 6 characters
+    function applyApSsid(ssid) {
+        const known = typeof ssid === 'string' && ssid.length > 0;
+        $('forgot-ap-ssid').textContent = known ? ssid : 'ESP32-NUT-xxxxxx';
+        $('forgot-ap-hint').hidden = known;
+    }
+
     function goHome() {
         window.location.replace('/');
     }
@@ -99,6 +107,7 @@
             return;
         }
         applyRecoveryMethod(status.recovery_method);
+        applyApSsid(status.ap_ssid);
         applyCreateMode(status.recovery === true, status.recovery_remaining_s);
         if (recoveryMode) {
             showView('create');

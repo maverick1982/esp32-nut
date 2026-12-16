@@ -230,6 +230,7 @@ AuthResponse AuthService::status(const String& token, bool ap_mode, uint32_t now
     doc["authenticated"] = authenticated;
     doc["ap_mode"] = ap_mode;
     doc["recovery_method"] = recovery_method_ == RecoveryMethod::RecoveryWindow ? "recovery_window" : "access_point";
+    if (recovery_method_ == RecoveryMethod::AccessPoint && ap_ssid_.length() > 0) doc["ap_ssid"] = ap_ssid_.c_str();
     if (authenticated) doc["username"] = credentials_.username().c_str();
     if (recovery) {
         doc["recovery"] = true;

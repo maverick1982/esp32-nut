@@ -1579,6 +1579,46 @@ void test_status_recovery_method(void) {
         r.body.c_str());
 }
 
+// --- Access point name on the login page (US-173) ---
+
+void test_status_ap_ssid(void) {
+    AuthFixture f;
+    f.service.setApSsid("ESP32-NUT-D2F3B4");
+    AuthResponse r = f.service.status("", false, 1000);
+    TEST_ASSERT_EQUAL_STRING("{\"configured\":false,\"authenticated\":false,\"ap_mode\":false,"
+                             "\"recovery_method\":\"access_point\",\"ap_ssid\":\"ESP32-NUT-D2F3B4\"}",
+                             r.body.c_str());
+
+    TEST_ASSERT_EQUAL(200, f.service.createInitialCredentials(kCreds, 1000).status);
+    f.sessions.clear();
+    String token = cookieToken(f.service.login(kCreds, 2000).set_cookie);
+    r = f.service.status(token, false, 3000);
+    TEST_ASSERT_EQUAL_STRING("{\"configured\":true,\"authenticated\":true,\"ap_mode\":false,"
+                             "\"recovery_method\":\"access_point\",\"ap_ssid\":\"ESP32-NUT-D2F3B4\","
+                             "\"username\":\"admin\"}",
+                             r.body.c_str());
+
+    // Recovery fields after the name
+    r = f.service.status("", false, 3000, true, 540);
+    TEST_ASSERT_EQUAL_STRING("{\"configured\":true,\"authenticated\":false,\"ap_mode\":false,"
+                             "\"recovery_method\":\"access_point\",\"ap_ssid\":\"ESP32-NUT-D2F3B4\","
+                             "\"recovery\":true,\"recovery_remaining_s\":540}",
+                             r.body.c_str());
+
+    // Boards without Wi-Fi have no access point: no name even if one is set
+    f.service.setRecoveryMethod(AuthService::RecoveryMethod::RecoveryWindow);
+    r = f.service.status("", false, 3000);
+    TEST_ASSERT_FALSE(contains(r.body, "ap_ssid"));
+
+    // No name: no field
+    f.service.setRecoveryMethod(AuthService::RecoveryMethod::AccessPoint);
+    f.service.setApSsid("");
+    r = f.service.status("", false, 3000);
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"configured\":true,\"authenticated\":false,\"ap_mode\":false,\"recovery_method\":\"access_point\"}",
+        r.body.c_str());
+}
+
 void test_update_recovery_replaces_without_session(void) {
     AuthFixture f;
     String vol = cookieToken(f.service.createInitialCredentials(kCreds, 1000).set_cookie);
@@ -2116,6 +2156,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_update_ap_errors);
     RUN_TEST(test_status_recovery_fields);
     RUN_TEST(test_status_recovery_method);
+    RUN_TEST(test_status_ap_ssid);
     RUN_TEST(test_update_recovery_replaces_without_session);
     RUN_TEST(test_update_recovery_ignores_wrong_current_password);
     RUN_TEST(test_credentials_unchanged_without_recovery_use);

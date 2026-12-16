@@ -6,7 +6,7 @@ epic:
   title: Connettività di Rete e Configurazione
 priority: MEDIUM
 points: 2
-status: PLANNED
+status: IN PROGRESS
 body: |
   #### US-173: Nome dell'access point diverso per ogni scheda (`ESP32-NUT-XXXXXX`)
 
@@ -43,3 +43,5 @@ history:
     at: "2026-12-16T20:03:17Z"
   - status: PLANNED
     at: "2026-12-16T20:06:38Z"
+  - status: IN PROGRESS
+    at: "2026-12-16T20:08:14Z"

@@ -4,13 +4,14 @@
 #include "core/app_logger.h"
 #include "NetHostname.h"
 #include "DeviceId.h"
+#include "NetApName.h"
 #include <esp_task_wdt.h>
 #include <esp_mac.h>
 
 AppNetworkManager::AppNetworkManager()
     : m_sta(nullptr), m_ap(nullptr), m_eth(nullptr), m_ethCfg(), m_hasEthCfg(false), m_hasWifi(false),
-      m_ethProbe(EthProbeOutcome::WAITING), m_autoSwitch(false), m_ethStandby(false), m_linkChanges(0),
-      m_staticIp(), m_useStaticIp(false) {}
+      m_apPrefix(nullptr), m_ethProbe(EthProbeOutcome::WAITING), m_autoSwitch(false), m_ethStandby(false),
+      m_linkChanges(0), m_staticIp(), m_useStaticIp(false) {}
 
 AppNetworkManager::~AppNetworkManager() {
     m_selector.activate(nullptr);
@@ -50,6 +51,7 @@ void AppNetworkManager::begin(const BoardConfig& board, const NetBootPlan& plan,
                               const String& password, const String& saved_hostname) {
     m_savedHostname = saved_hostname;
     m_hasWifi = board.has_wifi;
+    m_apPrefix = board.defaults.ap_ssid_prefix;
     // Kept for a station created later by the automatic switch (US-127)
     m_ssid = ssid;
     m_password = password;
@@ -60,7 +62,7 @@ void AppNetworkManager::begin(const BoardConfig& board, const NetBootPlan& plan,
         m_selector.activate(m_sta, m_ethStandby);
         break;
     case BootLink::WIFI_ACCESS_POINT:
-        if (!m_ap) m_ap = new WifiApLink(board.defaults.ap_ssid, board.defaults.ap_password);
+        if (!m_ap) m_ap = new WifiApLink(apSsid(), board.defaults.ap_password);
         m_selector.activate(m_ap);
         break;
     case BootLink::ETHERNET: {
@@ -245,4 +247,11 @@ String AppNetworkManager::defaultHostname() const {
 
 uint32_t AppNetworkManager::apStationCount() const {
     return isApMode() ? m_ap->stationCount() : 0;
+}
+
+String AppNetworkManager::apSsid() const {
+    // The station MAC from eFuse, as the default hostname (US-127): the same name in every case
+    uint8_t mac[6];
+    if (!m_hasWifi || esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) return String();
+    return NetApName::forMac(m_apPrefix, mac);
 }

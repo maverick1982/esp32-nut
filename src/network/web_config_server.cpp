@@ -79,9 +79,11 @@ void WebConfigServer::begin(bool isAPMode) {
     credentials.begin();
     // Sessioni "Remember me" salvate nel blob NVS "sessions" (ADR 0009)
     sessions.begin();
-    // Passi di "Forgot your password?" nella pagina di login (US-149)
+    // Passi di "Forgot your password?" nella pagina di login (US-149), with the name of the
+    // access point the board opens after a double reset (US-173)
     auth.setRecoveryMethod(board().has_wifi ? AuthService::RecoveryMethod::AccessPoint
                                             : AuthService::RecoveryMethod::RecoveryWindow);
+    auth.setApSsid(network ? network->apSsid() : String());
     AppLogger::log("INFO", credentials.hasCredentials()
         ? "[AUTH] Web UI credentials configured"
         : "[AUTH] No Web UI credentials: first-use setup required");

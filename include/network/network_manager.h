@@ -80,6 +80,10 @@ public:
     String defaultHostname() const;
     // Stations connected to the configuration access point, 0 outside AP mode
     uint32_t apStationCount() const;
+    // Name of the access point (US-173): the prefix of the board profile and the station MAC
+    // from eFuse (NetApName.h), the same whatever link is active. "" on a board without
+    // Wi-Fi, before begin() or when the MAC cannot be read
+    String apSsid() const;
 
 private:
     // Name given to the Ethernet link: on a board with Wi-Fi, without a saved name, the
@@ -104,6 +108,7 @@ private:
     EthConfig m_ethCfg;
     bool m_hasEthCfg;
     bool m_hasWifi;
+    const char* m_apPrefix;
     EthProbeOutcome m_ethProbe;
     NetAutoSwitch m_autoSwitcher;
     bool m_autoSwitch;
