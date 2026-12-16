@@ -1,0 +1,45 @@
+schema: archetipo/spec/v2
+code: US-173
+title: Nome dell'access point diverso per ogni scheda (ESP32-NUT-XXXXXX)
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 2
+status: PLANNED
+body: |
+  #### US-173: Nome dell'access point diverso per ogni scheda (`ESP32-NUT-XXXXXX`)
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 2 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come proprietario di più schede esp32-nut,
+  voglio che l'access point di ogni scheda abbia un nome suo,
+  in modo da collegarmi alla scheda giusta quando due o più sono in modalità access point contemporaneamente.
+
+  **Dimostrazione**
+  Dopo un doppio reset, la scheda di test apre l'access point `ESP32-NUT-D2F3B4`: le stesse 6 cifre del suo nome host predefinito `esp32-nut-d2f3b4` e del device ID `ESP32-S3-D2F3B4`. Il System Log riporta il nome. Dalla rete di casa, nella pagina di login, "Forgot your password?" mostra quel nome esatto.
+
+  **Criteri di Accettazione**
+  - [ ] Sulle schede con Wi-Fi l'access point si chiama `ESP32-NUT-` seguito dalle 6 cifre esadecimali maiuscole del nome host predefinito (US-113). Il nome è stabile tra riavvii e aggiornamenti e non dipende dal nome host personalizzato. Vale in tutti i casi in cui la scheda apre l'access point: configurazione assente o non valida, doppio reset, ripiego del W5500 senza rete Wi-Fi salvata.
+  - [ ] La password dell'access point non cambia (`12345678`).
+  - [ ] La riga del System Log all'avvio dell'access point riporta il nome.
+  - [ ] L'API pubblica `/api/auth/status` ha un campo nuovo con il nome dell'access point, solo sulle schede con Wi-Fi. Senza Wi-Fi il campo manca.
+  - [ ] Nella pagina di login, "Forgot your password?" mostra il nome esatto dell'access point. Se il nome non arriva (stato assente o campo mancante), i passi indicano lo schema `ESP32-NUT-xxxxxx` e dove trovare le 6 cifre: il nome host predefinito o il device ID.
+  - [ ] Le pagine incorporate sono rigenerate.
+  - [ ] Test nativi per la composizione del nome (logica pura, senza hardware), per i profili delle schede e per il campo nuovo in `test_web_auth`. Test e2e Playwright: nome esatto con lo stato mockato, schema generico senza il campo.
+  - [ ] README.md e README.it.md: nome dell'access point nella prima configurazione e nella sezione "Forgotten password", con l'indicazione di dove trovare le 6 cifre.
+
+  **Assunzioni**
+  - **Esposizione:** `/api/auth/status` rivela a chi apre la pagina di login dalla LAN 6 cifre esadecimali del MAC. Il nome host predefinito le rende già visibili in rete. Rischio accettato dal maintainer il 2026-12-16; in parziale deroga alla regola di US-149 ("niente dati di rete").
+  - **Aggiornamento:** dopo l'aggiornamento l'access point di una scheda esistente cambia nome. Va detto nelle note di rilascio.
+  - **Fuori ambito:**
+    - la password dell'access point (fissa e pubblicata nel README), da riprendere in una spec separata;
+    - il nome dell'access point nella pagina Network (deciso dal maintainer);
+    - le spec già chiuse che citano `NUT_ESP32_Config`, che restano com'erano.
+history:
+  - status: TODO
+    at: "2026-12-16T20:03:17Z"
+  - status: PLANNED
+    at: "2026-12-16T20:06:38Z"
