@@ -21,9 +21,9 @@ struct MqttStateValue {
 };
 
 // Largest payload the board builds. Measured on the native fixtures (test_record_replay,
-// 2026-12-08): 1119 bytes, 44 variables, Eaton Ellipse PRO 650 (issue #110); 2048 leaves
-// room for the custom variables of the NUT Server page and for larger UPS units
-static const size_t MQTT_STATE_JSON_MAX = 2048;
+// 2026-12-16): 2062 bytes, 81 variables, Eaton 5PX (discussion #212); 3072 leaves room for
+// the custom variables of the NUT Server page and for larger UPS units
+static const size_t MQTT_STATE_JSON_MAX = 3072;
 
 // Output buffer of esp-mqtt: a whole <base>/state message (fixed header, topic of at most
 // MQTT_TOPIC_MAX + "/state", payload). Messages larger than the buffer would be split by

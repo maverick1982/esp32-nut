@@ -28,7 +28,7 @@ static const size_t MQTT_TOPIC_MAX = 64;
 static const size_t MQTT_USER_MAX = 64;
 static const size_t MQTT_PASSWORD_MAX = 64;
 // Bytes of messages esp-mqtt may keep waiting to be sent: the heap stops growing there
-static const size_t MQTT_OUTBOX_LIMIT = 4096;
+static const size_t MQTT_OUTBOX_LIMIT = 5120;
 
 inline MqttSettings mqttDefaults(const String& default_base) {
     MqttSettings s = { String(""), MQTT_DEFAULT_PORT, String(""), String(""), default_base };
