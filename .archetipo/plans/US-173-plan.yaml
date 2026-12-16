@@ -1,0 +1,325 @@
+schema: archetipo/plan/v2
+spec_code: US-173
+body: |-
+  ## Soluzione Tecnica
+
+  Il nome dell'access point si compone all'avvio dal MAC della stazione letto dall'eFuse, lo stesso del nome host predefinito (US-113, US-127) e del device ID (US-168). La logica è una funzione pura in NetCore con test nativi; la lettura dell'eFuse resta nell'adattatore `AppNetworkManager` (ADR 0010). La pagina di login riceve il nome da `/api/auth/status`, come il metodo di recupero di US-149.
+
+  - **Composizione (`lib/NetCore/src/NetApName.h`, nuovo):** `namespace NetApName { constexpr const char* kPrefix = "ESP32-NUT"; String forMac(const char* prefix, const uint8_t mac[6]); }` restituisce `<prefix>-%02X%02X%02X` con `mac[3..5]` (es. `ESP32-NUT-D2F3B4`): gli stessi byte di `NetHostname::defaultFor()`, in maiuscolo come `formatDeviceId()`. Con prefisso nullo o vuoto restituisce stringa vuota. 16 caratteri, sotto il limite di 32 dell'SSID.
+  - **Profili delle schede:** in `BoardDefaults` il campo `ap_ssid` diventa `ap_ssid_prefix` (`include/board/board.h`), valore `"ESP32-NUT"` in `esp32s3_devkit.cpp` e `arduino_nano_esp32.cpp`; `esp32p4_eth.cpp` resta `""` (nessun access point). Il nome completo dipende dal MAC, quindi non può stare nel profilo statico. Commento del campo: prefisso del nome dell'access point, completato con le 6 cifre del MAC della stazione (US-173).
+  - **Rete (`AppNetworkManager`):** nuovo metodo pubblico `String apSsid() const`: sulle schede con Wi-Fi legge `esp_read_mac(..., ESP_MAC_WIFI_STA)` e restituisce `NetApName::forMac(prefix, mac)`; senza Wi-Fi, o se l'eFuse non si legge, stringa vuota. Il prefisso lo riceve da `begin()` (che ha già il `BoardConfig`) e lo tiene in un membro `m_apPrefix`; `apSsid()` funziona anche prima di `begin()` se il membro è impostato nel costruttore a vuoto e `begin()` lo imposta. In `begin()`, caso `BootLink::WIFI_ACCESS_POINT`: `new WifiApLink(apSsid(), board.defaults.ap_password)`. Il caso di ripiego del W5500 passa dallo stesso `begin()` con il piano di ripiego (`fallbackPlan`), quindi usa lo stesso nome. Ipotesi da verificare in TASK-03: che non esistano altri punti che creano `WifiApLink`.
+  - **System Log:** `WifiApLink::begin()` (`src/network/wifi_links.cpp:140`) scrive `[NETWORK] AP Started: <ssid>, IP: <ip>` al posto di `[NETWORK] AP Started. IP: <ip>`.
+  - **`/api/auth/status`:** `AuthService` (`lib/WebAuth`) riceve `void setApSsid(const String& ssid)` e il membro `ap_ssid_`; `status()` scrive `"ap_ssid"` subito dopo `recovery_method` solo se `recovery_method_ == AccessPoint` e il nome non è vuoto. Nessun cambio di firma di `status()`. In `WebConfigServer::begin()`, accanto a `setRecoveryMethod`: `auth.setApSsid(network ? network->apSsid() : String());`. Esposizione di 6 cifre del MAC accettata dal maintainer (assunzione della spec, deroga parziale a US-149).
+  - **Pagina di login (`data/www/login.html`, `login.js`):** il passo 2 di `#forgot-wifi` diventa `Connect to the access point <code id="forgot-ap-ssid">ESP32-NUT-xxxxxx</code> (password <code>12345678</code>) and open the Web UI.`, con sotto un paragrafo `#forgot-ap-hint` (classe `forgot-note`): `xxxxxx are the last 6 characters of the board's default hostname (esp32-nut-xxxxxx) and of its device ID.` Nuova funzione `applyApSsid(ssid)` chiamata in `loadStatus()` dopo `applyRecoveryMethod`: con una stringa non vuota imposta `textContent` del `code` (mai `innerHTML`) e nasconde `#forgot-ap-hint`; altrimenti lascia lo schema e mostra il suggerimento. Senza mockup: cambia solo il testo dentro un blocco esistente.
+  - **Pagine incorporate:** dopo `data/www/*` si esegue a mano `python scripts/embed_web.py`.
+  - **Documentazione:** ADR 0009 riga 109, campi di `/api/auth/status`, aggiunge `ap_ssid` (solo schede con Wi-Fi); README.md e README.it.md: prima configurazione (riga 292) e "Forgotten password" / "Password dimenticata" (riga 315) con `ESP32-NUT-xxxxxx` e dove trovare le 6 cifre. Il manuale utente è fuori dal piano; le note di rilascio si scrivono alla release.
+  - **ADR:** rispetta ADR 0010 (logica pura in NetCore, adattatore sottile, estensione tramite il profilo della scheda) e ADR 0009 (aggiornata nella lista dei campi). Nessun ADR nuovo.
+  - **Conflitto atteso con la PR #167:** il branch `rebase/pr-167` tocca `web_config_server.cpp` (`activeBoard()`) e aggiunge il profilo `esp32p4_eth_wifi` con un suo `ap_ssid`: al prossimo rebase della #167 quel profilo dovrà usare `ap_ssid_prefix`. Da annotare nel tracking della #167.
+  - **Fuori perimetro:** password dell'access point, nome nella pagina Network, spec chiuse che citano `NUT_ESP32_Config`.
+
+  ---
+
+  ## Strategia di Test
+
+  - **Test nativi, nuovo gruppo in `test/test_net_hostname` (stesso modulo NetCore):** `NetApName::forMac("ESP32-NUT", {..,0xD2,0xF3,0xB4})` = `ESP32-NUT-D2F3B4`; cifre esadecimali maiuscole e zeri iniziali (`0x0A,0x00,0x01` → `0A0001`); stesse 6 cifre di `NetHostname::defaultFor()` a parte le maiuscole; prefisso vuoto o nullo → stringa vuota; lunghezza ≤ 32.
+  - **`test/test_board_profile`:** `ap_ssid_prefix` = `ESP32-NUT`, password invariata `12345678`. Se esiste un controllo dei profili Nano/P4 con il campo, aggiornarlo (P4: prefisso vuoto).
+  - **`test/test_web_auth`:** nuovo `test_status_ap_ssid`: dopo `setApSsid("ESP32-NUT-D2F3B4")` il JSON esatto contiene `"recovery_method":"access_point","ap_ssid":"ESP32-NUT-D2F3B4"` (non autenticato, autenticato con `username` dopo, con la finestra di recupero aperta); con `RecoveryWindow` il campo manca anche se impostato; con nome vuoto manca. Le stringhe esatte già presenti restano invariate (nessun nome impostato).
+  - **Adattatori (`AppNetworkManager::apSsid`, `WifiApLink`, `WebConfigServer`):** niente test nativi (eFuse, WiFi), verificati con la build e con la prova sulla scheda.
+
+  ### Test E2E — Simulazione Utente
+
+  **Framework:** Playwright (`e2e/`, già presente; `npm run e2e`)
+  **Demo video:** atteso (passi di "Forgot your password?" con il nome dell'access point), registrato da `archetipo-review`, non durante l'implementazione
+
+  | Scenario | Flusso utente |
+  |---|---|
+  | Nome esatto | Stato mockato con `recovery_method: access_point` e `ap_ssid: ESP32-NUT-D2F3B4`: l'utente apre `/login`, clicca "Forgot your password?" e legge `ESP32-NUT-D2F3B4` e `12345678`; il suggerimento sulle 6 cifre è nascosto |
+  | Schema generico | Stato con `access_point` senza `ap_ssid` (e con lo status in errore): dopo il click compaiono `ESP32-NUT-xxxxxx` e il suggerimento con `esp32-nut-xxxxxx` e `device ID` |
+  | Niente HTML | `ap_ssid` con caratteri `<b>` resta testo (nessun elemento `b` nel pannello) |
+  | Regressione | I test esistenti di US-149 (`auth.spec.ts`) cambiano solo l'atteso `NUT_ESP32_Config` → schema `ESP32-NUT-xxxxxx` |
+
+  - **Regressione completa:** suite nativa, `native-arduino-nano-esp32`, test Python, e2e completi, build delle 4 schede.
+  - **Prova sulla scheda (TASK-10, solo dopo un sì esplicito del maintainer; doppio reset fatto da lui):** SSID `ESP32-NUT-D2F3B4` visibile dal PC, riga del System Log col nome, `/api/auth/status` con `ap_ssid`, pagina di login con il nome esatto; ritorno in stazione.
+tasks:
+  - id: TASK-01
+    title: 'NetApName: nome dell''access point dal MAC, con test nativi (TDD)'
+    type: Test
+    status: TODO
+    body: |-
+      ## Descrizione
+      **Obiettivo:** una funzione pura compone `ESP32-NUT-XXXXXX` dalle stesse 6 cifre del nome host predefinito.
+
+      **Leggere:** `lib/NetCore/src/NetHostname.h` (`defaultFor`), `lib/NetCore/src/DeviceId.h` (`formatDeviceId`), `test/test_net_hostname/test_main.cpp` (stile e `main`).
+
+      **Passi:**
+      1. Prima i test in `test/test_net_hostname/test_main.cpp`: `test_ap_name_from_mac` (`{0x24,0x0A,0xC4,0xD2,0xF3,0xB4}` → `ESP32-NUT-D2F3B4`), `test_ap_name_upper_hex_and_leading_zeros` (`...,0x0A,0x00,0x01` → `ESP32-NUT-0A0001`), `test_ap_name_same_digits_as_default_hostname` (suffisso uguale a `defaultFor()` a parte le maiuscole), `test_ap_name_empty_prefix` (prefisso `""` e `nullptr` → `""`), `test_ap_name_fits_ssid` (lunghezza ≤ 32). Registrarli in `main`.
+      2. Eseguire `pio test -e native -f test_net_hostname`: deve fallire perché `NetApName.h` non esiste.
+      3. Creare `lib/NetCore/src/NetApName.h` (include guard `NET_AP_NAME_H`, `#include <Arduino.h>`, `<stdio.h>`): commento Doxygen breve (nome dell'access point delle schede con Wi-Fi, US-173: prefisso del profilo e ultimi 3 byte del MAC della stazione in maiuscolo, le stesse cifre di `esp32-nut-xxxxxx`; logica pura, test nativi), `namespace NetApName { constexpr const char* kPrefix = "ESP32-NUT"; inline String forMac(const char* prefix, const uint8_t mac[6]); }` con `snprintf("%s-%02X%02X%02X")` in un buffer da 40.
+      4. Rieseguire il test: verde.
+
+      **Verifica:** `export PATH="/c/msys64/ucrt64/bin:$PATH"; ~/.platformio/penv/Scripts/pio test -e native -f test_net_hostname`.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - test/test_net_hostname/test_main.cpp — 5 test nuovi
+      - lib/NetCore/src/NetApName.h — nuovo, funzione pura
+
+      ## Criteri di Completamento
+      - [ ] I test falliscono prima di `NetApName.h` e passano dopo
+      - [ ] Nessuna dipendenza da ESP-IDF o WiFi in `NetApName.h`
+  - id: TASK-02
+    title: 'Profili delle schede: ap_ssid diventa ap_ssid_prefix (ESP32-NUT)'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Obiettivo:** il profilo dà il prefisso del nome, non il nome fisso.
+
+      **Leggere:** `include/board/board.h` (`BoardDefaults`), `src/board/esp32s3_devkit.cpp`, `src/board/arduino_nano_esp32.cpp`, `src/board/esp32p4_eth.cpp`, `test/test_board_profile/test_main.cpp` (`test_initial_settings`), `test/test_arduino_nano_profile/test_main.cpp`.
+
+      **Passi:**
+      1. Test prima: in `test_initial_settings` sostituire l'atteso con `TEST_ASSERT_EQUAL_STRING("ESP32-NUT", board().defaults.ap_ssid_prefix);` e aggiornare il commento (prefisso del nome dell'access point, US-173). Se il test del profilo Nano controlla i default, stessa modifica. La build del test fallisce (campo inesistente).
+      2. `board.h`: rinominare `ap_ssid` in `ap_ssid_prefix` con commento di una riga (completato da `AppNetworkManager::apSsid()` con le 6 cifre del MAC della stazione, US-173).
+      3. Profili: `"NUT_ESP32_Config"` → `NetApName::kPrefix` oppure `"ESP32-NUT"` letterale (preferire il letterale se il profilo non include già NetCore); P4 invariato (`""`).
+      4. Cercare altri usi: `grep -rn "ap_ssid" src include lib test` e correggerli (atteso: solo `network_manager.cpp:63`, che TASK-03 riscrive; per ora `board.defaults.ap_ssid_prefix` per compilare).
+
+      **Verifica:** `pio test -e native -f test_board_profile` e `pio test -e native-arduino-nano-esp32` verdi.
+
+      **Bloccanti:** TASK-01.
+
+      ## File Coinvolti
+      - include/board/board.h — campo ap_ssid_prefix
+      - src/board/esp32s3_devkit.cpp — prefisso ESP32-NUT
+      - src/board/arduino_nano_esp32.cpp — prefisso ESP32-NUT
+      - test/test_board_profile/test_main.cpp — atteso aggiornato
+
+      ## Criteri di Completamento
+      - [ ] Nessun `NUT_ESP32_Config` nei sorgenti firmware
+      - [ ] Test dei profili verdi su native e native-arduino-nano-esp32
+  - id: TASK-03
+    title: AppNetworkManager::apSsid() e access point con il nome della scheda, riga del System Log
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Obiettivo:** l'access point parte con `ESP32-NUT-XXXXXX` in ogni caso (configurazione assente, doppio reset, ripiego del W5500) e il System Log lo dice.
+
+      **Leggere:** `include/network/network_manager.h`, `src/network/network_manager.cpp` (`begin`, `deviceId`, `defaultHostname`), `src/network/wifi_links.cpp` (`WifiApLink::begin`, riga 140), `src/core/main.cpp` (dove si chiama `begin` e il ripiego `fallbackPlan`).
+
+      **Passi:**
+      1. `network_manager.h`: `String apSsid() const;` con commento (nome dell'access point, US-173: prefisso del profilo e MAC della stazione dall'eFuse; vuoto senza Wi-Fi o senza MAC). Membro privato `const char* m_apPrefix` inizializzato a `nullptr` nel costruttore.
+      2. `begin()`: `m_apPrefix = board.defaults.ap_ssid_prefix;` accanto a `m_hasWifi`; nel caso `WIFI_ACCESS_POINT`: `new WifiApLink(apSsid(), board.defaults.ap_password)`.
+      3. `apSsid()`: `if (!m_hasWifi) return String(); uint8_t mac[6]; if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) return String(); return NetApName::forMac(m_apPrefix, mac);` (include `NetApName.h`).
+      4. Verificare con `grep -rn "WifiApLink(" src` che non ci siano altri punti di creazione; se ci sono, usare `apSsid()` anche lì e annotarlo.
+      5. `wifi_links.cpp`: `AppLogger::log("INFO", "[NETWORK] AP Started: %s, IP: %s", m_ssid.c_str(), WiFi.softAPIP().toString().c_str());`.
+
+      **Verifica:** build `esp32-s3-standard` e `arduino-nano-esp32` ok. Test nativo non pratico (eFuse e WiFi, ADR 0010): comportamento verificato in TASK-10.
+
+      **Bloccanti:** TASK-02.
+
+      ## File Coinvolti
+      - include/network/network_manager.h — apSsid(), m_apPrefix
+      - src/network/network_manager.cpp — apSsid(), WifiApLink con il nome
+      - src/network/wifi_links.cpp — riga del System Log con il nome
+
+      ## Criteri di Completamento
+      - [ ] Un solo punto calcola il nome (`apSsid()`)
+      - [ ] Build S3 e Nano ok
+  - id: TASK-04
+    title: Campo ap_ssid in /api/auth/status (AuthService), test nativi prima
+    type: Test
+    status: TODO
+    body: |-
+      ## Descrizione
+      **Obiettivo:** la pagina di login riceve il nome esatto dell'access point, solo sulle schede con Wi-Fi.
+
+      **Leggere:** `lib/WebAuth/src/AuthService.h` (setRecoveryMethod, commento di `status`), `lib/WebAuth/src/AuthService.cpp` (`status`, circa riga 225), `test/test_web_auth/test_main.cpp` (`test_status_recovery_method`, circa riga 1535).
+
+      **Passi:**
+      1. Test prima: `test_status_ap_ssid` in `test_web_auth`: con `setApSsid("ESP32-NUT-D2F3B4")` il JSON esatto non autenticato è `{"configured":false,"authenticated":false,"ap_mode":false,"recovery_method":"access_point","ap_ssid":"ESP32-NUT-D2F3B4"}`; autenticato con `username` dopo `ap_ssid`; con la finestra di recupero aperta `recovery` e `recovery_remaining_s` dopo; con `setRecoveryMethod(RecoveryWindow)` il campo manca; con `setApSsid("")` manca. Registrarlo in `main`; build fallita (metodo inesistente).
+      2. `AuthService.h`: `void setApSsid(const String& ssid) { ap_ssid_ = ssid; }` con commento (nome dell'access point per i passi di recupero, US-173) e membro `String ap_ssid_;`; commento di `status` aggiornato con `[, ap_ssid]`.
+      3. `AuthService.cpp`, `status()`: dopo `recovery_method`, `if (recovery_method_ == RecoveryMethod::AccessPoint && ap_ssid_.length() > 0) doc["ap_ssid"] = ap_ssid_.c_str();`.
+      4. Test verdi; le stringhe esatte esistenti invariate.
+
+      **Verifica:** `pio test -e native -f test_web_auth`.
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - test/test_web_auth/test_main.cpp — test_status_ap_ssid
+      - lib/WebAuth/src/AuthService.h — setApSsid, membro, commento
+      - lib/WebAuth/src/AuthService.cpp — campo ap_ssid
+
+      ## Criteri di Completamento
+      - [ ] Il test fallisce prima e passa dopo
+      - [ ] Nessun altro campo cambia nelle risposte esistenti
+  - id: TASK-05
+    title: 'WebConfigServer: nome dell''access point al servizio di autenticazione'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-03
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** `/api/auth/status` della scheda porta il nome vero.
+
+      **Leggere:** `src/network/web_config_server.cpp` (`begin`, riga 83, `setRecoveryMethod`).
+
+      **Passi:**
+      1. Dopo `auth.setRecoveryMethod(...)`: `auth.setApSsid(network ? network->apSsid() : String());` e aggiornare il commento a una riga (passi di "Forgot your password?", US-149, nome dell'access point US-173).
+      2. `apSsid()` vale anche fuori dall'AP (dalla rete di casa): è il nome che la scheda userebbe dopo un doppio reset.
+
+      **Verifica:** build `esp32-s3-standard` ed `esp32-p4-eth` ok (sulla P4 `apSsid()` è vuoto e il campo manca).
+
+      **Bloccanti:** TASK-03, TASK-04.
+
+      ## File Coinvolti
+      - src/network/web_config_server.cpp — setApSsid in begin()
+
+      ## Criteri di Completamento
+      - [ ] Build S3 e P4 ok
+  - id: TASK-06
+    title: 'Pagina di login: nome esatto o schema con il suggerimento, pagine incorporate'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Obiettivo:** "Forgot your password?" mostra `ESP32-NUT-D2F3B4` quando lo stato lo dà, altrimenti `ESP32-NUT-xxxxxx` e dove trovare le 6 cifre.
+
+      **Leggere:** `data/www/login.html` (righe 82-95, `#forgot-wifi`), `data/www/login.js` (`applyRecoveryMethod`, `loadStatus`).
+
+      **Passi:**
+      1. `login.html`, passo 2 di `#forgot-wifi`: `Connect to the access point <code id="forgot-ap-ssid">ESP32-NUT-xxxxxx</code> (password <code>12345678</code>) and open the Web UI.`; dopo la lista, prima della nota esistente, `<p class="forgot-note" id="forgot-ap-hint">xxxxxx are the last 6 characters of the board's default hostname (<code>esp32-nut-xxxxxx</code>) and of its device ID.</p>`.
+      2. `login.js`: `function applyApSsid(ssid)`: se `typeof ssid === 'string' && ssid.length > 0` imposta `$('forgot-ap-ssid').textContent = ssid` e `$('forgot-ap-hint').hidden = true`; altrimenti testo `ESP32-NUT-xxxxxx` e suggerimento visibile. Chiamarla in `loadStatus()` subito dopo `applyRecoveryMethod(status.recovery_method)` (anche quando la fetch fallisce, con `status = {}`).
+      3. `python scripts/embed_web.py`.
+
+      **Verifica:** l'e2e di TASK-07.
+
+      **Bloccanti:** TASK-04.
+
+      ## File Coinvolti
+      - data/www/login.html — code con id, suggerimento
+      - data/www/login.js — applyApSsid
+      - data/www/login_inlined.html, include/network/web_assets.h, include/network/.web_assets.hash — rigenerati
+
+      ## Criteri di Completamento
+      - [ ] Solo `textContent`, mai `innerHTML` per il nome
+      - [ ] Pagine incorporate rigenerate
+  - id: TASK-07
+    title: 'E2E: nome esatto, schema generico e testo non interpretato nella pagina di login'
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-06
+    body: |-
+      ## Descrizione
+      **Obiettivo:** i tre scenari della strategia di test in Playwright.
+
+      **Leggere:** `e2e/auth.spec.ts` (mock: righe 39-83, `recoveryMethod`; `describe('Forgot your password (US-149)')` da riga 550).
+
+      **Passi:**
+      1. Mock: `apSsid?: string` (commento US-173), scritto nel body come `ap_ssid` solo se definito; `undefined` in `defaultMock()`.
+      2. Test US-149 esistente con Wi-Fi: l'atteso `NUT_ESP32_Config` diventa `ESP32-NUT-xxxxxx` e il suggerimento `#forgot-ap-hint` visibile.
+      3. Nuovo `describe('Access point name (US-173)')`: (a) `recoveryMethod: 'access_point'`, `apSsid: 'ESP32-NUT-D2F3B4'` → dopo il click `#forgot-ap-ssid` ha testo `ESP32-NUT-D2F3B4`, `#forgot-ap-hint` nascosto, `12345678` presente; (b) senza `apSsid` e con lo status in errore (`statusFails`) → `ESP32-NUT-xxxxxx` e suggerimento visibile con `esp32-nut-xxxxxx` e `device ID`; (c) `apSsid: '<b>X</b>'` → testo letterale, `#forgot-ap-ssid b` con conteggio 0.
+
+      **Verifica:** `npx playwright test e2e/auth.spec.ts` verde.
+
+      **Bloccanti:** TASK-06.
+
+      ## File Coinvolti
+      - e2e/auth.spec.ts — mock apSsid, test aggiornato, describe nuovo
+
+      ## Criteri di Completamento
+      - [ ] Tre scenari nuovi verdi
+      - [ ] Test esistenti di auth.spec.ts verdi
+  - id: TASK-08
+    title: 'Documentazione: README in inglese e italiano, ADR 0009'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+      **Obiettivo:** documentazione allineata al nome nuovo.
+
+      **Leggere:** `README.md` righe 290-320, `README.it.md` stesse sezioni, `docs/adr/0009-web-ui-authentication.md` riga 109.
+
+      **Passi:**
+      1. README.md: prima configurazione `an Access Point named **`ESP32-NUT-xxxxxx`** (Password: `12345678`), where `xxxxxx` are the last 6 characters of the board's default hostname (`esp32-nut-xxxxxx`) and of its device ID`; "Forgotten password" passo 1 con `ESP32-NUT-xxxxxx` e la nota che la pagina di login mostra il nome esatto.
+      2. README.it.md: stesse modifiche tradotte, sezione per sezione.
+      3. ADR 0009 riga 109: aggiungere `ap_ssid` alla lista dei campi, solo sulle schede con Wi-Fi (US-173), e la frase che espone le 6 cifre già presenti nel nome host predefinito.
+      4. `grep -rn "NUT_ESP32_Config" README* docs data/www/*.html data/www/*.js` non deve trovare altro (le spec chiuse in `.archetipo` e le note di rilascio passate restano).
+
+      **Verifica:** lettura dei diff; README paralleli.
+
+      **Bloccanti:** TASK-05.
+
+      ## File Coinvolti
+      - README.md — prima configurazione e password dimenticata
+      - README.it.md — stesse sezioni in italiano
+      - docs/adr/0009-web-ui-authentication.md — campo ap_ssid
+
+      ## Criteri di Completamento
+      - [ ] README.md e README.it.md paralleli
+      - [ ] Nessun `NUT_ESP32_Config` fuori da spec chiuse e note di rilascio passate
+  - id: TASK-09
+    title: 'Verifica completa: nativi, Python, e2e, build delle quattro schede'
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-07
+      - TASK-08
+    body: |-
+      ## Descrizione
+      **Obiettivo:** tutto verde prima della prova sulla scheda.
+
+      **Passi:**
+      1. `pio test -e native` e `pio test -e native-arduino-nano-esp32` (GCC di MSYS2 nel PATH).
+      2. `python -m unittest discover -s scripts/tests`.
+      3. `npm run e2e`.
+      4. `pio run` per `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`; annotare la dimensione di `firmware.bin` S3.
+      5. `git diff --numstat` senza `-	-` per i sorgenti.
+
+      **Bloccanti:** TASK-07, TASK-08.
+
+      ## File Coinvolti
+      - nessuno (solo esecuzione)
+
+      ## Criteri di Completamento
+      - [ ] Suite native, Python ed e2e verdi
+      - [ ] 4 build ok
+  - id: TASK-10
+    title: 'Prova sulla scheda di test: access point ESP32-NUT-D2F3B4 e pagina di login'
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-09
+    body: |-
+      ## Descrizione
+      **Obiettivo:** verificare sul campo il nome dell'access point, il System Log e la pagina di login.
+
+      **Solo dopo un sì esplicito del maintainer (OTA compreso).** Il doppio reset (due cicli di alimentazione entro 3 s) lo fa il maintainer: la scheda è alimentata dall'Eaton 3S.
+
+      **Passi:**
+      1. OTA della build S3 sulla scheda di test (192.168.1.126).
+      2. Dalla rete di casa: `GET /api/auth/status` contiene `"ap_ssid":"ESP32-NUT-D2F3B4"` (lo stesso suffisso di `device_id` `ESP32-S3-D2F3B4`); la pagina di login mostra il nome esatto.
+      3. Doppio reset del maintainer: `netsh wlan show networks` sul PC elenca `ESP32-NUT-D2F3B4`, non `NUT_ESP32_Config`; collegamento con `12345678`, Web UI raggiungibile su 192.168.4.1; System Log con `[NETWORK] AP Started: ESP32-NUT-D2F3B4, IP: 192.168.4.1`.
+      4. Ritorno in stazione (restart dalla Web UI) e UPS di nuovo letto.
+      5. Esiti in `docs/test-results/US-173/README.md` (non versionato) e nella spec.
+
+      **Bloccanti:** TASK-09; consenso del maintainer.
+
+      ## File Coinvolti
+      - docs/test-results/US-173/README.md — esiti (non versionato)
+
+      ## Criteri di Completamento
+      - [ ] SSID, System Log e pagina di login verificati
+      - [ ] Scheda tornata in stazione con l'UPS letto
