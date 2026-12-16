@@ -289,7 +289,7 @@ Every [release](https://github.com/maverick1982/esp32-nut/releases) has one zip 
 > [!NOTE]
 > **ESP32-P4 (Ethernet):** there is no access point and no Wi-Fi setup. Plug in the network cable: without it the board has no network at all and just waits for the link (the serial log repeats `No Ethernet link for N s` every minute). With the cable, the board gets its address by DHCP and starts with the default NUT settings (no NUT credentials, UPS name `ups`): NUT clients can read the data, and to run commands from Home Assistant or `upscmd` set the NUT credentials in the **NUT Server** tab. Find it in your router as `esp32-nut-xxxxxx`, open its address in the browser and continue with the Web UI login below. If you lose the web credentials, a double reset (power the board off and on again within 3 seconds) opens a 10-minute window in which the Web UI lets you create new ones without the current password.
 
-1. On first boot (or if no valid Wi-Fi configuration is saved), the ESP32 will create an Access Point named **`NUT_ESP32_Config`** (Password: `12345678`).
+1. On first boot (or if no valid Wi-Fi configuration is saved), the ESP32 will create an Access Point named **`ESP32-NUT-xxxxxx`** (Password: `12345678`). `xxxxxx` are the same 6 characters as the board's default hostname (`esp32-nut-xxxxxx`), in upper case: each board has its own name, so two boards in Access Point mode at the same time can be told apart. The System Log shows the name when the access point starts.
    > **Note:** To manually force Access Point mode (e.g., to change Wi-Fi settings), plug in the ESP32 and unplug it within 3 seconds. On the next boot, the ESP32 will start in Access Point mode. (The AP no longer activates automatically upon signal loss). If the saved configuration is valid and no device stays connected to the access point for 10 minutes, the board restarts in normal mode by itself; while a device is connected it stays in Access Point mode.
 2. Connect your phone or PC to this Wi-Fi network.
 3. A captive portal should automatically open. If not, navigate to `http://192.168.4.1`.
@@ -312,7 +312,7 @@ The Web UI is protected by a username and password.
 - ⚠️ **Plain HTTP**: the Web UI is served over HTTP, so passwords travel unencrypted on the network. Use it on a trusted LAN and don't reuse a password you use elsewhere.
 - **Change credentials**: open the **Web Login** tab (sidebar, after **Board Settings**), enter the current password and the new username/password. Saving signs out every other device; the current one stays signed in.
 - **Forgotten password** (the **Forgot your password?** link under the sign-in form shows the steps for your board, ESP32-P4 included, which has no access point):
-  1. Double reset within 3 seconds: the board starts as access point `NUT_ESP32_Config` (password `12345678`).
+  1. Double reset within 3 seconds: the board starts as access point `ESP32-NUT-xxxxxx` (password `12345678`); the **Forgot your password?** steps show the exact name of your board.
   2. Connect to it, open the Web UI and go to the **Web Login** tab.
   3. Set the new credentials with **Reset credentials** (no current password needed). All sessions are closed.
   4. Restart the board to go back to the home network (it also goes back by itself 10 minutes after the last device disconnects from the access point).

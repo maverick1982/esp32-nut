@@ -289,7 +289,7 @@ Ogni [release](https://github.com/maverick1982/esp32-nut/releases) ha uno zip pe
 > [!NOTE]
 > **ESP32-P4 (Ethernet):** non ci sono access point né configurazione del Wi-Fi. Collega il cavo di rete: senza, la scheda non ha alcuna rete e resta in attesa del link (il log seriale ripete `No Ethernet link for N s` ogni minuto). Con il cavo, la scheda prende l'indirizzo via DHCP e parte con le impostazioni NUT predefinite (nessuna credenziale NUT, nome UPS `ups`): i client NUT leggono i dati, e per eseguire comandi da Home Assistant o con `upscmd` vanno impostate le credenziali NUT nella scheda **NUT Server**. Trovala nel router come `esp32-nut-xxxxxx`, apri il suo indirizzo nel browser e prosegui con il login alla Web UI qui sotto. Se perdi le credenziali web, un doppio reset (spegni e riaccendi la scheda entro 3 secondi) apre una finestra di 10 minuti in cui la Web UI permette di crearne di nuove senza la password attuale.
 
-1. Al primo avvio (o in assenza di una configurazione Wi-Fi salvata), l'ESP32 creerà un Access Point chiamato **`NUT_ESP32_Config`** (Password: `12345678`).
+1. Al primo avvio (o in assenza di una configurazione Wi-Fi salvata), l'ESP32 creerà un Access Point chiamato **`ESP32-NUT-xxxxxx`** (Password: `12345678`). `xxxxxx` sono gli stessi 6 caratteri del nome host predefinito della scheda (`esp32-nut-xxxxxx`), in maiuscolo: ogni scheda ha il suo nome, quindi due schede in modalità Access Point nello stesso momento si distinguono. Il System Log mostra il nome all'avvio dell'access point.
    > **Nota:** Per forzare manualmente l'avvio in modalità Access Point (ad esempio per cambiare rete Wi-Fi), collega l'ESP32 all'alimentazione e scollegalo entro 3 secondi. Al successivo avvio, l'ESP32 entrerà in modalità Access Point. (L'AP non si attiva più in automatico alla perdita del segnale). Se la configurazione salvata è valida e nessun dispositivo resta collegato all'access point per 10 minuti, la scheda riparte da sola in modalità normale; finché un dispositivo è collegato resta in modalità Access Point.
 2. Connetti il tuo telefono o PC a questa rete Wi-Fi.
 3. Si aprirà automaticamente un Captive Portal. In caso contrario, naviga su `http://192.168.4.1`.
@@ -312,7 +312,7 @@ La Web UI è protetta da nome utente e password.
 - ⚠️ **HTTP in chiaro**: la Web UI è servita in HTTP, quindi le password viaggiano non cifrate sulla rete. Usala su una rete locale fidata e non riutilizzare una password usata altrove.
 - **Cambiare le credenziali**: apri la scheda **Web Login** (barra laterale, dopo **Board Settings**), inserisci la password attuale e il nuovo nome utente/password. Il salvataggio disconnette tutti gli altri dispositivi; quello in uso resta connesso.
 - **Password dimenticata** (il link **Forgot your password?** sotto il form di accesso mostra i passi per la tua scheda, anche per l'ESP32-P4, che non ha l'access point):
-  1. Doppio reset entro 3 secondi: la scheda si avvia come access point `NUT_ESP32_Config` (password `12345678`).
+  1. Doppio reset entro 3 secondi: la scheda si avvia come access point `ESP32-NUT-xxxxxx` (password `12345678`); i passi di **Forgot your password?** mostrano il nome esatto della tua scheda.
   2. Collegati, apri la Web UI e vai alla scheda **Web Login**.
   3. Imposta le nuove credenziali con **Reset credentials** (senza la password attuale). Tutte le sessioni vengono chiuse.
   4. Riavvia la scheda per tornare sulla rete di casa (ci torna anche da sola 10 minuti dopo che l'ultimo dispositivo si è scollegato dall'access point).

@@ -29,8 +29,9 @@ void test_usb_default_peripheral(void) {
 }
 
 void test_initial_settings(void) {
-    // Access point of the first setup and of the double reset, before in main.cpp
-    TEST_ASSERT_EQUAL_STRING("NUT_ESP32_Config", board().defaults.ap_ssid);
+    // Access point of the first setup and of the double reset: the prefix of its name,
+    // completed with the station MAC (US-173)
+    TEST_ASSERT_EQUAL_STRING("ESP32-NUT", board().defaults.ap_ssid_prefix);
     TEST_ASSERT_EQUAL_STRING("12345678", board().defaults.ap_password);
     TEST_ASSERT_TRUE(board().defaults.led_enabled);
     TEST_ASSERT_EQUAL_UINT8(3, board().defaults.led_level);

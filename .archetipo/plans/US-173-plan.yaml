@@ -44,7 +44,7 @@ tasks:
   - id: TASK-01
     title: 'NetApName: nome dell''access point dal MAC, con test nativi (TDD)'
     type: Test
-    status: TODO
+    status: DONE
     body: |-
       ## Descrizione
       **Obiettivo:** una funzione pura compone `ESP32-NUT-XXXXXX` dalle stesse 6 cifre del nome host predefinito.
@@ -68,10 +68,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] I test falliscono prima di `NetApName.h` e passano dopo
       - [ ] Nessuna dipendenza da ESP-IDF o WiFi in `NetApName.h`
+    ref: TASK-01
   - id: TASK-02
     title: 'Profili delle schede: ap_ssid diventa ap_ssid_prefix (ESP32-NUT)'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-01
     body: |-
@@ -99,10 +100,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Nessun `NUT_ESP32_Config` nei sorgenti firmware
       - [ ] Test dei profili verdi su native e native-arduino-nano-esp32
+    ref: TASK-02
   - id: TASK-03
     title: AppNetworkManager::apSsid() e access point con il nome della scheda, riga del System Log
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-02
     body: |-
@@ -130,10 +132,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Un solo punto calcola il nome (`apSsid()`)
       - [ ] Build S3 e Nano ok
+    ref: TASK-03
   - id: TASK-04
     title: Campo ap_ssid in /api/auth/status (AuthService), test nativi prima
     type: Test
-    status: TODO
+    status: DONE
     body: |-
       ## Descrizione
       **Obiettivo:** la pagina di login riceve il nome esatto dell'access point, solo sulle schede con Wi-Fi.
@@ -158,10 +161,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Il test fallisce prima e passa dopo
       - [ ] Nessun altro campo cambia nelle risposte esistenti
+    ref: TASK-04
   - id: TASK-05
     title: 'WebConfigServer: nome dell''access point al servizio di autenticazione'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
       - TASK-04
@@ -184,10 +188,11 @@ tasks:
 
       ## Criteri di Completamento
       - [ ] Build S3 e P4 ok
+    ref: TASK-05
   - id: TASK-06
     title: 'Pagina di login: nome esatto o schema con il suggerimento, pagine incorporate'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-04
     body: |-
@@ -213,10 +218,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Solo `textContent`, mai `innerHTML` per il nome
       - [ ] Pagine incorporate rigenerate
+    ref: TASK-06
   - id: TASK-07
     title: 'E2E: nome esatto, schema generico e testo non interpretato nella pagina di login'
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-06
     body: |-
@@ -240,10 +246,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Tre scenari nuovi verdi
       - [ ] Test esistenti di auth.spec.ts verdi
+    ref: TASK-07
   - id: TASK-08
     title: 'Documentazione: README in inglese e italiano, ADR 0009'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-05
     body: |-
@@ -270,10 +277,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] README.md e README.it.md paralleli
       - [ ] Nessun `NUT_ESP32_Config` fuori da spec chiuse e note di rilascio passate
+    ref: TASK-08
   - id: TASK-09
     title: 'Verifica completa: nativi, Python, e2e, build delle quattro schede'
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-07
       - TASK-08
@@ -296,10 +304,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Suite native, Python ed e2e verdi
       - [ ] 4 build ok
+    ref: TASK-09
   - id: TASK-10
     title: 'Prova sulla scheda di test: access point ESP32-NUT-D2F3B4 e pagina di login'
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-09
     body: |-
@@ -323,3 +332,4 @@ tasks:
       ## Criteri di Completamento
       - [ ] SSID, System Log e pagina di login verificati
       - [ ] Scheda tornata in stazione con l'UPS letto
+    ref: TASK-10

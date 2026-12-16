@@ -82,7 +82,9 @@ struct UsbConfig {
 };
 
 struct BoardDefaults {
-    const char* ap_ssid;
+    // Prefix of the access point name, completed with the station MAC by
+    // AppNetworkManager::apSsid() (US-173); "" on boards without Wi-Fi
+    const char* ap_ssid_prefix;
     const char* ap_password;
     bool led_enabled;
     uint8_t led_level;   // 1-5, see board_settings.h (US-094)

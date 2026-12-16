@@ -14,6 +14,8 @@ void test_identity_usb_and_led(void) {
     TEST_ASSERT_EQUAL_UINT8(1, board().usb.port_count);
     TEST_ASSERT_EQUAL_STRING("otg", board().usb.ports[0].id);
     TEST_ASSERT_FALSE(board().defaults.led_enabled);
+    // Access point name prefix (US-173)
+    TEST_ASSERT_EQUAL_STRING("ESP32-NUT", board().defaults.ap_ssid_prefix);
 }
 
 void test_w5500_pin_rules(void) {

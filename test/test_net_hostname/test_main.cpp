@@ -1,6 +1,7 @@
 #include <unity.h>
 #include <string>
 #include "NetHostname.h"
+#include "NetApName.h"
 
 // Hostname rule of the Network page and of the DHCP client (US-113)
 
@@ -57,8 +58,43 @@ void test_effective_falls_back_to_the_default(void) {
     TEST_ASSERT_EQUAL_STRING("esp32-nut-56d784", NetHostname::effective(String("bad-"), MAC).c_str());
 }
 
+// Name of the access point of the boards with Wi-Fi (US-173)
+
+void test_ap_name_from_mac(void) {
+    const uint8_t mac[6] = { 0x24, 0x0A, 0xC4, 0xD2, 0xF3, 0xB4 };
+    TEST_ASSERT_EQUAL_STRING("ESP32-NUT-D2F3B4", NetApName::forMac(NetApName::kPrefix, mac).c_str());
+}
+
+void test_ap_name_upper_hex_and_leading_zeros(void) {
+    const uint8_t mac[6] = { 0x24, 0x0A, 0xC4, 0x0A, 0x00, 0x01 };
+    TEST_ASSERT_EQUAL_STRING("ESP32-NUT-0A0001", NetApName::forMac("ESP32-NUT", mac).c_str());
+}
+
+void test_ap_name_same_digits_as_default_hostname(void) {
+    std::string ap = NetApName::forMac("ESP32-NUT", MAC).c_str();
+    std::string host = NetHostname::defaultFor(MAC).c_str();
+    std::string host_digits = host.substr(host.size() - 6);
+    for (char& c : host_digits) c = (char)toupper((unsigned char)c);
+    TEST_ASSERT_EQUAL_STRING(host_digits.c_str(), ap.substr(ap.size() - 6).c_str());
+}
+
+void test_ap_name_empty_prefix(void) {
+    TEST_ASSERT_EQUAL_STRING("", NetApName::forMac("", MAC).c_str());
+    TEST_ASSERT_EQUAL_STRING("", NetApName::forMac(nullptr, MAC).c_str());
+}
+
+void test_ap_name_fits_ssid(void) {
+    // An SSID has at most 32 bytes
+    TEST_ASSERT_TRUE(NetApName::forMac(NetApName::kPrefix, MAC).length() <= 32);
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
+    RUN_TEST(test_ap_name_from_mac);
+    RUN_TEST(test_ap_name_upper_hex_and_leading_zeros);
+    RUN_TEST(test_ap_name_same_digits_as_default_hostname);
+    RUN_TEST(test_ap_name_empty_prefix);
+    RUN_TEST(test_ap_name_fits_ssid);
     RUN_TEST(test_valid_names);
     RUN_TEST(test_32_characters_is_the_limit);
     RUN_TEST(test_empty_and_null_are_not_valid);

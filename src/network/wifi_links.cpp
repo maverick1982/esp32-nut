@@ -137,7 +137,7 @@ void WifiApLink::begin() {
     AppLogger::log("INFO", "[NETWORK] Starting Access Point mode...");
     WiFi.mode(WIFI_AP);
     WiFi.softAP(m_ssid.c_str(), m_password.c_str());
-    AppLogger::log("INFO", "[NETWORK] AP Started. IP: %s\n", WiFi.softAPIP().toString().c_str());
+    AppLogger::log("INFO", "[NETWORK] AP Started: %s, IP: %s", m_ssid.c_str(), WiFi.softAPIP().toString().c_str());
 }
 
 void WifiApLink::end() {

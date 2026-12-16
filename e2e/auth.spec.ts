@@ -40,6 +40,8 @@ interface AuthMock {
   recoveryMethod?: string;
   /** US-149: the status answers 500 */
   statusFails: boolean;
+  /** US-173: ap_ssid in the status, omitted when undefined */
+  apSsid?: string;
 }
 
 function defaultMock(): AuthMock {
@@ -62,6 +64,7 @@ function defaultMock(): AuthMock {
     recoveryRemainingS: 0,
     recoveryMethod: undefined,
     statusFails: false,
+    apSsid: undefined,
   };
 }
 
@@ -81,6 +84,7 @@ async function mockApi(page: Page) {
       ap_mode: mock.apMode,
     };
     if (mock.recoveryMethod !== undefined) body.recovery_method = mock.recoveryMethod;
+    if (mock.apSsid !== undefined) body.ap_ssid = mock.apSsid;
     if (mock.authenticated) body.username = USER;
     if (mock.recovery) {
       body.recovery = true;
@@ -574,7 +578,8 @@ test.describe('Forgot your password (US-149)', () => {
     const wifi = page.locator('#forgot-wifi');
     await expect(wifi).toBeVisible();
     await expect(wifi).toContainText('twice within 3 seconds');
-    await expect(wifi).toContainText('NUT_ESP32_Config');
+    // No ap_ssid in the status: the pattern of the name (US-173)
+    await expect(wifi).toContainText('ESP32-NUT-xxxxxx');
     await expect(wifi).toContainText('12345678');
     await expect(wifi).toContainText('Web Login');
     await expect(wifi).toContainText('Reset credentials');
@@ -652,5 +657,56 @@ test.describe('Forgot your password (US-149)', () => {
     await expect(page.locator('#forgot-row')).toBeHidden();
     await expect(page.locator('#link-forgot')).toBeHidden();
     await expect(page.locator('#forgot-panel')).toBeHidden();
+  });
+});
+
+test.describe('Access point name (US-173)', () => {
+  test.beforeEach(async ({ page }) => {
+    mock = defaultMock();
+    await serveIndex(page);
+    await serveLogin(page);
+    await mockApi(page);
+  });
+
+  test('the steps show the exact name of the access point', async ({ page }) => {
+    mock.recoveryMethod = 'access_point';
+    mock.apSsid = 'ESP32-NUT-D2F3B4';
+    await page.goto(LOGIN);
+    await expect.poll(() => mock.statusHits).toBeGreaterThanOrEqual(1);
+
+    await page.locator('#link-forgot').click();
+    await expect(page.locator('#forgot-ap-ssid')).toHaveText('ESP32-NUT-D2F3B4');
+    await expect(page.locator('#forgot-wifi')).toContainText('12345678');
+    await expect(page.locator('#forgot-ap-hint')).toBeHidden();
+  });
+
+  for (const c of [
+    { name: 'no ap_ssid in the status', fails: false },
+    { name: 'status request failed', fails: true },
+  ]) {
+    test(`without the name (${c.name}): the pattern and where to find the 6 characters`, async ({ page }) => {
+      mock.recoveryMethod = 'access_point';
+      mock.statusFails = c.fails;
+      await page.goto(LOGIN);
+      await expect.poll(() => mock.statusHits).toBeGreaterThanOrEqual(1);
+
+      await page.locator('#link-forgot').click();
+      await expect(page.locator('#forgot-ap-ssid')).toHaveText('ESP32-NUT-xxxxxx');
+      const hint = page.locator('#forgot-ap-hint');
+      await expect(hint).toBeVisible();
+      await expect(hint).toContainText('esp32-nut-xxxxxx');
+      await expect(hint).toContainText('device ID');
+    });
+  }
+
+  test('the name is shown as text, never as markup', async ({ page }) => {
+    mock.recoveryMethod = 'access_point';
+    mock.apSsid = '<b>X</b>';
+    await page.goto(LOGIN);
+    await expect.poll(() => mock.statusHits).toBeGreaterThanOrEqual(1);
+
+    await page.locator('#link-forgot').click();
+    await expect(page.locator('#forgot-ap-ssid')).toHaveText('<b>X</b>');
+    await expect(page.locator('#forgot-ap-ssid b')).toHaveCount(0);
   });
 });

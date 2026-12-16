@@ -34,6 +34,9 @@ public:
 
     // Lo imposta il web server dalla scheda; default AccessPoint
     void setRecoveryMethod(RecoveryMethod m) { recovery_method_ = m; }
+    // Name of the access point for the recovery steps (US-173), set by the web server; empty
+    // for none. Sent only with the AccessPoint method
+    void setApSsid(const String& ssid) { ap_ssid_ = ssid; }
 
     // POST /api/auth/login {username, password[, remember]}: 400, 409, 429 con
     // retry_after (throttle attivo, senza verificare la password), 401 o 200
@@ -60,9 +63,10 @@ public:
     // niente cookie nuovo e il vecchio token resta valido)
     AuthResponse updateCredentials(const String& body, const String& token, bool ap_mode, uint32_t now,
                                    bool recovery = false);
-    // GET /api/auth/status: {configured, authenticated, ap_mode, recovery_method[, username]},
+    // GET /api/auth/status: {configured, authenticated, ap_mode, recovery_method[, ap_ssid][, username]},
     // più recovery e recovery_remaining_s solo con la finestra di recupero aperta (US-091).
-    // recovery_method è "access_point" o "recovery_window" (US-149)
+    // recovery_method è "access_point" o "recovery_window" (US-149); ap_ssid only with
+    // "access_point" and a name set (US-173)
     AuthResponse status(const String& token, bool ap_mode, uint32_t now, bool recovery = false,
                         uint32_t recovery_remaining_s = 0);
     // POST /api/auth/logout: idempotente, cancella sempre il cookie
@@ -98,6 +102,7 @@ private:
     SessionTable& sessions_;
     LoginThrottle& throttle_;
     RecoveryMethod recovery_method_ = RecoveryMethod::AccessPoint;
+    String ap_ssid_;
 };
 
 #endif
