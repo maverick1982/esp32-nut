@@ -813,19 +813,7 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
     }
 
     _link.reset(millis());
-    // US-157: whether a stuck control transfer can be canceled on EP0 on this device, checked
-    // once here (device_t layout, pipe context); otherwise the USB port power cycle of US-122
-    _stuck_cancel.clearPending();
-    _ep0_cancel_ok = false;
-    _ep0_dev = nullptr;
-    _ep0_ep_in = 0;
-    {
-        const char* why = "no USB device handle or interrupt IN";
-        if (hid_host_device_get_usb_ids(handle, &_ep0_dev, &_ep0_ep_in) == ESP_OK) {
-            _ep0_cancel_ok = ep0CancelAvailable(_ep0_dev, _ep0_ep_in, &why);
-        }
-        if (!_ep0_cancel_ok) noteEp0CancelUnavailable(why);
-    }
+    armEp0Cancel(handle);
     if (_quirks & QUIRK_NO_INTERRUPT_PIPE) {
         // upslogx(LOG_INFO, "interrupt pipe disabled ...") of apc-hid.c:51-62 (US-108)
         log("INFO", "[USB] Interrupt pipe disabled: values read with GET_REPORT (APC 5G, apc-hid)");
@@ -1767,6 +1755,20 @@ void USBHostUPS::noteEp0CancelUnavailable(const char* why) {
     if (_ep0_unavailable_logged) return;
     _ep0_unavailable_logged = true;
     log("WARN", "[USB] EP0 cancel not available (%s): using the USB port power cycle", why);
+}
+
+// US-157: whether a stuck control transfer can be canceled on EP0 on this device, checked
+// once per claim (device_t layout, pipe context); otherwise the USB port power cycle of US-122
+void USBHostUPS::armEp0Cancel(hid_host_device_handle_t handle) {
+    _stuck_cancel.clearPending();
+    _ep0_cancel_ok = false;
+    _ep0_dev = nullptr;
+    _ep0_ep_in = 0;
+    const char* why = "no USB device handle or interrupt IN";
+    if (hid_host_device_get_usb_ids(handle, &_ep0_dev, &_ep0_ep_in) == ESP_OK) {
+        _ep0_cancel_ok = ep0CancelAvailable(_ep0_dev, _ep0_ep_in, &why);
+    }
+    if (!_ep0_cancel_ok) noteEp0CancelUnavailable(why);
 }
 
 // A timed-out control URB stays in flight in the ESP-IDF stack (issues #78, #120). First the
