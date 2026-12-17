@@ -569,7 +569,7 @@ private:
     bool _ep0_unavailable_logged = false; // the WARN once per boot
     void noteEp0CancelUnavailable(const char* why);
     // Checks once per claim whether a stuck control transfer of this device can be canceled
-    // on EP0 (US-157)
+    // on EP0, for the HID and the Q* paths alike (US-157, issue #217)
     void armEp0Cancel(hid_host_device_handle_t handle);
     // Power on of the root port after any cycle, retried until accepted (issue #78): poll task only
     PortPowerOnRetry _port_power;
