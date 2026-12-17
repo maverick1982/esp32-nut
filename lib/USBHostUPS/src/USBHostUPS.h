@@ -568,6 +568,9 @@ private:
     uint8_t _ep0_ep_in = 0;
     bool _ep0_unavailable_logged = false; // the WARN once per boot
     void noteEp0CancelUnavailable(const char* why);
+    // Checks once per claim whether a stuck control transfer of this device can be canceled
+    // on EP0 (US-157)
+    void armEp0Cancel(hid_host_device_handle_t handle);
     // Power on of the root port after any cycle, retried until accepted (issue #78): poll task only
     PortPowerOnRetry _port_power;
     // Q* replies out of step with the commands (US-141): poll task only. The reset runs at
