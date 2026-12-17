@@ -1172,8 +1172,11 @@ void USBHostUPS::attachQxDriver(hid_host_device_handle_t handle, const DriverReg
     }
 
     // Shared supervision as on the HID path (ADR 0013 section 2): link monitor, recovery
-    // ladder, first data; the INPUT watchdog stays inert without the HID extension
+    // ladder, first data; the INPUT watchdog stays inert without the HID extension. The EP0
+    // cancel too (issue #217): a string request of krauler left unanswered is canceled and
+    // the driver asks again, as libusb does, instead of a USB port power cycle
     _link.reset(millis());
+    armEp0Cancel(handle);
     _in_wd.reset(millis());
     _in_reasm.reset();
     _ep_in_mps = hid_host_device_get_ep_in_mps(handle);
