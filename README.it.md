@@ -140,6 +140,7 @@ Alcuni UPS si presentano sulla USB come dispositivi HID ma inviano i dati con un
 
 - VIDA Armour 1200VA (Protocol `hunnox`, novendor attivo)
 - IPPON (Protocol `innovatae`)
+- Salicru SPS SOHO+ 400 (Protocol `innovatae`)
 - Legrand KEOR SP 600 VA (Protocol `mustek`)
 - Cleanline Evolution 1000 (Protocol `mustek`)
 - Powerwalker VI 600 SW (Protocol `mustek`)
