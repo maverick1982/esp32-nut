@@ -176,8 +176,35 @@ void test_online_lb(void) {
     TEST_ASSERT_EQUAL_STRING("OL LB", status().c_str());
 }
 
+// statusFlags() applies the same rule: the UPS LB is dropped, LB comes from the comparison
+// and is marked as such, since the string writes it after the other tokens
+void test_flags_lb_from_the_rule(void) {
+    onBattery();
+    d.set("battery.charge", "80");
+    d.set("ups.status.battery_low", "1");
+    d.setLowBatteryRule(rule(true, "40"));
+    UPSStatusFlags f = UPSData::statusFlags(d);
+    TEST_ASSERT_FALSE(f.has(UPSStatusFlags::LB));
+    TEST_ASSERT_TRUE(f.lb_from_rule);
+
+    d.set("battery.charge", "30");
+    f = UPSData::statusFlags(d);
+    TEST_ASSERT_EQUAL_UINT16(UPSStatusFlags::OB | UPSStatusFlags::DISCHRG | UPSStatusFlags::LB, f.tokens);
+    TEST_ASSERT_TRUE(f.lb_from_rule);
+
+    // Without a pair to compare the UPS LB is kept, as the string does
+    d = UPSData();
+    onBattery();
+    d.set("ups.status.battery_low", "1");
+    d.setLowBatteryRule(rule(true));
+    f = UPSData::statusFlags(d);
+    TEST_ASSERT_TRUE(f.has(UPSStatusFlags::LB));
+    TEST_ASSERT_FALSE(f.lb_from_rule);
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
+    RUN_TEST(test_flags_lb_from_the_rule);
     RUN_TEST(test_flag_off_keeps_today);
     RUN_TEST(test_ups_lb_dropped_for_every_source);
     RUN_TEST(test_lb_from_custom_charge_low);
