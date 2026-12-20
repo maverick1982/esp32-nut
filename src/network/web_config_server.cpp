@@ -466,7 +466,8 @@ void WebConfigServer::handleSetLed() {
 
 void WebConfigServer::handleLedPreview() {
     if (!requireJson()) return;
-    if (board().led.pin < 0 || !status_led) {
+    // board_in_use: no LED either when the W5500 uses one of its pins (US-171)
+    if (board_in_use.led.pin < 0 || !status_led) {
         server.send(400, "application/json", "{\"error\":\"No status LED on this board\"}");
         return;
     }
