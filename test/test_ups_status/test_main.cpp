@@ -490,10 +490,74 @@ void test_status_qx_keys_at_zero(void) {
     TEST_ASSERT_EQUAL_STRING("OL", UPSData::computeUPSStatusString(data).c_str());
 }
 
+// statusFlags() gives the tokens of computeUPSStatusString() as bits, without building a String
+void test_flags_of_the_ordinary_states(void) {
+    UPSData empty;
+    TEST_ASSERT_EQUAL_UINT16(0, UPSData::statusFlags(empty).tokens);
+
+    UPSData online;
+    online.set("ups.status.ac_present", "1");
+    online.set("ups.status.charging", "1");
+    online.set("battery.charge", "80");
+    TEST_ASSERT_EQUAL_UINT16(UPSStatusFlags::OL | UPSStatusFlags::CHRG, UPSData::statusFlags(online).tokens);
+
+    UPSData battery;
+    battery.set("ups.status.ac_present", "0");
+    battery.set("ups.status.discharging", "1");
+    battery.set("ups.status.battery_low", "1");
+    const UPSStatusFlags f = UPSData::statusFlags(battery);
+    TEST_ASSERT_EQUAL_UINT16(UPSStatusFlags::OB | UPSStatusFlags::DISCHRG | UPSStatusFlags::LB, f.tokens);
+    TEST_ASSERT_FALSE(f.lb_from_rule);
+    TEST_ASSERT_TRUE(f.has(UPSStatusFlags::LB));
+    TEST_ASSERT_FALSE(f.has(UPSStatusFlags::OL));
+}
+
+void test_flags_every_token(void) {
+    UPSData data;
+    data.set("ups.status.cal", "1");
+    data.set("ups.status.ac_present", "1");
+    data.set("ups.status.discharging", "1");
+    data.set("ups.status.charging", "1");
+    data.set("ups.status.fully_charged", "0");
+    data.set("ups.status.shutdown_imminent", "1");
+    data.set("ups.status.overload", "1");
+    data.set("ups.status.no_battery", "1");
+    data.set("ups.status.trim", "1");
+    data.set("ups.status.boost", "1");
+    data.set("ups.status.bypass", "1");
+    data.set("ups.status.off", "1");
+    data.set("ups.status.fsd", "1");
+    data.set("ups.alarm", "No battery installed!");
+    TEST_ASSERT_EQUAL_UINT16(UPSStatusFlags::CAL | UPSStatusFlags::OL | UPSStatusFlags::DISCHRG |
+                             UPSStatusFlags::CHRG | UPSStatusFlags::LB | UPSStatusFlags::OVER |
+                             UPSStatusFlags::RB | UPSStatusFlags::TRIM | UPSStatusFlags::BOOST |
+                             UPSStatusFlags::BYPASS | UPSStatusFlags::OFF | UPSStatusFlags::FSD |
+                             UPSStatusFlags::ALARM,
+                             UPSData::statusFlags(data).tokens);
+}
+
+// The bits follow the same rules as the string: depleted hides DISCHRG, fully charged hides CHRG
+void test_flags_follow_the_string_rules(void) {
+    UPSData data;
+    data.set("ups.status.ac_present", "0");
+    data.set("ups.status.discharging", "1");
+    data.set("ups.status.depleted", "1");
+    TEST_ASSERT_EQUAL_UINT16(UPSStatusFlags::OB, UPSData::statusFlags(data).tokens);
+
+    UPSData full;
+    full.set("ups.status.ac_present", "1");
+    full.set("ups.status.charging", "1");
+    full.set("ups.status.fully_charged", "1");
+    TEST_ASSERT_EQUAL_UINT16(UPSStatusFlags::OL, UPSData::statusFlags(full).tokens);
+}
+
 #ifdef PIO_UNIT_TESTING
 #ifndef ARDUINO
 int main(int argc, char **argv) {
     UNITY_BEGIN();
+    RUN_TEST(test_flags_of_the_ordinary_states);
+    RUN_TEST(test_flags_every_token);
+    RUN_TEST(test_flags_follow_the_string_rules);
     RUN_TEST(test_status_online_normal);
     RUN_TEST(test_status_on_battery_discharging);
     RUN_TEST(test_status_on_battery_low_battery);
@@ -539,6 +603,9 @@ int main(int argc, char **argv) {
 #else
 void setup() {
     UNITY_BEGIN();
+    RUN_TEST(test_flags_of_the_ordinary_states);
+    RUN_TEST(test_flags_every_token);
+    RUN_TEST(test_flags_follow_the_string_rules);
     RUN_TEST(test_status_online_normal);
     RUN_TEST(test_status_on_battery_discharging);
     RUN_TEST(test_status_on_battery_low_battery);

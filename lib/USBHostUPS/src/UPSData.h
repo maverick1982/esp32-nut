@@ -40,6 +40,34 @@ inline const char* lowBatteryMethodName(LowBatteryMethod m) {
     }
 }
 
+// The ups.status tokens of UPSData::statusFlags(), one bit each, in the order
+// computeUPSStatusString() writes them. For the consumers that only test the state (the status
+// LED): they get it without building the status String
+struct UPSStatusFlags {
+    enum Token : uint16_t {
+        CAL = 1u << 0,
+        OL = 1u << 1,
+        OB = 1u << 2,
+        DISCHRG = 1u << 3,
+        CHRG = 1u << 4,
+        LB = 1u << 5,
+        OVER = 1u << 6,
+        RB = 1u << 7,
+        TRIM = 1u << 8,
+        BOOST = 1u << 9,
+        BYPASS = 1u << 10,
+        OFF = 1u << 11,
+        FSD = 1u << 12,
+        ALARM = 1u << 13
+    };
+    uint16_t tokens = 0;
+    // ignorelb decides LB (US-158): the LB of the UPS is dropped and the string writes LB after
+    // the other tokens, as status_commit()
+    bool lb_from_rule = false;
+
+    bool has(uint16_t token) const { return (tokens & token) != 0; }
+};
+
 struct UPSData {
 private:
     std::vector<UPSParameter> _parameters;
@@ -191,21 +219,23 @@ public:
         return val && low && strtol(val->c_str(), nullptr, 10) < strtol(low->c_str(), nullptr, 10);
     }
 
-    static String computeUPSStatusString(const UPSData& d) {
-        String status = "";
+    // The ups.status tokens of the internal ups.status.* keys, as bits. Reads the values in
+    // place (find(), flagSet()): no String is built, so it can run several times a second
+    static UPSStatusFlags statusFlags(const UPSData& d) {
+        UPSStatusFlags f;
         // ignorelb with a pair to compare (US-158): the LB of the UPS is dropped, as
         // status_set_callback() (dstate.c), and LB is appended after the other tokens, as
         // status_commit(). Without a pair the LB of the UPS is kept: upstream exits with a
         // fatal error there (main.c), the board keeps the clients safe instead
-        const bool lbRule = d._lbRule.ignorelb && lowBatteryMethod(d) != LowBatteryMethod::NONE;
+        f.lb_from_rule = d._lbRule.ignorelb && lowBatteryMethod(d) != LowBatteryMethod::NONE;
 
-        // Read from dictionary
-        bool acPresent = d.getBool("ups.status.ac_present");
-        bool discharging = d.getBool("ups.status.discharging");
-        bool good = d.getBool("ups.status.good");
-        bool charging = d.getBool("ups.status.charging");
-        float batteryCharge = d.getFloat("battery.charge", -1);
-        
+        const bool acPresent = flagSet(d, "ups.status.ac_present");
+        const bool dischrg = flagSet(d, "ups.status.discharging");
+        const bool good = flagSet(d, "ups.status.good");
+        const bool charging = flagSet(d, "ups.status.charging");
+        const String* chargeValue = d.find("battery.charge");
+        const float batteryCharge = chargeValue ? chargeValue->toFloat() : -1.0f;
+
         // OL/OB comes from ACPresent (NUT online_info), as in usbhid-ups ups_status_set():
         // Discharging only adds DISCHRG, so AC present while discharging is "OL DISCHRG",
         // the upstream default without onlinedischarge_onbattery (APC BGM2200, issue #98).
@@ -214,76 +244,97 @@ public:
         // for ACPresent on devices without it, and never while discharging. Without ACPresent
         // Discharging means OB, as upstream ("does not report a power state, but it is
         // discharging - assuming it is on battery").
-        bool hasAc = d.hasKey("ups.status.ac_present");
-        bool dischrg = d.hasKey("ups.status.discharging") && discharging;
-        bool online = hasAc ? acPresent
-                            : (d.hasKey("ups.status.good") && good && !dischrg);
+        const bool hasAc = d.find("ups.status.ac_present") != nullptr;
+        const bool online = hasAc ? acPresent : (good && !dischrg);
         // Extended PresentStatus flags are internal bits in usbhid-ups, exactly
         // like lowbatt/dischrg/chrg: ups_status_set() derives standard NUT tokens
         // from them and never publishes the raw flags. We mirror that here.
-        bool depleted = d.getBool("ups.status.depleted");
-        bool timeLimitExpired = d.getBool("ups.status.remaining_time_limit_expired");
-        bool noBattery = d.getBool("ups.status.no_battery");
+        const bool depleted = flagSet(d, "ups.status.depleted");
+        const bool timeLimitExpired = flagSet(d, "ups.status.remaining_time_limit_expired");
+        const bool noBattery = flagSet(d, "ups.status.no_battery");
 
         // Token order of ups_status_set() (usbhid-ups.c:2691-3010): CAL, OL/OB, DISCHRG, CHRG,
         // LB, OVER, RB, TRIM, BOOST, BYPASS, OFF (US-107). Calibration comes first upstream,
         // since it looks like OFF or OB on many devices (usbhid-ups.c:2703-2711).
-        if (flagSet(d, "ups.status.cal")) status += "CAL ";
+        if (flagSet(d, "ups.status.cal")) f.tokens |= UPSStatusFlags::CAL;
         // OL and OB exclude each other here: upstream writes OB first when a device reports
         // both, which this function never produces.
-        if (online) status += "OL ";
-        if (hasAc ? !acPresent : dischrg) status += "OB ";
+        if (online) f.tokens |= UPSStatusFlags::OL;
+        if (hasAc ? !acPresent : dischrg) f.tokens |= UPSStatusFlags::OB;
         // DEPLETED suppresses DISCHRG, as upstream: DISCHRG && !DEPLETED.
-        if (dischrg && !depleted) status += "DISCHRG "; // from the Discharging usage, as usbhid-ups
+        if (dischrg && !depleted) f.tokens |= UPSStatusFlags::DISCHRG; // from the Discharging usage, as usbhid-ups
 
         // CHRG is qualified by FullyCharged when the device reports it: present
         // and false (notfullycharged) shows CHRG, present and true hides it.
         // Absent, fall back to battery.charge in (0, 100), as upstream. The flag
         // only qualifies an active charging state, it does not create one.
-        if (d.hasKey("ups.status.charging") && charging) {
-            if (d.hasKey("ups.status.fully_charged")) {
-                if (!d.getBool("ups.status.fully_charged")) status += "CHRG ";
+        if (charging) {
+            if (d.find("ups.status.fully_charged")) {
+                if (!flagSet(d, "ups.status.fully_charged")) f.tokens |= UPSStatusFlags::CHRG;
             } else if (batteryCharge > 0.0f && batteryCharge < 100.0f) {
-                status += "CHRG ";
+                f.tokens |= UPSStatusFlags::CHRG;
             }
         }
 
         // LB covers lowbatt, timelimitexp and shutdownimm, as upstream
         // (LOWBATT | TIMELIMITEXP | SHUTDOWNIMM). ShutdownImminent never gives FSD:
         // only the upsmon primary sets it, and upsmon shuts down on FSD even on
-        // mains (issue #65).
-        bool shutdownImminent = d.getBool("ups.status.shutdown_imminent");
-        if (!lbRule && (d.getBool("ups.status.battery_low") || timeLimitExpired || shutdownImminent)) status += "LB ";
+        // mains (issue #65). With ignorelb, LB comes from the comparison of lowBatteryFromRule().
+        const bool shutdownImminent = flagSet(d, "ups.status.shutdown_imminent");
+        const bool upsLowBattery = flagSet(d, "ups.status.battery_low") || timeLimitExpired || shutdownImminent;
+        if (f.lb_from_rule ? lowBatteryFromRule(d) : upsLowBattery) f.tokens |= UPSStatusFlags::LB;
 
-        if (d.getBool("ups.status.overload")) status += "OVER ";
+        if (flagSet(d, "ups.status.overload")) f.tokens |= UPSStatusFlags::OVER;
         // RB covers replacebatt and nobattery, as upstream (REPLACEBATT | NOBATTERY).
-        if (d.getBool("ups.status.replace_battery") || noBattery) status += "RB ";
-        if (flagSet(d, "ups.status.trim")) status += "TRIM ";
-        if (flagSet(d, "ups.status.boost")) status += "BOOST ";
+        if (flagSet(d, "ups.status.replace_battery") || noBattery) f.tokens |= UPSStatusFlags::RB;
+        if (flagSet(d, "ups.status.trim")) f.tokens |= UPSStatusFlags::TRIM;
+        if (flagSet(d, "ups.status.boost")) f.tokens |= UPSStatusFlags::BOOST;
         // ups.status.bypass is the BYPASS bit of nutdrv_qx (US-133): the same token, without
         // the "bypass mode" alarms of bypassauto/bypassman, which ups_alarm_set() of
         // nutdrv_qx does not have (nutdrv_qx.c:4786-4794)
         if (flagSet(d, "ups.status.bypassauto") || flagSet(d, "ups.status.bypassman") ||
-            flagSet(d, "ups.status.bypass")) status += "BYPASS ";
+            flagSet(d, "ups.status.bypass")) f.tokens |= UPSStatusFlags::BYPASS;
         // ups.status.ecomode / essmode give no token: upstream puts ECO and ESS in
         // experimental.ups.mode.buzzwords (buzzmode_set), out of US-107.
-        if (flagSet(d, "ups.status.off")) status += "OFF ";
+        if (flagSet(d, "ups.status.off")) f.tokens |= UPSStatusFlags::OFF;
         // FSD bit of nutdrv_qx (US-133): ups_status_set() writes the FSD token
         // (nutdrv_qx.c:4834-4836). No HID table writes ups.status.fsd: for the HID drivers
-        // ShutdownImminent stays LB, never FSD (issue #65). Upstream nutdrv_qx writes CAL
-        // after OFF; here CAL stays first, in the usbhid-ups order (same tokens).
-        if (flagSet(d, "ups.status.fsd")) status += "FSD ";
-        // ignorelb (US-158): LB after the other tokens, as the snprintfcat(" LB") of
-        // status_commit(); ALARM is still put first below
-        if (lbRule && lowBatteryFromRule(d)) status += "LB ";
+        // ShutdownImminent stays LB, never FSD (issue #65).
+        if (flagSet(d, "ups.status.fsd")) f.tokens |= UPSStatusFlags::FSD;
         // CommunicationLost is an internal fault bit upstream (commfault ->
         // ups.alarm), not a status token: COMM_LOST is not NUT vocabulary (issue #65).
         // Every table reads it as commfault (US-079: genericHid2Nut() too).
 
-        status.trim();
+        // ALARM while ups.alarm is published, as status_commit() with alarm_active
+        if (d.find("ups.alarm")) f.tokens |= UPSStatusFlags::ALARM;
+        return f;
+    }
+
+    static String computeUPSStatusString(const UPSData& d) {
+        static const struct { uint16_t token; const char* text; } order[] = {
+            { UPSStatusFlags::CAL, "CAL" }, { UPSStatusFlags::OL, "OL" }, { UPSStatusFlags::OB, "OB" },
+            { UPSStatusFlags::DISCHRG, "DISCHRG" }, { UPSStatusFlags::CHRG, "CHRG" },
+            { UPSStatusFlags::LB, "LB" }, { UPSStatusFlags::OVER, "OVER" }, { UPSStatusFlags::RB, "RB" },
+            { UPSStatusFlags::TRIM, "TRIM" }, { UPSStatusFlags::BOOST, "BOOST" },
+            { UPSStatusFlags::BYPASS, "BYPASS" }, { UPSStatusFlags::OFF, "OFF" }, { UPSStatusFlags::FSD, "FSD" },
+        };
+        const UPSStatusFlags f = statusFlags(d);
+        String status = "";
         // ALARM leads when ups.alarm is published, as status_commit() with alarm_active
         // (dstate.c:2315-2321): "ALARM" alone when no other token is set
-        if (d.find("ups.alarm")) return status.length() == 0 ? String("ALARM") : String("ALARM ") + status;
+        if (f.has(UPSStatusFlags::ALARM)) status += "ALARM ";
+        // Upstream nutdrv_qx writes CAL after OFF; here CAL stays first, in the usbhid-ups
+        // order (same tokens)
+        for (const auto& t : order) {
+            // ignorelb (US-158): LB after the other tokens, as the snprintfcat(" LB") of status_commit()
+            if (t.token == UPSStatusFlags::LB && f.lb_from_rule) continue;
+            if (f.has(t.token)) {
+                status += t.text;
+                status += ' ';
+            }
+        }
+        if (f.lb_from_rule && f.has(UPSStatusFlags::LB)) status += "LB ";
+        status.trim();
         if (status.length() == 0) status = "Unknown";
         return status;
     }
