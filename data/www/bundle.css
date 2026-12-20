@@ -4010,7 +4010,6 @@ body.auth-page {
     background: none;
     cursor: pointer;
 }
-.ledx-select,
 .ledx-num {
     background: #0b111a;
     color: var(--text-primary);
@@ -4021,16 +4020,17 @@ body.auth-page {
     font-size: 0.85rem;
 }
 .ledx-num { width: 5rem; text-align: right; }
-.ledx-select:focus,
 .ledx-num:focus,
 .ledx-color:focus-visible { outline: 2px solid rgba(0, 240, 255, 0.55); outline-offset: 1px; }
-.ledx-select:disabled,
 .ledx-num:disabled,
 .ledx-color:disabled { opacity: 0.5; cursor: not-allowed; }
 .ledx-test { padding: 0.35rem 0.8rem; font-size: 0.8rem; }
-/* the slot of the second colour stays, so the columns line up from row to row */
+/* the slot of the second color stays, so the columns line up from row to row */
 .ledx-color[hidden] { display: inline-block; visibility: hidden; }
-.ledx-row .ledx-select { width: 100%; min-width: 0; }
+/* the night window selects (.set-field) keep their width instead of sharing the row */
+.ledx-inline .set-field { flex: 0 1 auto; }
+/* the row is already dimmed (.board-row.is-disabled): no second dimming of its selects */
+#ledx-night-row.is-disabled .set-field select:disabled { opacity: 1; }
 .ledx-subtitle {
     margin: 1.4rem 0 0.6rem;
     color: var(--text-secondary);
@@ -4041,14 +4041,23 @@ body.auth-page {
 }
 .ledx-inline { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; }
 .ledx-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-top: 1.2rem; }
-#ledx-night-row.is-disabled { opacity: 0.5; }
 .ledx-clock { margin: 0.3rem 0 0.8rem; padding: 0 0.2rem; }
 @media (max-width: 768px) {
+    /* name and Test on the first line, the colors and the pattern on the second: the pattern
+       gets the room of the Test button, so its whole label fits at 375 px */
     .ledx-row { grid-template-columns: 44px 44px minmax(0, 1fr) auto; gap: 0.6rem; padding: 0.8rem 0.9rem; }
-    .ledx-row-name { grid-column: 1 / -1; }
+    .ledx-row-name { grid-column: 1 / 4; }
+    .ledx-row-fixed .ledx-row-name { grid-column: 1 / -1; }
+    .ledx-row .ledx-test { grid-column: 4; grid-row: 1; }
+    .ledx-row .set-field { grid-column: 3 / 5; }
     .ledx-inline { justify-content: flex-start; }
-    /* the night window has three selects: they get their own line under the text */
-    #ledx-night-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.6rem; }
+    /* the night window has three selects and Find this board a button: under the text, as the
+       brightness picker */
+    #ledx-night-row,
+    #ledx-locate-row { grid-template-columns: minmax(0, 1fr); }
+    /* the buttons fill the width, as the Save of the Time settings */
+    .ledx-actions { flex-direction: column; align-items: stretch; }
+    .ledx-actions .btn { justify-content: center; }
 }
 
 /* Clock row of the sidebar: it opens the Time settings */

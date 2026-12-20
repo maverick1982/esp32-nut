@@ -1336,13 +1336,13 @@
                             </div>
                         </section>
 
-                        <!-- LED customization (only if the profile has a LED): colour and pattern of each state -->
+                        <!-- LED customization (only if the profile has a LED): color and pattern of each state -->
                         <section class="board-section" id="ledx-section" hidden>
                             <div class="cred-section">LED customization</div>
-                            <p class="board-hint ledx-intro">Colour and pattern of the status LED for each state of the UPS.
-                                On battery, the orange alternates with a second colour that tells the charge left
+                            <p class="board-hint ledx-intro">Color and pattern of the status LED for each state of the UPS.
+                                On battery, the orange alternates with a second color that tells the charge left
                                 (green good, yellow medium, red low). The access point animation (blue and red) is fixed.
-                                &ldquo;Test&rdquo; shows the colours and pattern you picked on the LED for 10 seconds, saved or not.</p>
+                                &ldquo;Test&rdquo; shows the colors and pattern you picked on the LED for 10 seconds, saved or not.</p>
 
                             <div class="ledx-list" id="ledx-list"></div>
 
@@ -1397,10 +1397,10 @@
                                     <span class="board-hint">Local time of the time zone in the Time settings below.</span>
                                 </div>
                                 <div class="board-control ledx-inline">
-                                    <select class="ledx-select" id="ledx-night-start" aria-label="Night mode starts at"></select>
+                                    <div class="set-field"><select id="ledx-night-start" aria-label="Night mode starts at"></select></div>
                                     <span>to</span>
-                                    <select class="ledx-select" id="ledx-night-end" aria-label="Night mode ends at"></select>
-                                    <select class="ledx-select" id="ledx-night-level" aria-label="Night mode brightness"></select>
+                                    <div class="set-field"><select id="ledx-night-end" aria-label="Night mode ends at"></select></div>
+                                    <div class="set-field"><select id="ledx-night-level" aria-label="Night mode brightness"></select></div>
                                 </div>
                             </div>
                             <div class="board-hint ledx-clock" id="ledx-clock" aria-live="polite"></div>
@@ -1415,17 +1415,17 @@
                             <div class="ledx-subtitle">Other</div>
                             <div class="board-row">
                                 <div class="board-label">
-                                    <span class="board-name">Colour test at start</span>
+                                    <span class="board-name">Color test at start</span>
                                     <span class="board-hint">Red, green and blue for a moment when the board starts, to check the LED.</span>
                                 </div>
                                 <div class="board-control led-toggle">
                                     <label class="switch">
-                                        <input type="checkbox" id="ledx-boot-test" aria-label="Colour test at start">
+                                        <input type="checkbox" id="ledx-boot-test" aria-label="Color test at start">
                                         <span class="slider"></span>
                                     </label>
                                 </div>
                             </div>
-                            <div class="board-row">
+                            <div class="board-row" id="ledx-locate-row">
                                 <div class="board-label">
                                     <span class="board-name">Find this board</span>
                                     <span class="board-hint">Blinks the LED white for a minute, to tell this board from others.</span>
