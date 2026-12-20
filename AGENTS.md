@@ -132,6 +132,10 @@ bundle (v0.3).
   `feat(US-156): ...`, `docs(release): ...`, `chore(backlog): ...`.
 - Link issues with `Refs #N`, never `Closes #N` / `Fixes #N`: issues stay open until the release
   that ships the change, and the maintainer closes them.
+- Exception: when an issue needs only a documentation change that is live once it is on `main`
+  (for example a tested model added to the README), it does not wait for the release. The
+  maintainer closes it when nothing else is pending, such as a test asked of the reporter.
+  The release notes can still cite it.
 - Release notes (`docs/releases/<tag>.md`) are written just before the release: do not add tasks
   for them in plans. Their text cites GitHub issues (`#N`) only, never backlog codes (`US-NNN`),
   which may appear only in the frontmatter.
