@@ -5713,6 +5713,10 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             // A newer request started meanwhile, or the board is restarting
             if (seq !== boardLoadSeq || boardRestarting) return;
+            // The LED customization section follows this same read (#178)
+            document.dispatchEvent(new CustomEvent('board-settings', {
+                detail: { board: data && typeof data === 'object' ? data : null }
+            }));
             if (!data || typeof data !== 'object') {
                 B('board-error-text').textContent = 'Could not read the board settings. Open the tab again to retry.';
                 B('board-error').hidden = false;
@@ -5762,8 +5766,8 @@ document.addEventListener('DOMContentLoaded', () => {
             pulse_fast: 'Pulse, fast',
             heartbeat: 'Heartbeat',
             off: 'Off',
-            alternate_slow: 'Two colours, slow',
-            alternate_fast: 'Two colours, fast'
+            alternate_slow: 'Two colors, slow',
+            alternate_fast: 'Two colors, fast'
         };
         const LEDX_NIGHT_LEVELS = ['LED off', 'Level 1', 'Level 2', 'Level 3', 'Level 4', 'Level 5'];
         let ledx = null;          // last GET /api/led, null when it could not be loaded
@@ -5876,13 +5880,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 name.className = 'ledx-row-name';
                 name.textContent = LEDX_LABELS[st.key] || st.key;
 
-                const color = ledxColorInput(st.color, '#ffffff', `${name.textContent} colour`);
-                const color2 = ledxColorInput(st.color2, '#000000', `${name.textContent} second colour`);
+                const color = ledxColorInput(st.color, '#ffffff', `${name.textContent} color`);
+                const color2 = ledxColorInput(st.color2, '#000000', `${name.textContent} second color`);
                 color2.classList.add('ledx-color2');
 
+                // .set-field: styled as the other selects of the page
+                const field = document.createElement('div');
+                field.className = 'set-field';
                 const pattern = document.createElement('select');
-                pattern.className = 'ledx-select';
+                pattern.className = 'ledx-pattern';
                 pattern.setAttribute('aria-label', `${name.textContent} pattern`);
+                field.appendChild(pattern);
                 ledxFill(pattern, patterns.map(k => [k, LEDX_PATTERNS[k] || k]), st.pattern);
                 const syncSecond = () => { color2.hidden = !pattern.value.startsWith('alternate'); };
                 pattern.addEventListener('change', syncSecond);
@@ -5894,7 +5902,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 test.textContent = 'Test';
                 test.addEventListener('click', () => ledxTest(st.key, color.value, color2.value, pattern.value));
 
-                row.append(name, color, color2, pattern, test);
+                row.append(name, color, color2, field, test);
                 list.appendChild(row);
             });
             const fixed = document.createElement('div');
@@ -5927,7 +5935,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 states[row.dataset.key] = {
                     color: row.querySelector('.ledx-color').value,
                     color2: row.querySelector('.ledx-color2').value,
-                    pattern: row.querySelector('.ledx-select').value
+                    pattern: row.querySelector('.ledx-pattern').value
                 };
             });
             const low = Number(X('ledx-low').value);
@@ -5968,23 +5976,11 @@ document.addEventListener('DOMContentLoaded', () => {
             X('ledx-locate').querySelector('.btn-label').textContent = on ? 'Stop blinking' : 'Blink white';
         }
 
-        // The section shows whenever the board has a LED. If the settings cannot be loaded it
-        // says why (e.g. HTTP 404: this firmware has no LED settings API) instead of hiding
+        // Shown while the board has a LED (see the board-settings listener below). If the
+        // settings cannot be loaded it says why (e.g. HTTP 404: this firmware has no LED
+        // settings API) instead of hiding
         async function loadLedx() {
             const seq = ++ledxSeq;
-            let board;
-            try {
-                const bres = await apiFetch('/api/board', { cache: 'no-store' });
-                if (!bres.ok) throw new Error(`board ${bres.status}`);
-                board = await bres.json();
-            } catch (err) {
-                console.error('LED customization: board settings not loaded:', err);
-                if (seq === ledxSeq) ledxSection.hidden = true;
-                return;
-            }
-            if (seq !== ledxSeq) return;
-            if (!board.led || board.led.present !== true) { ledxSection.hidden = true; return; }
-
             ledxSection.hidden = false;
             ledxSetLocating(false);
             try {
@@ -6028,7 +6024,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         X('ledx-reset').addEventListener('click', async () => {
             if (ledxBusy || !ledx) return;
-            if (!window.confirm('Reset the colours, patterns, thresholds and night mode of the LED to the defaults?')) return;
+            if (!window.confirm('Reset the colors, patterns, thresholds and night mode of the LED to the defaults?')) return;
             ledxClearResult();
             X('ledx-error').hidden = true;
             ledxSetBusy(true);
@@ -6047,12 +6043,17 @@ document.addEventListener('DOMContentLoaded', () => {
             ledxShowResult(start ? 'The LED blinks white for one minute' : 'Back to the normal LED');
         });
 
-        tabs.forEach(tab => {
-            tab.addEventListener('click', () => {
-                if (tab.getAttribute('data-target') === 'board') loadLedx();
-            });
+        // GET /api/board of the Board page says whether the board has a LED (none either while
+        // the W5500 uses its pin, US-171): one read per opening, shared with the other sections
+        document.addEventListener('board-settings', e => {
+            const b = e.detail && e.detail.board;
+            if (b && b.led && b.led.present === true) {
+                loadLedx();
+            } else {
+                ++ledxSeq;  // an answer still pending must not show the section again
+                ledxSection.hidden = true;
+            }
         });
-        if (activeTab && activeTab.getAttribute('data-target') === 'board') loadLedx();
     }
 
     // --- Firmware updates section of Board Settings (US-155: "Check for updates when the Web UI
