@@ -3497,6 +3497,9 @@ body.auth-page {
 /* Remote logging, MQTT section without a broker: note with the link to the tab */
 .rlog-note { align-items: center; }
 .rlog-note .btn { margin-left: auto; flex-shrink: 0; padding: 0.4rem 0.85rem; font-size: 0.72rem; }
+/* US-174: error of the give-up request, under the text of the note */
+#mqtt-ha-cleanup .cmd-result { display: block; white-space: normal; margin-top: 0.3rem; }
+#mqtt-ha-cleanup .cmd-result:empty { display: none; }
 .rlog-form.is-disabled .rlog-fields { opacity: 0.45; }
 /* .link-status and .auto-refresh set display:flex: [hidden] needs explicit rules */
 .link-status[hidden] { display: none; }
