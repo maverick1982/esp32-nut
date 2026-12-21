@@ -6,7 +6,7 @@ epic:
   title: Connettività di Rete e Configurazione
 priority: MEDIUM
 points: 3
-status: REVIEW
+status: DONE
 body: |
   #### US-174: Rinuncia alla rimozione delle entità di Home Assistant quando il broker MQTT non è raggiungibile
 
@@ -49,3 +49,5 @@ history:
     at: "2026-12-21T12:44:04Z"
   - status: REVIEW
     at: "2026-12-21T13:48:18Z"
+  - status: DONE
+    at: "2026-12-21T13:55:19Z"
