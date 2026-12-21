@@ -1,0 +1,437 @@
+schema: archetipo/plan/v2
+spec_code: US-174
+body: |
+  ---
+  type: plan
+  title: "US-174: Rinuncia alla rimozione delle entità di Home Assistant con il broker MQTT irraggiungibile — Piano di implementazione"
+  description: "Piano di implementazione per US-174"
+  tags: [plan, implementation, US-174, mqtt, home-assistant]
+  ---
+  # US-174: Rinuncia alla rimozione delle entità di Home Assistant quando il broker MQTT non è raggiungibile — Piano di implementazione
+
+  **Generato da:** ARchetipo Planning Team
+  **Data:** 2026-12-21
+
+  ---
+
+  ## Spec
+
+  **Epic:** EP-002 — Connettività di Rete e Configurazione
+  **Priorità:** MEDIUM | **Punti:** 3 | **Bloccata da:** -
+
+  **User Story**
+  Come utente che spegne MQTT mentre il broker non è raggiungibile, voglio poter rinunciare dalla pagina MQTT alla rimozione delle entità di Home Assistant, in modo che la scheda smetta di collegarsi al broker senza doverla riavviare.
+
+  **Criteri di Accettazione**
+  Vedi la spec US-174: stato in `/api/mqtt`, avviso nella scheda MQTT, rinuncia, nota dopo la rinuncia, regressione, documentazione, test e build, prova sulla scheda di test.
+
+  ---
+
+  ## Soluzione tecnica
+
+  La coda delle rimozioni (`MqttDiscoveryQueue`) riceve un'operazione per svuotarsi; `MqttConnection` la espone a qualsiasi task, il web server la chiama da una route nuova e la regola di avvio e arresto esistente (`decideMqttRun`) ferma il client al poll successivo del task `log_out`. Nessuna libreria nuova, nessun `#if` per scheda, nessun dato in NVS.
+
+  **ADR:**
+  - Rispetta ADR 0010: le decisioni (svuotamento della coda, usi effettivi del client) stanno in `lib/MqttCore` con test nativi; `MqttConnection` e `WebConfigServer` restano adattatori sottili. L'estrazione di `mqttEffectiveUses()` è un refactoring in un commit separato.
+  - Rispetta ADR 0012: esp-mqtt resta chiamato solo dal task `log_out`; la route chiama solo `abandonDiscoveryCleanup()`, che scrive sotto `_slot_mutex` e in un atomico. Si aggiorna la descrizione di ADR 0012 (rinuncia dalla Web UI), senza cambiare decisioni.
+  - Rispetta ADR 0009: la route nuova non è tra quelle pubbliche di `AuthPolicy`, quindi è protetta dal login (`guarded()`), e accetta solo `application/json` (`requireJson()`, niente CSRF).
+
+  ### Logica pura (`lib/MqttCore`)
+
+  - `MqttDiscoveryQueue::abandonRemovals()`: svuota `_removals` e restituisce `true` se c'era almeno una rimozione. Non tocca le configurazioni volute (`_active`, `_prefix`, `_want`, `_due`, `_published`, `_gen`): con la discovery attiva e una rimozione rimasta da un cambio di prefisso, le configurazioni sotto il prefisso nuovo restano dovute.
+  - Un elemento di rimozione già consegnato a esp-mqtt prima della rinuncia: `sent()` e `refused()` dopo la rinuncia non rimettono nulla in coda (`sent()` non trova il prefisso e ritorna).
+  - Dopo la rinuncia il comportamento normale riprende: riaccendere la discovery rimette dovute le configurazioni, rispegnerla rimette in coda le rimozioni. È la base della nota della Web UI.
+  - `mqttEffectiveUses(uint8_t uses, bool cleanup_pending)` in `MqttRunRule.h`: gli usi accesi più `MQTT_USE_DISCOVERY` finché una rimozione è in coda. Oggi la stessa espressione sta in `MqttConnection::uses()`; estratta, la regola dopo la rinuncia si prova con `decideMqttRun()` nei test nativi.
+  - `mqttDiscoveryAbandonLine(const String& who)` in `MqttDiscoverySettings.h`, accanto a `mqttDiscoveryChangeLine`: `[MQTT] Home Assistant entity removal given up by 'admin'`. Requisito implicito: un'azione dalla Web UI lascia una riga nel System Log, come i cambi delle impostazioni MQTT.
+
+  ### Adattatori
+
+  - `MqttStatus.ha_cleanup_pending` (bool): `MqttConnection::begin()` lo azzera, `MqttConnection::status()` lo riempie con `_ha_cleanup.load()`.
+  - `MqttConnection::abandonDiscoveryCleanup()` (qualsiasi task): sotto `_slot_mutex` chiama `_discovery.abandonRemovals()`, aggiorna `_ha_cleanup` con `_discovery.cleanupPending()`, restituisce il bool. Nessuna chiamata a esp-mqtt.
+    - Nessun altro uso: al poll successivo (entro un secondo) `decideMqttRun()` vede gli usi effettivi a 0 e dà `Stop`; `stop()` non pubblica `offline` perché non c'è sessione; `needsPoll()` diventa falso.
+    - Un altro uso acceso (log, stato, discovery attiva): gli usi effettivi non sono 0, il client resta acceso per quell'uso.
+  - `WebApiJson::mqttJson()`: campo `status.ha_cleanup_pending`.
+  - Route `POST /api/mqtt/ha-cleanup/abandon` (`guarded()`), handler `WebConfigServer::handleAbandonMqttCleanup()`:
+    - `requireJson()` (415 senza `application/json`);
+    - 503 `{"error":"MQTT not available"}` senza `mqtt_connection`, come le altre route MQTT;
+    - chiama `abandonDiscoveryCleanup()`; se c'era una rimozione, scrive `mqttDiscoveryAbandonLine(who)` con `AppLogger::logNotice("INFO", ...)` (utente da `webUiUser()`, "Web UI" se vuoto, come `handleSetMqtt`);
+    - risponde sempre `200 {"success":true}`, anche senza rimozioni in coda.
+  - Nessun cambio a `handleSetMqtt`, a `MqttDiscoveryQueue::want()`, alla stringa e ai topic pubblicati (regressione di US-170).
+
+  ### Web UI (scheda MQTT, card "Connection")
+
+  - Sotto `#mqtt-problem`, un avviso `#mqtt-ha-cleanup` (`auth-alert warn`, `role="note"`), visibile solo con `status.ha_cleanup_pending === true` e stato `error` o `connecting`. Testo: "The board stays connected to the broker to remove the Home Assistant entities it published, but the broker cannot be reached. You can give up the removal: the board then stops connecting." Pulsante `#btn-mqtt-ha-abandon` "Give up the removal" e un risultato `#mqtt-ha-cleanup-result` per gli errori.
+  - Al clic: pulsante disattivato, `POST /api/mqtt/ha-cleanup/abandon` con `Content-Type: application/json` e corpo `{}` (stesso `apiFetch` delle altre chiamate). Con 200: avviso nascosto, nota `#mqtt-ha-abandoned` (`auth-alert info`, `role="note"`) visibile: "Removal given up. Home Assistant entities that may still be on the broker stay there until you turn Home Assistant discovery on and off again with the broker reachable."; poi una GET dopo `MQTT_APPLY_MS` (1,5 s, come dopo il salvataggio) mostra lo stato `idle` e gli usi. Con errore: messaggio nel risultato, pulsante di nuovo attivo, nessuna nota.
+  - La nota resta finché la pagina non si ricarica; si nasconde se l'avviso torna visibile (nuova rimozione in coda). La rinuncia non si salva: dopo un riavvio non c'è nulla in coda.
+  - Nessun mockup: un avviso con un pulsante e una nota dentro una card esistente, senza pagine, sezioni o layout nuovi (trigger dei mockup non soddisfatti).
+  - Dopo le modifiche in `data/www/`: `python scripts/embed_web.py`.
+
+  ### Concorrenza
+
+  - La route gira nel loopTask: prende solo `_slot_mutex` (mai tenuto durante una chiamata a esp-mqtt) e scrive un atomico; nessun lock nuovo, ordine dei lock invariato.
+  - Corsa con `sendDiscovery()` (task `log_out`): una rimozione copiata prima della rinuncia esce comunque; dopo la rinuncia `sent()`/`refused()` non rimettono nulla in coda e `_ha_cleanup` torna falso. Una rimozione inviata in più è innocua (payload vuoto retained).
+  - Corsa con `MqttDiscoveryPublisher::configure()`: entrambi nel loopTask, quindi in sequenza.
+
+  ### Fuori ambito
+
+  - Nessun timeout automatico e nessuna rinuncia salvata in NVS (scelte della spec).
+  - La riga "Used by" mostra ancora "Home Assistant discovery" anche quando l'uso è solo la rimozione in coda: l'avviso nuovo spiega il caso.
+
+  ### Git
+
+  - Branch `feature/us-174-ha-cleanup-abandon`. Commit: `refactor(mqtt): ...` per l'estrazione di `mqttEffectiveUses()`, poi `feat(US-174): ...`, poi `chore(web): regenerate the embedded pages`, `docs(readme): ...` e `chore(backlog): ...`. Commit e push solo dopo conferma del maintainer.
+
+  ---
+
+  ## Strategia di test
+
+  TDD sulla logica pura in `lib/MqttCore`; gli adattatori si verificano con la build, la Web UI con Playwright e API simulate, il comportamento reale con la prova sulla scheda di test.
+
+  - **`test_mqtt_discovery`** (coda):
+    - discovery spenta con il broker giù → `cleanupPending()` vero → `abandonRemovals()` vero, poi `cleanupPending()` falso e `nextDue()` senza elementi;
+    - coda vuota → `abandonRemovals()` falso, nulla cambia;
+    - discovery attiva con rimozione da cambio di prefisso → dopo la rinuncia restano dovute le configurazioni del prefisso nuovo, nessuna rimozione;
+    - rimozione in volo: `nextDue()` → `abandonRemovals()` → `sent(item)` non rimette nulla in coda;
+    - dopo la rinuncia, riaccendere e rispegnere la discovery rimette in coda le rimozioni.
+  - **`test_mqtt_core`** (regola e riga):
+    - `mqttEffectiveUses()` con e senza rimozione in coda (refactoring: stesso risultato dell'espressione attuale);
+    - client acceso e rinuncia senza altri usi: `decideMqttRun(true, mqttEffectiveUses(0, false), true, true, false)` → `Stop`;
+    - con `MQTT_USE_LOG` o `MQTT_USE_STATE` → `None` (resta acceso); con la rimozione ancora in coda → `None` (comportamento di US-170);
+    - `mqttDiscoveryAbandonLine("admin")`.
+  - **`test_web_api`:** `status.ha_cleanup_pending` vero e falso in `mqttJson()`.
+  - **Regressione:** i test esistenti di coda, regola e JSON di US-168/169/170 restano verdi senza modifiche alle asserzioni.
+  - **Build:** le quattro schede.
+  - **Prova sulla scheda di test** (solo dopo un sì esplicito del maintainer): broker spento, stato spento → avviso, rinuncia → `/api/mqtt` con `uses: []`, `state: idle`, `ha_cleanup_pending: false` senza riavvio e la riga nel System Log; broker acceso, spegnimento della discovery o dello stato → rimozioni sul broker come prima (`mosquitto_sub -t 'homeassistant/#' -v`).
+
+  ### Test E2E — Simulazione utente
+
+  **Framework:** Playwright (`e2e/mqtt.spec.ts`: mock `newMock`/`routeMqtt`, più una route per `**/api/mqtt/ha-cleanup/abandon`).
+  **Video demo:** previsto: la Dimostrazione si vede nella Web UI (avviso, pulsante, stato fermo, nota); lo registra `archetipo-review`, non l'implementazione.
+
+  | Scenario | Flusso utente |
+  |---|---|
+  | Rinuncia senza altri usi | broker configurato, stato `error` "Broker unreachable", `uses: ["discovery"]`, `ha_cleanup_pending: true` → avviso e pulsante visibili; clic → un POST con `Content-Type: application/json`; la nota compare, l'avviso sparisce; dopo la GET il badge è Idle e "Used by" dice "none" |
+  | Rinuncia con un altro uso | come sopra con `uses: ["log", "discovery"]` → dopo la rinuncia "Used by" mostra solo Logs, l'avviso sparisce, la nota compare |
+  | Avviso solo quando serve | `connecting` con rimozione → visibile; `connected` con rimozione → nascosto; `error` senza rimozione → nascosto; `idle` → nascosto |
+  | Errore della richiesta | POST con 500 → messaggio nel risultato, pulsante di nuovo attivo, nessuna nota |
+  | Smartphone | 390×844 con avviso e poi nota: nessuno scroll orizzontale |
+
+  ---
+
+  _Piano generato con ARchetipo Planning — 2026-12-21_
+tasks:
+  - id: TASK-01
+    title: 'Refactoring: usi effettivi del client in MqttRunRule (mqttEffectiveUses)'
+    type: Impl
+    status: TODO
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** portare in logica pura la regola "gli usi accesi più la discovery finché una rimozione è in coda", oggi in `MqttConnection::uses()`, per poterla provare con `decideMqttRun()`. Refactoring puro, commit separato (ADR 0010).
+
+      **Leggi:** `lib/MqttCore/src/MqttRunRule.h`, `src/mqtt/mqtt_connection.cpp` (`uses()`), `test/test_mqtt_core/test_main.cpp` (test `test_run_rule_*`).
+
+      **Modifica:** solo `MqttRunRule.h`, `mqtt_connection.cpp` e i test di `test_mqtt_core`.
+
+      **Passi (TDD):**
+      1. Test in `test_mqtt_core`: `mqttEffectiveUses(0, false) == 0`, `mqttEffectiveUses(0, true) == MQTT_USE_DISCOVERY`, `mqttEffectiveUses(MQTT_USE_LOG, true) == (MQTT_USE_LOG | MQTT_USE_DISCOVERY)`, `mqttEffectiveUses(MQTT_USE_STATE, false) == MQTT_USE_STATE`. Registrali in `main`. Falliscono (funzione assente).
+      2. `MqttRunRule.h`: `inline uint8_t mqttEffectiveUses(uint8_t uses, bool cleanup_pending)` con un commento (US-170: la rimozione tiene acceso il client).
+      3. `MqttConnection::uses()` restituisce `mqttEffectiveUses(_uses.load(), _ha_cleanup.load())`.
+
+      **Verifica:** `pio test -e native -f test_mqtt_core` verde (PATH con `C:\msys64\ucrt64\bin`).
+
+      **Bloccanti:** nessuno.
+
+      ## File Coinvolti
+      - lib/MqttCore/src/MqttRunRule.h — funzione nuova
+      - src/mqtt/mqtt_connection.cpp — uses() la usa
+      - test/test_mqtt_core/test_main.cpp — test nuovi
+
+      ## Criteri di Completamento
+      - [ ] Nessun cambio di comportamento: test esistenti verdi senza modifiche
+      - [ ] Espressione presente in un solo punto
+  - id: TASK-02
+    title: Svuotamento della coda delle rimozioni (MqttDiscoveryQueue::abandonRemovals) e regola dopo la rinuncia
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** in logica pura, rinunciare alle rimozioni in coda senza toccare le configurazioni volute, e provare che il client si ferma senza altri usi e resta acceso con un altro uso.
+
+      **Leggi:** `lib/MqttCore/src/MqttDiscoveryQueue.h`, `test/test_mqtt_discovery/test_main.cpp` (helper `target`, `drain`, `count`, `bit`, `alwaysBits`; test `test_queue_*`), `lib/MqttCore/src/MqttRunRule.h`.
+
+      **Modifica:** `MqttDiscoveryQueue.h` e i test; nessun adattatore.
+
+      **Passi (TDD):**
+      1. Test in `test_mqtt_discovery`:
+         - `test_queue_abandon_drops_the_removals`: accesa, `drain`, spenta → `cleanupPending()` vero; `abandonRemovals()` vero; `cleanupPending()` falso; `nextDue()` falso;
+         - `test_queue_abandon_without_removals`: coda nuova e coda accesa senza rimozioni → `abandonRemovals()` falso, `published()` e configurazioni dovute invariate;
+         - `test_queue_abandon_keeps_the_wanted_configs`: accesa su `homeassistant`, `drain`, prefisso `ha` (senza drain) → `abandonRemovals()` vero; `drain` dà solo configurazioni su `ha`, nessuna rimozione;
+         - `test_queue_abandon_with_a_removal_in_flight`: spenta, `nextDue(item)` di una rimozione, `abandonRemovals()`, `sent(item)` → `cleanupPending()` falso, `nextDue()` falso;
+         - `test_queue_after_abandon_works_as_before`: dopo la rinuncia, accesa, `drain`, spenta → rimozioni di nuovo in coda.
+         Falliscono (metodo assente).
+      2. Test in `test_mqtt_core`: con il client acceso, `decideMqttRun(true, mqttEffectiveUses(0, false), true, true, false) == Stop`; con `mqttEffectiveUses(MQTT_USE_LOG, false)` e `mqttEffectiveUses(MQTT_USE_STATE, false)` → `None`; con `mqttEffectiveUses(0, true)` → `None`.
+      3. `MqttDiscoveryQueue::abandonRemovals()`: `const bool had = !_removals.empty(); _removals.clear(); return had;` con un commento (US-174: rinuncia dalla Web UI con il broker irraggiungibile; le entità forse rimaste sul broker restano). Aggiorna il commento della classe.
+
+      **Verifica:** `pio test -e native -f test_mqtt_discovery -f test_mqtt_core` verde.
+
+      **Bloccanti:** TASK-01.
+
+      ## File Coinvolti
+      - lib/MqttCore/src/MqttDiscoveryQueue.h — abandonRemovals()
+      - test/test_mqtt_discovery/test_main.cpp — test della coda
+      - test/test_mqtt_core/test_main.cpp — regola dopo la rinuncia
+
+      ## Criteri di Completamento
+      - [ ] Rinuncia con e senza rimozioni coperta dai test
+      - [ ] Configurazioni volute intatte dopo la rinuncia
+      - [ ] Regola: Stop senza altri usi, None con un altro uso
+      - [ ] Test esistenti della coda verdi senza modifiche
+  - id: TASK-03
+    title: Stato ha_cleanup_pending in /api/mqtt e riga del System Log della rinuncia
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** la Web UI sa se una rimozione è in coda; la rinuncia ha la sua riga nel System Log.
+
+      **Leggi:** `lib/MqttCore/src/MqttStatus.h`, `lib/MqttCore/src/MqttDiscoverySettings.h` (`mqttDiscoveryChangeLine`), `lib/WebApi/src/WebApiJson.cpp` (`mqttJson`, riga 1135 circa), `test/test_web_api/test_main.cpp` (helper `mqttStatus`, test con `ha_entities` alla riga 2976 circa), `test/test_mqtt_discovery/test_main.cpp` (`test_change_lines`).
+
+      **Modifica:** `MqttStatus.h`, `MqttDiscoverySettings.h`, `WebApiJson.cpp`, i test.
+
+      **Passi (TDD):**
+      1. Test in `test_web_api`: `mqttJson()` con `ha_cleanup_pending` falso → `status.ha_cleanup_pending` falso; vero → vero. Inizializza il campo nell'helper `mqttStatus`.
+      2. Test in `test_mqtt_discovery`: `mqttDiscoveryAbandonLine("admin") == "[MQTT] Home Assistant entity removal given up by 'admin'"`.
+         Falliscono.
+      3. `MqttStatus`: `bool ha_cleanup_pending; // a removal of Home Assistant entities is queued (US-174)`.
+      4. `MqttDiscoverySettings.h`: `mqttDiscoveryAbandonLine(const String& who)`.
+      5. `WebApiJson::mqttJson()`: `st["ha_cleanup_pending"] = status.ha_cleanup_pending;` dopo `ha_entities`; aggiorna il commento in `WebApiJson.h`.
+
+      **Verifica:** `pio test -e native -f test_web_api -f test_mqtt_discovery` verde.
+
+      **Bloccanti:** TASK-02.
+
+      ## File Coinvolti
+      - lib/MqttCore/src/MqttStatus.h — campo nuovo
+      - lib/MqttCore/src/MqttDiscoverySettings.h — riga della rinuncia
+      - lib/WebApi/src/WebApiJson.cpp — campo nel JSON
+      - lib/WebApi/src/WebApiJson.h — commento
+      - test/test_web_api/test_main.cpp — test del campo
+      - test/test_mqtt_discovery/test_main.cpp — test della riga
+
+      ## Criteri di Completamento
+      - [ ] `status.ha_cleanup_pending` nel JSON, vero e falso coperti
+      - [ ] Riga del System Log coperta da un test
+      - [ ] Campi esistenti di `/api/mqtt` invariati
+  - id: TASK-04
+    title: MqttConnection::abandonDiscoveryCleanup e route POST /api/mqtt/ha-cleanup/abandon
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** una richiesta autenticata svuota la coda; il task `log_out` ferma il client se non resta un altro uso. Adattatori sottili (ADR 0010, ADR 0012): test nativo non pratico per esp-mqtt e WebServer, si verifica con la build, l'e2e e la prova sulla scheda.
+
+      **Leggi:** `src/mqtt/mqtt_connection.h/.cpp` (`postDiscovery`, `discoveryCleanupPending`, `status`, `begin`, `_ha_cleanup`, ordine dei lock), `src/network/web_config_server.cpp` (route alla riga 166, `handleSetMqtt`, `requireJson`, `webUiUser`), `include/network/web_config_server.h` (righe 148-149), `lib/WebAuth/src/AuthPolicy.cpp` (route pubbliche).
+
+      **Modifica:** i quattro file sotto; nessun cambio a `handleSetMqtt`, `poll()`, `sendDiscovery()`.
+
+      **Passi:**
+      1. `MqttConnection`: `bool abandonDiscoveryCleanup();` commentato "Any task": sotto `_slot_mutex`, `const bool had = _discovery.abandonRemovals(); _ha_cleanup.store(_discovery.cleanupPending()); return had;`.
+      2. `begin()`: `_status.ha_cleanup_pending = false;`. `status()`: `s.ha_cleanup_pending = _ha_cleanup.load();` prima dei `return`.
+      3. `web_config_server.h`: `void handleAbandonMqttCleanup();`.
+      4. `web_config_server.cpp`: `server.on("/api/mqtt/ha-cleanup/abandon", HTTP_POST, guarded([this]() { handleAbandonMqttCleanup(); }));` sotto le route di `/api/mqtt`, con un commento (US-174, non pubblica in AuthPolicy). Handler: `requireJson()`; 503 `{"error":"MQTT not available"}` senza `mqtt_connection`; se `abandonDiscoveryCleanup()` è vero, `AppLogger::logNotice("INFO", "%s", mqttDiscoveryAbandonLine(who).c_str())` con `who` come in `handleSetMqtt`; risposta `200 {"success":true}` sempre.
+      5. Controlla che `AuthPolicy::isPublicRoute` non la renda pubblica (non serve modificarla).
+
+      **Verifica:** `pio run -e esp32-s3-standard` ok; `pio test -e native -f test_auth*` o la suite di `AuthPolicy` verde se esiste.
+
+      **Bloccanti:** TASK-03.
+
+      ## File Coinvolti
+      - src/mqtt/mqtt_connection.h — metodo nuovo
+      - src/mqtt/mqtt_connection.cpp — rinuncia e campo di stato
+      - include/network/web_config_server.h — handler
+      - src/network/web_config_server.cpp — route e handler
+
+      ## Criteri di Completamento
+      - [ ] Nessuna chiamata a esp-mqtt fuori dal task log_out
+      - [ ] Route protetta dal login e solo application/json
+      - [ ] 200 anche senza rimozioni in coda; riga nel System Log solo se c'era qualcosa
+      - [ ] Build esp32-s3-standard ok
+  - id: TASK-05
+    title: 'Web UI: avviso, pulsante e nota nella card Connection della scheda MQTT'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** con una rimozione in coda e il client non collegato, l'utente vede l'avviso e rinuncia con un clic; dopo, una nota spiega le entità forse rimaste sul broker.
+
+      **Leggi:** `data/www/index.html` (card Connection, `#mqtt-problem` alla riga 961 circa, `#mqtt-uses`), `data/www/bundle.js` (blocco della scheda MQTT dalla riga 1271: `renderStatus`, `apiFetch`, `MQTT_APPLY_MS`, caricamento con `mqttLoadSeq`), `data/www/bundle.css` (classi `auth-alert`, `warn`, `info`).
+
+      **Modifica:** solo i file di `data/www/` e quelli rigenerati da `embed_web.py`.
+
+      **Passi:**
+      1. HTML, sotto `#mqtt-problem`: `<div class="auth-alert warn" id="mqtt-ha-cleanup" role="note" hidden>` con l'icona come `#mqtt-problem`, testo "The board stays connected to the broker to remove the Home Assistant entities it published, but the broker cannot be reached. You can give up the removal: the board then stops connecting.", pulsante `<button type="button" class="btn ..." id="btn-mqtt-ha-abandon">Give up the removal</button>` (stessa classe dei pulsanti secondari della scheda) e `<span id="mqtt-ha-cleanup-result" role="status"></span>`. Poi `<div class="auth-alert info" id="mqtt-ha-abandoned" role="note" hidden>` con "Removal given up. Home Assistant entities that may still be on the broker stay there until you turn Home Assistant discovery on and off again with the broker reachable.".
+      2. JS in `renderStatus()`: `const cleanup = st.ha_cleanup_pending === true && (state === 'error' || state === 'connecting');` → `#mqtt-ha-cleanup` visibile solo con `cleanup`; quando diventa visibile, nascondi `#mqtt-ha-abandoned`.
+      3. JS, clic su `#btn-mqtt-ha-abandon`: disattiva il pulsante, svuota il risultato, `apiFetch('/api/mqtt/ha-cleanup/abandon', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })`; ok → nascondi l'avviso, mostra la nota, ricarica `/api/mqtt` dopo `MQTT_APPLY_MS`; errore → messaggio (`error` della risposta o "Could not give up the removal") nel risultato e pulsante attivo.
+      4. CSS solo se serve per allineare il pulsante dentro l'avviso su schermi stretti.
+      5. `python scripts/embed_web.py`.
+
+      **Verifica:** `node --check data/www/bundle.js`; e2e di TASK-06.
+
+      **Bloccanti:** TASK-04 (forma dell'API).
+
+      ## File Coinvolti
+      - data/www/index.html — avviso e nota
+      - data/www/bundle.js — visibilità, clic, POST
+      - data/www/bundle.css — eventuali ritocchi
+      - data/www/index_inlined.html — rigenerato
+      - include/network/web_assets.h — rigenerato
+
+      ## Criteri di Completamento
+      - [ ] Avviso solo con rimozione in coda e stato error o connecting
+      - [ ] POST con Content-Type application/json
+      - [ ] Nota visibile dopo la rinuncia, nascosta se l'avviso ricompare
+      - [ ] Pagine incorporate rigenerate
+  - id: TASK-06
+    title: 'E2E: avviso e rinuncia nella scheda MQTT'
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-05
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** coprire con Playwright gli scenari E2E del piano.
+
+      **Leggi:** `e2e/mqtt.spec.ts` (interfaccia `Status`, `newMock`, `routeMqtt`, `configured`, describe di US-170 alla riga 476), `e2e/support/webui.ts`.
+
+      **Modifica:** solo `e2e/mqtt.spec.ts`.
+
+      **Passi:**
+      1. `Status`: `ha_cleanup_pending?: boolean`; `newMock`: `ha_cleanup_pending: false`; `Mock`: `abandons: any[]`, `abandonStatus: number` (200).
+      2. Helper `routeAbandon(page, mock)`: `page.route('**/api/mqtt/ha-cleanup/abandon', ...)` registra richiesta e `Content-Type`; con 200 porta il mock a `ha_cleanup_pending: false`, toglie `discovery` da `uses`; senza altri usi `state: 'idle'`, `idle_reason: 'nothing_to_publish'`, `error: ''`; con un errore risponde `{ error: 'Failed' }`.
+      3. `test.describe('MQTT tab, Home Assistant cleanup (US-174)')` con gli scenari: rinuncia senza altri usi (avviso, clic, una richiesta JSON, nota, avviso nascosto, badge Idle e "Used by" none dopo la GET); rinuncia con `uses: ['log', 'discovery']` (resta Logs); visibilità (`connecting` sì, `connected` no, `error` senza rimozione no, `idle` no); errore 500 (messaggio, pulsante attivo, nessuna nota); 390×844 senza scroll orizzontale con avviso e con nota.
+      4. I test di US-168/169/170 restano verdi (si estende solo il mock).
+
+      **Verifica:** `npx playwright test e2e/mqtt.spec.ts` verde.
+
+      **Bloccanti:** TASK-05.
+
+      ## File Coinvolti
+      - e2e/mqtt.spec.ts — mock e describe nuovo
+
+      ## Criteri di Completamento
+      - [ ] Tutti gli scenari della tabella E2E coperti
+      - [ ] Test esistenti della scheda MQTT verdi
+  - id: TASK-07
+    title: 'Documentazione: README in inglese e italiano, ADR 0012'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** dire come fermare la scheda quando il broker non è raggiungibile, senza cambiare decisioni.
+
+      **Leggi:** `README.md` (voce **MQTT**, riga 356), `README.it.md` (voce parallela), `docs/adr/0012-remote-log-outputs.md` (riga `Updated` e punto della discovery di US-170).
+
+      **Modifica:** solo i tre documenti.
+
+      **Passi:**
+      1. `README.md`, voce MQTT, dopo "turning it off, or turning the UPS state off, removes them.": "While the removal waits for a broker that cannot be reached, the MQTT tab offers to give it up: the board stops connecting at once, and the entities left on the broker stay there until you turn the discovery on and off again with the broker reachable." (testo finale a scelta, stesso contenuto).
+      2. `README.it.md`: la stessa frase tradotta nella voce parallela.
+      3. ADR 0012: nel punto della discovery, la rinuncia dalla Web UI (US-174) accanto al limite al riavvio; riga `Updated` con la data e "no decision changed".
+
+      **Verifica:** frontmatter OKF dell'ADR intatto; README allineati sezione per sezione.
+
+      **Bloccanti:** TASK-04.
+
+      ## File Coinvolti
+      - README.md — voce MQTT
+      - README.it.md — voce MQTT tradotta
+      - docs/adr/0012-remote-log-outputs.md — rinuncia dalla Web UI
+
+      ## Criteri di Completamento
+      - [ ] README EN e IT allineati
+      - [ ] Nessuna decisione ADR cambiata
+  - id: TASK-08
+    title: 'Verifica completa: suite native, Python, e2e, build delle quattro schede'
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-06
+      - TASK-07
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** tutto verde prima della prova e della review.
+
+      **Leggi:** `AGENTS.md` (Build and test).
+
+      **Modifica:** nessun sorgente; solo note in `docs/tracking/specs/US-174.md` (non versionato).
+
+      **Passi:**
+      1. `pio test -e native` (PATH con `C:\msys64\ucrt64\bin`), mai in parallelo con una build.
+      2. `python -m unittest discover -s scripts/tests`.
+      3. `npm run e2e`.
+      4. Build in sequenza: `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`; dimensione del `firmware.bin` S3 annotata nel tracking.
+      5. `git diff --numstat`: nessun sorgente con `-	-`.
+
+      **Verifica:** tutte le suite verdi, quattro build riuscite.
+
+      **Bloccanti:** TASK-06, TASK-07.
+
+      ## File Coinvolti
+      - docs/tracking/specs/US-174.md — esiti e dimensione (non versionato)
+
+      ## Criteri di Completamento
+      - [ ] Suite native, Python ed e2e verdi
+      - [ ] Quattro build ok
+      - [ ] Nessun file diventato binario
+  - id: TASK-09
+    title: 'Prova sulla scheda di test: rinuncia con il broker spento e rimozione con il broker acceso'
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-08
+    body: |-
+      ## Descrizione
+
+      **Obiettivo:** verificare sulla scheda reale il criterio "Prova sulla scheda di test". Solo dopo un sì esplicito del maintainer (vale per questa prova); azioni fisiche a carico del maintainer.
+
+      **Leggi:** `docs/test-results/US-170/README.md` (procedura del broker di prova), `docs/tracking/issues/issue-69.md` (prova del 2026-12-20); credenziali OTA e Web UI dal file JSON locale, mai stampate.
+
+      **Modifica:** nessun sorgente; esiti in `docs/test-results/US-174/README.md` e nel tracking.
+
+      **Passi:**
+      1. OTA della build di TASK-08 sulla scheda S3.
+      2. Broker di prova acceso: stato e discovery accesi, poi spegnimento dello stato → `mosquitto_sub -t 'homeassistant/#' -v` mostra i payload vuoti retained come in US-170; `/api/mqtt` torna a `uses: []` e `idle`.
+      3. Riaccensione di stato e discovery, broker fermato: spegnimento dello stato → `/api/mqtt` con `uses: ["discovery"]`, stato `error`, `ha_cleanup_pending: true`; avviso nella scheda MQTT.
+      4. Clic su "Give up the removal" → nota; entro pochi secondi `/api/mqtt` con `uses: []`, `state: idle`, `ha_cleanup_pending: false`, uptime che non riparte; riga `[MQTT] Home Assistant entity removal given up by ...` nel System Log.
+      5. Lascia la scheda come chiede il maintainer; broker fermato.
+
+      **Verifica:** esiti con orari annotati; screenshot dell'avviso e della nota.
+
+      **Bloccanti:** TASK-08; consenso esplicito del maintainer.
+
+      ## File Coinvolti
+      - docs/test-results/US-174/README.md — esiti della prova
+      - docs/tracking/specs/US-174.md — cronologia (non versionato)
+
+      ## Criteri di Completamento
+      - [ ] Con il broker spento: avviso, rinuncia, uses [] e idle senza riavvio
+      - [ ] Con il broker acceso: rimozione delle entità come prima
+      - [ ] Esiti annotati
