@@ -35,6 +35,12 @@ inline bool mqttRestartNeedsWait(bool running, bool connected) {
     return running && connected;
 }
 
+// The uses switched on, plus the discovery while a removal of Home Assistant entities is
+// queued (US-170): switching the last use off does not stop the client before they go out
+inline uint8_t mqttEffectiveUses(uint8_t uses, bool cleanup_pending) {
+    return (uint8_t)(uses | (cleanup_pending ? MQTT_USE_DISCOVERY : 0));
+}
+
 inline MqttRunAction decideMqttRun(bool configured, uint8_t uses, bool network_up, bool running,
                                    bool settings_changed, bool restarting = false) {
     if (restarting) return running ? MqttRunAction::Stop : MqttRunAction::None;

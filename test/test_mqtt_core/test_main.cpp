@@ -210,6 +210,13 @@ void test_run_rule_never_starts_once_a_restart_is_announced(void) {
     TEST_ASSERT_TRUE(decideMqttRun(true, MQTT_USE_LOG, true, false, true, true) == MqttRunAction::None);
 }
 
+void test_effective_uses_add_the_discovery_while_a_removal_is_queued(void) {
+    TEST_ASSERT_EQUAL(0, mqttEffectiveUses(0, false));
+    TEST_ASSERT_EQUAL(MQTT_USE_DISCOVERY, mqttEffectiveUses(0, true));
+    TEST_ASSERT_EQUAL(MQTT_USE_LOG | MQTT_USE_DISCOVERY, mqttEffectiveUses(MQTT_USE_LOG, true));
+    TEST_ASSERT_EQUAL(MQTT_USE_STATE, mqttEffectiveUses(MQTT_USE_STATE, false));
+}
+
 void test_restart_waits_only_for_an_open_session(void) {
     // running, connected: without a session nobody hears offline, and esp-mqtt may sit in its
     // reconnect pause for seconds (field test: +2.6 s with the broker down)
@@ -605,6 +612,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_run_rule_restarts_on_a_change);
     RUN_TEST(test_run_rule_stops_before_a_restart);
     RUN_TEST(test_run_rule_never_starts_once_a_restart_is_announced);
+    RUN_TEST(test_effective_uses_add_the_discovery_while_a_removal_is_queued);
     RUN_TEST(test_restart_waits_only_for_an_open_session);
     RUN_TEST(test_idle_reasons);
     RUN_TEST(test_status_names);
