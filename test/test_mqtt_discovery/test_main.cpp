@@ -79,6 +79,11 @@ void test_change_lines(void) {
     TEST_ASSERT_EQUAL_STRING("", mqttDiscoveryChangeLine(on, on, "admin").c_str());
 }
 
+void test_abandon_line(void) {
+    TEST_ASSERT_EQUAL_STRING("[MQTT] Home Assistant entity removal given up by 'admin'",
+                             mqttDiscoveryAbandonLine("admin").c_str());
+}
+
 // ---------------------------------------------------------------- table
 
 void test_table_has_the_sensors_of_the_spec(void) {
@@ -491,6 +496,81 @@ void test_queue_prefix_back_and_forth(void) {
     TEST_ASSERT_FALSE(q.cleanupPending());
 }
 
+// US-174: the removals given up from the Web UI while the broker cannot be reached
+
+void test_queue_abandon_drops_the_removals(void) {
+    MqttDiscoveryQueue q;
+    q.want(target(true, "homeassistant", alwaysBits()));
+    drain(q);
+    q.want(target(false, "homeassistant", 0));
+    TEST_ASSERT_TRUE(q.cleanupPending());
+    TEST_ASSERT_TRUE(q.abandonRemovals());
+    TEST_ASSERT_FALSE(q.cleanupPending());
+    MqttDiscoveryItem item;
+    TEST_ASSERT_FALSE(q.nextDue(0, item));
+}
+
+void test_queue_abandon_without_removals(void) {
+    MqttDiscoveryQueue empty;
+    TEST_ASSERT_FALSE(empty.abandonRemovals());
+    MqttDiscoveryItem item;
+    TEST_ASSERT_FALSE(empty.nextDue(0, item));
+
+    MqttDiscoveryQueue q;
+    q.want(target(true, "homeassistant", alwaysBits()));
+    drain(q);
+    TEST_ASSERT_FALSE(q.abandonRemovals());
+    TEST_ASSERT_EQUAL(3, (int)q.published());
+    TEST_ASSERT_EQUAL(0, (int)drain(q).size());
+    q.reconnected();
+    TEST_ASSERT_EQUAL(3, (int)count(drain(q), false, "homeassistant"));
+}
+
+void test_queue_abandon_keeps_the_wanted_configs(void) {
+    MqttDiscoveryQueue q;
+    q.want(target(true, "homeassistant", alwaysBits()));
+    drain(q);
+    q.want(target(true, "ha", alwaysBits()));
+    TEST_ASSERT_TRUE(q.abandonRemovals());
+    std::vector<Sent> s = drain(q);
+    TEST_ASSERT_EQUAL(0, (int)count(s, true, "homeassistant"));
+    TEST_ASSERT_EQUAL(3, (int)count(s, false, "ha"));
+    TEST_ASSERT_EQUAL(3, (int)s.size());
+    TEST_ASSERT_FALSE(q.cleanupPending());
+}
+
+void test_queue_abandon_with_a_removal_in_flight(void) {
+    MqttDiscoveryQueue q;
+    q.want(target(true, "homeassistant", alwaysBits()));
+    drain(q);
+    q.want(target(false, "homeassistant", 0));
+    MqttDiscoveryItem item;
+    TEST_ASSERT_TRUE(q.nextDue(0, item));
+    TEST_ASSERT_TRUE(item.remove);
+    TEST_ASSERT_TRUE(q.abandonRemovals());
+    // Handed to esp-mqtt before the request: its answer queues nothing again
+    q.sent(item);
+    TEST_ASSERT_FALSE(q.cleanupPending());
+    q.refused(item, 0);
+    TEST_ASSERT_FALSE(q.cleanupPending());
+    TEST_ASSERT_FALSE(q.nextDue(5000, item));
+}
+
+void test_queue_after_abandon_works_as_before(void) {
+    MqttDiscoveryQueue q;
+    q.want(target(true, "homeassistant", alwaysBits()));
+    drain(q);
+    q.want(target(false, "homeassistant", 0));
+    q.abandonRemovals();
+    // On and off again with the broker reachable: the entities go away
+    q.want(target(true, "homeassistant", alwaysBits()));
+    TEST_ASSERT_EQUAL(3, (int)count(drain(q), false, "homeassistant"));
+    q.want(target(false, "homeassistant", 0));
+    TEST_ASSERT_TRUE(q.cleanupPending());
+    TEST_ASSERT_EQUAL(3, (int)count(drain(q), true, "homeassistant"));
+    TEST_ASSERT_FALSE(q.cleanupPending());
+}
+
 // ---------------------------------------------------------------- planner
 
 static MqttDiscoverySettings discoveryOn(const char* prefix = "homeassistant") {
@@ -598,6 +678,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_prefix_rules_follow_the_base_topic);
     RUN_TEST(test_sanitize_restores_the_default_prefix);
     RUN_TEST(test_change_lines);
+    RUN_TEST(test_abandon_line);
     RUN_TEST(test_table_has_the_sensors_of_the_spec);
     RUN_TEST(test_mask_only_the_variables_the_ups_exposes);
     RUN_TEST(test_device_uses_device_then_ups_names);
@@ -626,6 +707,11 @@ int main(int argc, char** argv) {
     RUN_TEST(test_queue_removal_in_flight_then_back_on);
     RUN_TEST(test_queue_entity_back_before_its_removal);
     RUN_TEST(test_queue_prefix_back_and_forth);
+    RUN_TEST(test_queue_abandon_drops_the_removals);
+    RUN_TEST(test_queue_abandon_without_removals);
+    RUN_TEST(test_queue_abandon_keeps_the_wanted_configs);
+    RUN_TEST(test_queue_abandon_with_a_removal_in_flight);
+    RUN_TEST(test_queue_after_abandon_works_as_before);
     RUN_TEST(test_planner_posts_once_the_variables_are_known);
     RUN_TEST(test_planner_needs_the_ups_state);
     RUN_TEST(test_planner_prefix_change);

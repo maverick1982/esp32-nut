@@ -39,6 +39,8 @@ interface Status {
   state_vars?: number;
   // US-170: entities published under the current prefix
   ha_entities?: number;
+  // US-174: a removal of Home Assistant entities waits for the broker
+  ha_cleanup_pending?: boolean;
 }
 
 interface Mock {
@@ -64,6 +66,7 @@ function newMock(): Mock {
       state: 'idle', idle_reason: 'not_configured', broker: '', client_id: 'ESP32-S3-A1B2C3',
       published: 0, failed: 0, error: '', uses: [],
       state_last_s: null, ups_available: true, state_status: '', state_vars: 0, ha_entities: 0,
+      ha_cleanup_pending: false,
     },
     posts: [],
     answers: [],
@@ -601,5 +604,168 @@ test.describe('MQTT tab, Home Assistant discovery (US-170)', () => {
     await expect(page.locator('#mqtt-ha-prefix')).toBeVisible();
     const spill = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(spill).toBeLessThanOrEqual(0);
+  });
+});
+
+test.describe('MQTT tab, giving up the Home Assistant entity removal (US-174)', () => {
+  let mock: Mock;
+  // Requests to POST /api/mqtt/ha-cleanup/abandon, with their content type
+  let abandons: { contentType: string; body: string }[];
+  let abandonStatus: number;
+
+  test.beforeEach(async ({ page }) => {
+    await serveIndex(page);
+    mock = newMock();
+    abandons = [];
+    abandonStatus = 200;
+    await routeMqtt(page, mock);
+    await page.route('**/api/mqtt/ha-cleanup/abandon', async route => {
+      const req = route.request();
+      if (req.method() !== 'POST') return route.fallback();
+      abandons.push({ contentType: req.headers()['content-type'] || '', body: req.postData() || '' });
+      if (abandonStatus !== 200) return route.fulfill({ status: abandonStatus, json: { error: 'Failed to give up' } });
+      // The firmware empties the queue; the log task stops the client unless another use is on
+      const uses = mock.status.uses.filter(u => u !== 'discovery');
+      mock.status = uses.length > 0
+        ? { ...mock.status, uses, ha_cleanup_pending: false }
+        : { ...mock.status, uses, ha_cleanup_pending: false, state: 'idle', idle_reason: 'nothing_to_publish', error: '' };
+      return route.fulfill({ json: { success: true } });
+    });
+  });
+
+  // UPS state just turned off with the broker down: the removal keeps the client trying
+  function waiting(state: State = 'error', uses: string[] = ['discovery']): void {
+    configured(mock);
+    mock.mqtt = { ...mock.mqtt, ha_discovery: true };
+    mock.status = { ...mock.status, state, idle_reason: '', uses, ha_cleanup_pending: true,
+      error: state === 'error' ? 'Broker unreachable' : '' };
+  }
+
+  test('gives up the removal: the client stops and the note says what is left', async ({ page }) => {
+    waiting();
+    await openMqtt(page);
+    await expect(page.locator('#mqtt-ha-cleanup')).toBeVisible();
+    await expect(page.locator('#mqtt-ha-cleanup')).toContainText('remove the Home Assistant entities');
+    await expect(page.locator('#mqtt-ha-abandoned')).toBeHidden();
+    await expect(page.locator('#mqtt-uses-list')).toContainText('Home Assistant discovery');
+
+    await page.click('#btn-mqtt-ha-abandon');
+
+    await expect(page.locator('#mqtt-ha-abandoned')).toBeVisible();
+    await expect(page.locator('#mqtt-ha-abandoned')).toContainText(
+      'stay there until you turn Home Assistant discovery on and off again with the broker reachable');
+    await expect(page.locator('#mqtt-ha-cleanup')).toBeHidden();
+    expect(abandons).toHaveLength(1);
+    expect(abandons[0].contentType).toContain('application/json');
+    await expect(page.locator('#mqtt-badge')).toContainText('Idle');
+    await expect(page.locator('#mqtt-badge-sub')).toHaveText('nothing to publish');
+    await expect(page.locator('#mqtt-uses-list')).toHaveText('none');
+    await expect(page.locator('#mqtt-problem')).toBeHidden();
+    // The broker settings are not touched
+    expect(mock.posts).toEqual([]);
+  });
+
+  test('the client takes seconds to stop: the page reads the state again until idle', async ({ page }) => {
+    await page.clock.install();
+    waiting();
+    // Idle at the fourth read after the request: more than the read right after it, the one at
+    // 1.5 s and the 10 s refresh would give within the 6.5 s below
+    let stopAfterReads = 4;
+    await openMqtt(page);
+    // Field test: with the broker down the client stops 6-16 s after the request
+    await page.unroute('**/api/mqtt/ha-cleanup/abandon');
+    await page.route('**/api/mqtt/ha-cleanup/abandon', async route => {
+      abandons.push({ contentType: route.request().headers()['content-type'] || '', body: route.request().postData() || '' });
+      mock.status = { ...mock.status, uses: [], ha_cleanup_pending: false };
+      return route.fulfill({ json: { success: true } });
+    });
+    await page.route('**/api/mqtt', async route => {
+      if (route.request().method() === 'GET' && mock.status.uses.length === 0 && mock.status.state === 'error') {
+        if (--stopAfterReads <= 0) mock.status = { ...mock.status, state: 'idle', idle_reason: 'nothing_to_publish', error: '' };
+      }
+      return route.fallback();
+    });
+    await page.click('#btn-mqtt-ha-abandon');
+    await expect(page.locator('#mqtt-ha-abandoned')).toBeVisible();
+    await expect(page.locator('#mqtt-badge')).toContainText('Error');
+    const before = mock.answers.length;
+    // Well before the 10 s refresh
+    await page.clock.runFor(6_500);
+    await expect(page.locator('#mqtt-badge')).toContainText('Idle');
+    await expect(page.locator('#mqtt-badge-sub')).toHaveText('nothing to publish');
+    // Once idle, no more extra reads until the 10 s refresh
+    const reads = mock.answers.length;
+    expect(reads).toBeGreaterThan(before);
+    await page.clock.runFor(3_000);
+    expect(mock.answers.length).toBe(reads);
+  });
+
+  test('another use keeps the client on after giving up', async ({ page }) => {
+    waiting('error', ['log', 'discovery']);
+    await openMqtt(page);
+    await page.click('#btn-mqtt-ha-abandon');
+    await expect(page.locator('#mqtt-ha-abandoned')).toBeVisible();
+    await expect(page.locator('#mqtt-ha-cleanup')).toBeHidden();
+    await expect(page.locator('#mqtt-uses-list')).toContainText('Logs');
+    await expect(page.locator('#mqtt-uses-list')).not.toContainText('Home Assistant discovery');
+    await expect(page.locator('#mqtt-badge')).toContainText('Error');
+  });
+
+  test('shown while connecting with a removal queued', async ({ page }) => {
+    waiting('connecting');
+    await openMqtt(page);
+    await expect(page.locator('#mqtt-ha-cleanup')).toBeVisible();
+  });
+
+  const hidden: { name: string; state: State; pending: boolean }[] = [
+    { name: 'connected with a removal queued', state: 'connected', pending: true },
+    { name: 'error without a removal', state: 'error', pending: false },
+    { name: 'idle', state: 'idle', pending: false },
+  ];
+  for (const h of hidden) {
+    test(`not shown: ${h.name}`, async ({ page }) => {
+      waiting(h.state);
+      mock.status = { ...mock.status, ha_cleanup_pending: h.pending,
+        idle_reason: h.state === 'idle' ? 'nothing_to_publish' : '' };
+      await openMqtt(page);
+      await expect(page.locator('#mqtt-badge')).toBeVisible();
+      await expect(page.locator('#mqtt-ha-cleanup')).toBeHidden();
+      await expect(page.locator('#mqtt-ha-abandoned')).toBeHidden();
+    });
+  }
+
+  test('the warning goes away by itself once the removal reaches the broker', async ({ page }) => {
+    await page.clock.install();
+    waiting('connecting');
+    await openMqtt(page);
+    await expect(page.locator('#mqtt-ha-cleanup')).toBeVisible();
+    mock.status = { ...mock.status, state: 'connected', ha_cleanup_pending: false };
+    await page.clock.runFor(10_000);
+    await expect(page.locator('#mqtt-ha-cleanup')).toBeHidden();
+    await expect(page.locator('#mqtt-ha-abandoned')).toBeHidden();
+  });
+
+  test('a failed request: message, button again, no note', async ({ page }) => {
+    waiting();
+    abandonStatus = 500;
+    await openMqtt(page);
+    await page.click('#btn-mqtt-ha-abandon');
+    await expect(page.locator('#mqtt-ha-cleanup-result')).toHaveText('Could not give up the removal: Failed to give up');
+    await expect(page.locator('#btn-mqtt-ha-abandon')).toBeEnabled();
+    await expect(page.locator('#mqtt-ha-cleanup')).toBeVisible();
+    await expect(page.locator('#mqtt-ha-abandoned')).toBeHidden();
+  });
+
+  test('usable at 390 px: warning and note without horizontal scroll', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    waiting();
+    await openMqtt(page);
+    const spill = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    await page.locator('#mqtt-ha-cleanup').scrollIntoViewIfNeeded();
+    await expect(page.locator('#btn-mqtt-ha-abandon')).toBeVisible();
+    expect(await spill()).toBeLessThanOrEqual(0);
+    await page.click('#btn-mqtt-ha-abandon');
+    await expect(page.locator('#mqtt-ha-abandoned')).toBeVisible();
+    expect(await spill()).toBeLessThanOrEqual(0);
   });
 });

@@ -51,4 +51,9 @@ inline String mqttDiscoveryChangeLine(const MqttDiscoverySettings& old_s, const 
     return String("");
 }
 
+// Notice line of the removals given up from the Web UI (US-174)
+inline String mqttDiscoveryAbandonLine(const String& who) {
+    return String("[MQTT] Home Assistant entity removal given up by '") + who + "'";
+}
+
 #endif  // MQTT_DISCOVERY_SETTINGS_H

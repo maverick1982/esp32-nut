@@ -165,6 +165,8 @@ void WebConfigServer::begin(bool isAPMode) {
     // the broker password
     server.on("/api/mqtt", HTTP_GET, guarded([this]() { handleGetMqtt(); }));
     server.on("/api/mqtt", HTTP_POST, guarded([this]() { handleSetMqtt(); }));
+    // US-174: give up the removals of the Home Assistant entities; not public either
+    server.on("/api/mqtt/ha-cleanup/abandon", HTTP_POST, guarded([this]() { handleAbandonMqttCleanup(); }));
     server.on("/api/time", HTTP_GET, guarded([this]() { handleGetTime(); }));
     server.on("/api/time", HTTP_POST, guarded([this]() { handleSetTime(); }));
     server.on("/api/logs", HTTP_GET, guarded([this]() { handleLogs(); }));
@@ -963,6 +965,22 @@ void WebConfigServer::handleSetMqtt() {
     if (used && log_dispatcher && !log_dispatcher->start()) {
         server.send(503, "application/json", "{\"error\":\"Not enough memory to start the MQTT client\"}");
         return;
+    }
+    server.send(200, "application/json", "{\"success\":true}");
+}
+
+void WebConfigServer::handleAbandonMqttCleanup() {
+    if (!requireJson()) return;
+    if (!mqtt_connection) {
+        server.send(503, "application/json", "{\"error\":\"MQTT not available\"}");
+        return;
+    }
+    // The log task stops the client in its next poll, unless another use is on. Nothing
+    // queued: nothing changes, and the answer is the same
+    if (mqtt_connection->abandonDiscoveryCleanup()) {
+        String who = webUiUser();
+        if (who.length() == 0) who = "Web UI";
+        AppLogger::logNotice("INFO", "%s", mqttDiscoveryAbandonLine(who).c_str());
     }
     server.send(200, "application/json", "{\"success\":true}");
 }

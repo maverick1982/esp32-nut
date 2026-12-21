@@ -1279,6 +1279,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const MQTT_RESULT_MS = 4000;
         // The firmware applies the new broker within a second: state read again after it
         const MQTT_APPLY_MS = 1500;
+        // US-174: after giving up the removal, the state every 2 s until the client stops
+        const MQTT_STOP_POLL_MS = 2000;
+        const MQTT_STOP_WAIT_MS = 20000;
         const MQTT_FIELDS = ['f-mqtt-host', 'f-mqtt-port', 'f-mqtt-username', 'f-mqtt-password', 'f-mqtt-base-topic'];
         // "field" of a 400 {"error","field"} of the API
         const MQTT_ERROR_FIELD = {
@@ -1403,6 +1406,14 @@ document.addEventListener('DOMContentLoaded', () => {
             problem.hidden = !text;
             problem.className = 'auth-alert' + (state === 'connecting' ? ' warn' : '');
             M('mqtt-problem-text').textContent = text;
+
+            // US-174: a removal of Home Assistant entities waits for a broker that cannot be reached
+            const cleanup = st.ha_cleanup_pending === true && (state === 'error' || state === 'connecting');
+            if (cleanup && M('mqtt-ha-cleanup').hidden) {
+                M('mqtt-ha-abandoned').hidden = true;
+                M('mqtt-ha-cleanup-result').textContent = '';
+            }
+            M('mqtt-ha-cleanup').hidden = !cleanup;
 
             const list = M('mqtt-uses-list');
             list.textContent = '';
@@ -1825,6 +1836,62 @@ document.addEventListener('DOMContentLoaded', () => {
             clearResult();
         }
 
+        // US-174: give up the removal of the Home Assistant entities. Not saved by the board: the
+        // note stays until the page is reloaded or a new removal waits for the broker
+        async function abandonCleanup() {
+            const btn = M('btn-mqtt-ha-abandon');
+            const out = M('mqtt-ha-cleanup-result');
+            if (btn.disabled) return;
+            btn.disabled = true;
+            out.textContent = '';
+            out.className = 'cmd-result';
+            let ok = false;
+            let message = null;
+            try {
+                const res = await apiFetch('/api/mqtt/ha-cleanup/abandon', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: '{}'
+                });
+                let json = null;
+                try { json = await res.json(); } catch (x) { json = null; }
+                ok = res.status === 200 && !!json && json.success === true;
+                if (!ok) {
+                    message = json && typeof json.error === 'string' && json.error !== ''
+                        ? json.error : `Failed (HTTP ${res.status})`;
+                }
+            } catch (x) {
+                console.error('MQTT cleanup give-up error:', x);
+                message = 'Network error';
+            }
+            btn.disabled = false;
+            if (sessionExpired) return;
+            if (!ok) {
+                out.className = 'cmd-result error';
+                out.textContent = `Could not give up the removal: ${message}`;
+                return;
+            }
+            M('mqtt-ha-cleanup').hidden = true;
+            M('mqtt-ha-abandoned').hidden = false;
+            // A newer read discards a refresh sent before the request
+            await loadMqtt(true);
+            waitForStop(Date.now());
+        }
+
+        // With the broker down the client stops seconds after the request (field test: 6-16 s,
+        // esp-mqtt waits for its reconnect pause): the state again until idle, within a limit.
+        // Another use keeps the client on: nothing to wait for
+        function waitForStop(started) {
+            const st = (mqtt && mqtt.status) || {};
+            const uses = Array.isArray(st.uses) ? st.uses : [];
+            if (st.state === 'idle' || uses.length > 0 || Date.now() - started >= MQTT_STOP_WAIT_MS) return;
+            setTimeout(async () => {
+                if (sessionExpired) return;
+                await loadMqtt(true);
+                waitForStop(started);
+            }, MQTT_STOP_POLL_MS);
+        }
+
         ['mqtt-host', 'mqtt-base-topic'].forEach(id => M(id).addEventListener('input', () => { updateCounters(); edited(); }));
         ['mqtt-port', 'mqtt-username', 'mqtt-password'].forEach(id => M(id).addEventListener('input', edited));
         M('mqtt-form').addEventListener('submit', saveMqtt);
@@ -1837,6 +1904,7 @@ document.addEventListener('DOMContentLoaded', () => {
         M('mqtt-ha-prefix').addEventListener('input', () => { updateHaTopic(); stateEdited(); });
         M('mqtt-state-interval').addEventListener('input', stateEdited);
         M('mqtt-state-form').addEventListener('submit', saveState);
+        M('btn-mqtt-ha-abandon').addEventListener('click', abandonCleanup);
 
         M('toggle-mqtt-password').addEventListener('click', () => {
             const input = M('mqtt-password');

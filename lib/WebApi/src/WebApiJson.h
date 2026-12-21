@@ -323,7 +323,8 @@ public:
     // state_status,state_vars},"limits":{host_max,topic_max,user_max,password_max,
     // state_interval_min,state_interval_max}}. state_last_s is null before the first state
     // (US-169). US-170: mqtt.ha_discovery, ha_prefix, default_ha_prefix, status.ha_entities,
-    // "discovery" in uses, limits.ha_prefix_max. Never the password
+    // "discovery" in uses, limits.ha_prefix_max. US-174: status.ha_cleanup_pending, a removal
+    // of Home Assistant entities is queued. Never the password
     static String mqttJson(const MqttSettings& settings, const String& default_base, const MqttStatus& status,
                            const MqttStateView& state);
     // POST /api/mqtt {"mqtt":{host,port,username,password,base_topic,remove_password,

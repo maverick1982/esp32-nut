@@ -22,6 +22,7 @@ void MqttConnection::begin(const AppNetworkManager* network) {
     _status.uses = 0;
     _status.state_published_ms = 0;
     _status.ha_entities = 0;
+    _status.ha_cleanup_pending = false;
 }
 
 void MqttConnection::configure(const MqttSettings& settings) {
@@ -40,6 +41,7 @@ MqttStatus MqttConnection::status() const {
         configured = mqttConfigured(_latest);
     }
     s.uses = uses();
+    s.ha_cleanup_pending = _ha_cleanup.load();
     s.client_id = _network ? _network->deviceId() : String("");
     if (_running.load()) {
         s.idle_reason = MqttIdleReason::None;
@@ -99,6 +101,14 @@ void MqttConnection::postDiscovery(const MqttDiscoveryTarget& target, const Mqtt
     _ha_device = device;
     _discovery.want(target);
     _ha_cleanup.store(_discovery.cleanupPending());
+}
+
+bool MqttConnection::abandonDiscoveryCleanup() {
+    // No esp-mqtt call: poll() sees the uses drop and stops the client (MqttRunRule.h)
+    std::lock_guard<std::mutex> lock(_slot_mutex);
+    const bool had = _discovery.abandonRemovals();
+    _ha_cleanup.store(_discovery.cleanupPending());
+    return had;
 }
 
 void MqttConnection::sendDiscovery(uint32_t now) {

@@ -966,6 +966,32 @@
                                     <span id="mqtt-problem-text"></span>
                                 </div>
 
+                                <!-- US-174: removal of the Home Assistant entities waiting for a broker that
+                                     cannot be reached (error or connecting), with the button to give it up -->
+                                <div class="auth-alert warn rlog-note" id="mqtt-ha-cleanup" role="note" hidden>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <path d="M12 8v4M12 16h.01" />
+                                    </svg>
+                                    <span>The board stays connected to the broker to remove the Home Assistant
+                                        entities it published, but the broker cannot be reached. You can give up the
+                                        removal: the board then stops connecting within a few seconds.
+                                        <span class="cmd-result" id="mqtt-ha-cleanup-result" aria-live="polite"></span>
+                                    </span>
+                                    <button type="button" class="btn btn-outline" id="btn-mqtt-ha-abandon">Give up the
+                                        removal</button>
+                                </div>
+                                <!-- After giving it up: the entities that may be left on the broker -->
+                                <div class="auth-alert info" id="mqtt-ha-abandoned" role="note" hidden>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10" />
+                                        <path d="M12 16v-4M12 8h.01" />
+                                    </svg>
+                                    <span>Removal given up. Home Assistant entities that may still be on the broker stay
+                                        there until you turn Home Assistant discovery on and off again with the broker
+                                        reachable.</span>
+                                </div>
+
                                 <!-- Uses of the shared client, each with a link to where it is switched on -->
                                 <p class="mqtt-uses" id="mqtt-uses">
                                     <span class="mqtt-uses-label">Used by</span>

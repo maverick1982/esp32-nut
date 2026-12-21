@@ -217,6 +217,18 @@ void test_effective_uses_add_the_discovery_while_a_removal_is_queued(void) {
     TEST_ASSERT_EQUAL(MQTT_USE_STATE, mqttEffectiveUses(MQTT_USE_STATE, false));
 }
 
+void test_run_rule_after_giving_up_the_removals(void) {
+    // US-174: the client runs, the removal queue was just emptied
+    // configured, uses, network_up, running, settings_changed
+    TEST_ASSERT_TRUE(decideMqttRun(true, mqttEffectiveUses(0, false), true, true, false) == MqttRunAction::Stop);
+    TEST_ASSERT_TRUE(decideMqttRun(true, mqttEffectiveUses(0, false), false, true, false) == MqttRunAction::Stop);
+    // Another use keeps it running
+    TEST_ASSERT_TRUE(decideMqttRun(true, mqttEffectiveUses(MQTT_USE_LOG, false), true, true, false) == MqttRunAction::None);
+    TEST_ASSERT_TRUE(decideMqttRun(true, mqttEffectiveUses(MQTT_USE_STATE, false), true, true, false) == MqttRunAction::None);
+    // Not given up: the removal keeps it running (US-170)
+    TEST_ASSERT_TRUE(decideMqttRun(true, mqttEffectiveUses(0, true), true, true, false) == MqttRunAction::None);
+}
+
 void test_restart_waits_only_for_an_open_session(void) {
     // running, connected: without a session nobody hears offline, and esp-mqtt may sit in its
     // reconnect pause for seconds (field test: +2.6 s with the broker down)
@@ -613,6 +625,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_run_rule_stops_before_a_restart);
     RUN_TEST(test_run_rule_never_starts_once_a_restart_is_announced);
     RUN_TEST(test_effective_uses_add_the_discovery_while_a_removal_is_queued);
+    RUN_TEST(test_run_rule_after_giving_up_the_removals);
     RUN_TEST(test_restart_waits_only_for_an_open_session);
     RUN_TEST(test_idle_reasons);
     RUN_TEST(test_status_names);
