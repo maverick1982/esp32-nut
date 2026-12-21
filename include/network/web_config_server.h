@@ -147,6 +147,7 @@ private:
     String mqttDefaultBase() const;
     void handleGetMqtt();
     void handleSetMqtt();
+    void handleAbandonMqttCleanup();
     // MQTT part of GET /api/logging; false when the MQTT module is not wired
     bool mqttLogView(MqttLogView& view);
     TimeSettingsStore* time_store = nullptr;

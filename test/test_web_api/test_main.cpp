@@ -2751,6 +2751,7 @@ static MqttStatus mqttStatus(MqttState state) {
     st.error = "";
     st.uses = MQTT_USE_LOG;
     st.ha_entities = 0;
+    st.ha_cleanup_pending = false;
     return st;
 }
 
@@ -2992,6 +2993,19 @@ void test_mqtt_json_discovery(void) {
     TEST_ASSERT_EQUAL(2, uses.size());
     TEST_ASSERT_EQUAL_STRING("state", uses[0].as<const char*>());
     TEST_ASSERT_EQUAL_STRING("discovery", uses[1].as<const char*>());
+}
+
+// US-174: a removal of Home Assistant entities waits for the broker
+void test_mqtt_json_cleanup_pending(void) {
+    MqttStatus status = mqttStatus(MqttState::Error);
+    JsonDocument doc;
+    deserializeJson(doc, WebApiJson::mqttJson(mqttSaved(), MQTT_BASE, status, mqttStateOff()).c_str());
+    TEST_ASSERT_TRUE(doc["status"]["ha_cleanup_pending"].is<bool>());
+    TEST_ASSERT_FALSE(doc["status"]["ha_cleanup_pending"].as<bool>());
+
+    status.ha_cleanup_pending = true;
+    deserializeJson(doc, WebApiJson::mqttJson(mqttSaved(), MQTT_BASE, status, mqttStateOff()).c_str());
+    TEST_ASSERT_TRUE(doc["status"]["ha_cleanup_pending"].as<bool>());
 }
 
 static int checkDiscovery(const char* json, const MqttDiscoverySettings& cur, MqttDiscoverySettings& next, String& out) {
@@ -3721,6 +3735,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_mqtt_body_ups_state_alone);
     RUN_TEST(test_mqtt_body_ups_state_errors);
     RUN_TEST(test_mqtt_json_discovery);
+    RUN_TEST(test_mqtt_json_cleanup_pending);
     RUN_TEST(test_mqtt_body_discovery);
     RUN_TEST(test_mqtt_body_discovery_errors);
     RUN_TEST(test_remote_log_json_with_mqtt);

@@ -20,7 +20,8 @@ class AppNetworkManager;
  * (the System Log, the UPS state of US-169 and the Home Assistant discovery of US-170); the
  * decisions are in MqttCore (native tests).
  *
- * Tasks. configure(), status(), setUse(), post(), clearSlots() and postDiscovery() may be called from any
+ * Tasks. configure(), status(), setUse(), post(), clearSlots(), postDiscovery() and
+ * abandonDiscoveryCleanup() may be called from any
  * task, the web server and the UPS state publisher (loopTask) included: they only store
  * values under a mutex or in atomics. poll(), publish() and publishNow() belong to one
  * owner task, the log task in this version, because starting, stopping and reconfiguring
@@ -67,6 +68,10 @@ public:
     void postDiscovery(const MqttDiscoveryTarget& target, const MqttDiscoveryDevice& device);
     // Any task: removals of Home Assistant entities still to send (the owner task must run)
     bool discoveryCleanupPending() const { return _ha_cleanup.load(); }
+    // Any task (US-174): the user gives up the removals still to send, the broker being
+    // unreachable. The owner task stops the client in its next poll() unless another use is on.
+    // true when a removal was queued
+    bool abandonDiscoveryCleanup();
 
     // Owner task
     void poll(uint32_t now);

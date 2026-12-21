@@ -1161,6 +1161,7 @@ String WebApiJson::mqttJson(const MqttSettings& settings, const String& default_
     if (status.uses & MQTT_USE_STATE) uses.add("state");
     if (status.uses & MQTT_USE_DISCOVERY) uses.add("discovery");
     st["ha_entities"] = status.ha_entities;
+    st["ha_cleanup_pending"] = status.ha_cleanup_pending;
     if (state.has_last) {
         st["state_last_s"] = state.last_s;
     } else {

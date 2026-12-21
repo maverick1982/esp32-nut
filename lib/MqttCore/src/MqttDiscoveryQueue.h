@@ -14,8 +14,8 @@
  * device changes (revision). What was published and is no longer wanted is removed with an
  * empty retained payload: an entity whose variable left, every entity under the old prefix
  * after a change of prefix, every entity when the discovery goes off. Removals stay due
- * across reconnections until sent. A config handed to esp-mqtt does not clear a newer one
- * posted meanwhile (generation per entity, never reset).
+ * across reconnections until sent, or until the user gives them up (US-174). A config handed
+ * to esp-mqtt does not clear a newer one posted meanwhile (generation per entity, never reset).
  */
 struct MqttDiscoveryTarget {
     bool active;        // discovery on and UPS state on
@@ -128,6 +128,16 @@ public:
 
     // A removal is still due: the client must not stop yet
     bool cleanupPending() const { return !_removals.empty(); }
+
+    // US-174: the user gives the removals up (Web UI, broker not reachable). The wanted configs
+    // stay; the entities left on the broker stay there until the discovery goes on and off
+    // again. A removal already handed to esp-mqtt queues nothing again (sent(), refused()).
+    // true when a removal was queued
+    bool abandonRemovals() {
+        const bool had = !_removals.empty();
+        _removals.clear();
+        return had;
+    }
 
     // Entities whose config went out under the current prefix
     uint8_t published() const {
