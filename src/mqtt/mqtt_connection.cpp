@@ -91,7 +91,7 @@ void MqttConnection::forgetStatePublished() {
 }
 
 uint8_t MqttConnection::uses() const {
-    return (uint8_t)(_uses.load() | (_ha_cleanup.load() ? MQTT_USE_DISCOVERY : 0));
+    return mqttEffectiveUses(_uses.load(), _ha_cleanup.load());
 }
 
 void MqttConnection::postDiscovery(const MqttDiscoveryTarget& target, const MqttDiscoveryDevice& device) {
