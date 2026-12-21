@@ -123,7 +123,7 @@ tasks:
   - id: TASK-01
     title: 'Refactoring: usi effettivi del client in MqttRunRule (mqttEffectiveUses)'
     type: Impl
-    status: TODO
+    status: DONE
     body: |-
       ## Descrizione
 
@@ -150,10 +150,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Nessun cambio di comportamento: test esistenti verdi senza modifiche
       - [ ] Espressione presente in un solo punto
+    ref: TASK-01
   - id: TASK-02
     title: Svuotamento della coda delle rimozioni (MqttDiscoveryQueue::abandonRemovals) e regola dopo la rinuncia
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-01
     body: |-
@@ -190,10 +191,11 @@ tasks:
       - [ ] Configurazioni volute intatte dopo la rinuncia
       - [ ] Regola: Stop senza altri usi, None con un altro uso
       - [ ] Test esistenti della coda verdi senza modifiche
+    ref: TASK-02
   - id: TASK-03
     title: Stato ha_cleanup_pending in /api/mqtt e riga del System Log della rinuncia
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-02
     body: |-
@@ -229,10 +231,11 @@ tasks:
       - [ ] `status.ha_cleanup_pending` nel JSON, vero e falso coperti
       - [ ] Riga del System Log coperta da un test
       - [ ] Campi esistenti di `/api/mqtt` invariati
+    ref: TASK-03
   - id: TASK-04
     title: MqttConnection::abandonDiscoveryCleanup e route POST /api/mqtt/ha-cleanup/abandon
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
     body: |-
@@ -266,10 +269,11 @@ tasks:
       - [ ] Route protetta dal login e solo application/json
       - [ ] 200 anche senza rimozioni in coda; riga nel System Log solo se c'era qualcosa
       - [ ] Build esp32-s3-standard ok
+    ref: TASK-04
   - id: TASK-05
     title: 'Web UI: avviso, pulsante e nota nella card Connection della scheda MQTT'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-04
     body: |-
@@ -304,10 +308,11 @@ tasks:
       - [ ] POST con Content-Type application/json
       - [ ] Nota visibile dopo la rinuncia, nascosta se l'avviso ricompare
       - [ ] Pagine incorporate rigenerate
+    ref: TASK-05
   - id: TASK-06
     title: 'E2E: avviso e rinuncia nella scheda MQTT'
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-05
     body: |-
@@ -335,10 +340,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Tutti gli scenari della tabella E2E coperti
       - [ ] Test esistenti della scheda MQTT verdi
+    ref: TASK-06
   - id: TASK-07
     title: 'Documentazione: README in inglese e italiano, ADR 0012'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-04
     body: |-
@@ -367,10 +373,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] README EN e IT allineati
       - [ ] Nessuna decisione ADR cambiata
+    ref: TASK-07
   - id: TASK-08
     title: 'Verifica completa: suite native, Python, e2e, build delle quattro schede'
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-06
       - TASK-07
@@ -401,10 +408,11 @@ tasks:
       - [ ] Suite native, Python ed e2e verdi
       - [ ] Quattro build ok
       - [ ] Nessun file diventato binario
+    ref: TASK-08
   - id: TASK-09
     title: 'Prova sulla scheda di test: rinuncia con il broker spento e rimozione con il broker acceso'
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-08
     body: |-
@@ -435,3 +443,4 @@ tasks:
       - [ ] Con il broker spento: avviso, rinuncia, uses [] e idle senza riavvio
       - [ ] Con il broker acceso: rimozione delle entità come prima
       - [ ] Esiti annotati
+    ref: TASK-09
