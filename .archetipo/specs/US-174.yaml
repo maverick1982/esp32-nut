@@ -1,0 +1,45 @@
+schema: archetipo/spec/v2
+code: US-174
+title: Rinuncia alla rimozione delle entità di Home Assistant quando il broker MQTT non è raggiungibile
+epic:
+  code: EP-002
+  title: Connettività di Rete e Configurazione
+priority: MEDIUM
+points: 3
+status: TODO
+body: |
+  #### US-174: Rinuncia alla rimozione delle entità di Home Assistant quando il broker MQTT non è raggiungibile
+
+  **Epic:** EP-002 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente che spegne MQTT mentre il broker non è raggiungibile,
+  voglio poter rinunciare dalla pagina MQTT alla rimozione delle entità di Home Assistant,
+  in modo che la scheda smetta di collegarsi al broker senza doverla riavviare.
+
+  **Contesto**
+  - Fatto (prova del maintainer del 2026-12-20, `docs/tracking/issues/issue-69.md`): con "Publish UPS state" o "Home Assistant discovery" spenti, la scheda mette in coda la rimozione delle entità volute o pubblicate (`MqttDiscoveryQueue`, `cleanupPending()`) e tiene il client acceso finché non escono (US-170). Con il broker irraggiungibile il client ritenta senza fine: `/api/mqtt` mostra `uses: ["discovery"]` e stato `error`.
+  - Fatto: oggi non c'è modo di fermarlo dalla Web UI. Il broker non si può togliere (host vuoto rifiutato) e cambiare host non svuota la coda. Solo un riavvio libera la coda, che sta in RAM.
+
+  **Dimostrazione**
+  Con il broker spento, l'utente spegne "Publish UPS state" nella scheda MQTT. La pagina dice che la rimozione delle entità di Home Assistant aspetta il broker e mostra un pulsante per rinunciarvi. Premendolo, la pagina mostra la scheda MQTT ferma (nessun uso attivo) e una nota sulle entità che potrebbero essere rimaste sul broker. `/api/mqtt` riporta `uses: []` e stato `idle`, senza riavviare la scheda.
+
+  **Criteri di Accettazione**
+  - [ ] **Stato in `/api/mqtt`:** lo stato dice se una rimozione delle entità di Home Assistant è in coda.
+  - [ ] **Avviso nella scheda MQTT:** compare solo quando c'è una rimozione in coda e il client non è collegato al broker (stato `error` o `connecting`). Dice che la scheda resta collegata al broker per rimuovere le entità e offre il pulsante per rinunciare. Con il broker raggiungibile, o senza rimozioni in coda, l'avviso non c'è.
+  - [ ] **Rinuncia:** una richiesta autenticata svuota la coda delle rimozioni.
+    - Se non resta nessun altro uso (log, stato dell'UPS), il client si ferma come con tutti gli usi spenti (`MqttRunRule`), senza riavvio della scheda.
+    - Se resta un altro uso, il client resta acceso per quell'uso.
+    - Senza rimozioni in coda la richiesta non cambia nulla e risponde con successo.
+  - [ ] **Nota dopo la rinuncia:** la pagina dice che le entità di Home Assistant eventualmente rimaste sul broker restano finché non si riaccende e rispegne la discovery con il broker raggiungibile. La scheda non salva la rinuncia: dopo un riavvio non c'è nulla in coda, come oggi.
+  - [ ] **Regressione:** con il broker raggiungibile lo spegnimento della discovery o dello stato rimuove ancora le entità come in US-170; la stringa e i topic pubblicati non cambiano.
+  - [ ] **Documentazione:** il punto MQTT del README dice come fermare la scheda quando il broker non è raggiungibile, e `README.it.md` lo riporta in parallelo.
+  - [ ] **Test e build:**
+    - test nativi per lo svuotamento della coda e per la regola di avvio e arresto del client dopo la rinuncia, con e senza altri usi;
+    - e2e per la scheda MQTT: avviso visibile solo con rimozione in coda e client non collegato, pulsante, nota dopo la rinuncia;
+    - build di tutte le schede ok.
+  - [ ] **Prova sulla scheda di test** con il broker spento: spegnimento dello stato, avviso, rinuncia, `uses: []` e stato `idle` senza riavvio; con il broker acceso, rimozione delle entità come prima.
+history:
+  - status: TODO
+    at: "2026-12-20T18:53:34Z"
