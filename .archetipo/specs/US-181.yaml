@@ -1,0 +1,49 @@
+schema: archetipo/spec/v2
+code: US-181
+title: Numero di serie dell'UPS oscurato nella diagnostica USB (#225)
+epic:
+  code: EP-001
+  title: Gestione USB Host
+priority: MEDIUM
+points: 2
+status: TODO
+body: |
+  #### US-181: Numero di serie dell'UPS oscurato nella diagnostica USB (#225)
+
+  **Epic:** EP-001 | **Priorità:** MEDIUM | **Punti:** 2 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente che allega la diagnostica USB a una issue pubblica,
+  voglio che il numero di serie del mio UPS sia già oscurato nel file scaricato,
+  così da non pubblicarlo per sbaglio e non dover modificare il file a mano.
+
+  **Contesto**
+  - Segnalazione: discussion #225. L'utente ha pubblicato `usb_diagnostics.json` con il numero di serie e lo ha tolto dopo il nostro avviso.
+  - Negli export raccolti finora il seriale è in chiaro in `serial_number` e, di solito, in `expected_ups_data` (`ups.serial`, a volte `device.serial`).
+  - Dal codice può comparire anche in `serial.serial_number` (adattatore USB seriale), nelle variabili `unmapped.*serialnumber` e negli scambi grezzi `qx.exchanges`: `QID` di voltronic e `I` di megatec restituiscono il seriale, scritto in `answer_text` e `answer_hex`.
+  - Il System Log è a posto: 8 seriali noti cercati in 63 file di log e di testo raccolti, nessuna occorrenza.
+
+  **Dimostrazione**
+  Dopo l'implementazione, con un UPS collegato l'utente scarica la diagnostica USB dalla pagina System Logs, cerca il numero di serie nel file e non lo trova: al suo posto ci sono delle `X`. Nella dashboard e con `upsc` il valore di `ups.serial` è ancora quello vero.
+
+  **Criteri di Accettazione**
+  - [ ] **Campi con il seriale:** in `serial_number`, `serial.serial_number` e in ogni variabile di `expected_ups_data` che contiene un numero di serie, ogni carattere del valore è sostituito da `X`; la lunghezza resta la stessa.
+  - [ ] **Dati grezzi:** gli stessi valori sono sostituiti, byte per byte e con la stessa lunghezza, anche negli scambi Q* (testo ed esadecimale, coerenti tra loro), nella risposta della lettura di stringa fallita (`qx`) e nei dati dei report. Il resto dei byte non cambia.
+  - [ ] **Comandi che chiedono il seriale:** la risposta a `QID` è oscurata anche quando il seriale non è diventato una variabile (risposta non valida o variabile non ancora letta). Restano leggibili la lunghezza e la struttura della risposta, che servono nell'analisi.
+  - [ ] **Valori non significativi:** un seriale vuoto, di soli spazi o di soli zeri resta com'è, perché serve a capire il comportamento dell'UPS (US-087, US-097).
+  - [ ] **Nessuna sostituzione sbagliata:** un seriale troppo corto per essere riconosciuto con sicurezza (soglia da fissare in pianificazione) viene oscurato nei campi con il nome del seriale, ma non cercato nei dati grezzi.
+  - [ ] **Sempre attivo:** vale per ogni download, dalla pagina e dall'API, senza opzioni. Il file resta un JSON valido con gli stessi campi di prima.
+  - [ ] **Resto invariato:** il server NUT, la dashboard, `/api/ups-vars`, MQTT e il riconoscimento dello stesso UPS dopo una riconnessione usano ancora il seriale vero.
+  - [ ] **Test:** la regola sta in un'unità senza hardware (ADR 0010) con test nativi per: HID, Q* megatec e voltronic, adattatore USB seriale, seriale vuoto, di zeri e corto. Un export senza seriale resta identico byte per byte a quello di oggi.
+  - [ ] **Moduli delle issue:** quelli che chiedono `usb_diagnostics.json` dicono che il seriale è oscurato dalla versione che contiene la modifica, e che nelle versioni precedenti va tolto a mano. Nessuna modifica ai README.
+
+  **Assunzioni**
+  - Per la diagnostica non serve mai il valore vero del seriale. Si perde solo la possibilità di riconoscere due export dello stesso UPS.
+  - Memoria: la sostituzione avviene durante la scrittura o sulla copia dei dati già creata per l'export, senza una seconda copia del file.
+
+  **Fuori ambito**
+  Registrazioni di sessione APC Microlink (#222): l'autenticazione dipende dal seriale, quindi oscurarlo le renderebbe inutilizzabili per il replay; vanno trattate a parte, con US-178 e US-179. Fuori anche altri dati del file (produttore, modello, versione del firmware), gli export già pubblicati e un'opzione per disattivare l'oscuramento.
+history:
+  - status: TODO
+    at: "2026-12-23T13:07:15Z"
