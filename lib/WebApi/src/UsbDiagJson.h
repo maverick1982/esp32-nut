@@ -21,6 +21,8 @@
 // device, its interfaces and endpoints, the open result and the byte counters.
 // US-156 adds the "memory" object after "serial" and before "scenarios", only when mem is
 // given: heap figures and failed allocations, with the keys of WebApiJson::memDiagJson().
+// It writes the snapshot as it is: the caller masks the UPS serial number first, with
+// maskSerialNumbers() (US-181).
 // Lo verifica test/test_usb_diag_json.
 class UsbDiagJson {
 public:

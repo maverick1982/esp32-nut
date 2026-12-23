@@ -1,6 +1,7 @@
 #include "WebApiJson.h"
 #include "ChunkWriter.h"
 #include "UsbDiagJson.h"
+#include "UsbDiagMask.h"
 #include "LedApiJson.h"
 #include "AuthPolicy.h"
 #include "AuthService.h"
@@ -189,6 +190,7 @@ void WebConfigServer::begin(bool isAPMode) {
         // API classica e non chunkWrite(): sendContent() usa il chunked solo con HTTP/1.1
         UsbDiagSnapshot snap;
         usb_ups->snapshotUSBDiagnostics(snap);
+        maskSerialNumbers(snap); // the file ends up in public issues (US-181)
         // Heap figures and failed allocations (US-156), the same as in /api/system-status
         MemDiagData mem;
         MemDiag::snapshot(mem);

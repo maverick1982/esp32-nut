@@ -62,6 +62,7 @@ body:
       label: USB Diagnostics File
       description: |
         If the issue is related to USB recognition or telemetry, go to the **System Logs** tab in the Web UI, click **"Export USB Diagnostics"**, and upload the downloaded .json file here.
+        From v1.25.0 the UPS serial number is masked in this file. With an earlier version, remove it by hand before uploading.
       placeholder: "Drag and drop the exported JSON file here..."
     validations:
       required: false
