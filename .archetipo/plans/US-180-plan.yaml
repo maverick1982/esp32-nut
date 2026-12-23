@@ -1,0 +1,346 @@
+schema: archetipo/plan/v2
+spec_code: US-180
+body: |-
+  ## Soluzione tecnica
+
+  Il pin dei dati del LED diventa un'impostazione della scheda (`BoardSettings::led_pin`), con le regole nel profilo e la decisione in un'unità senza hardware. Tutto il resto del firmware continua a leggere `BoardConfig::led`, che da ora è quello **effettivo**: profilo → pin scelto dall'utente → W5500 attivo.
+
+  **Regole nel profilo (nessuna tabella doppia)**
+  - `LedConfig` riceve `bool user_pin`: il pin si può impostare. `true` solo in `esp32s3_devkit.cpp`; `false` in Nano e P4.
+  - `ReservedGpio` riceve `bool led_warning`: il GPIO resta vietato al W5500, ma è ammesso per il LED con un avviso. `true` solo per 33-37. Le altre righe (19-20, 22-25, 26-32, 43-44), `gpio_max` e `strapping` valgono già per tutti e due.
+  - Il codice comune non controlla mai quale scheda è (ADR 0010 §3).
+
+  **Unità pura `include/board/led_pin.h`**
+  - `ledConfigFor(profilo, pin)`: con il pin del profilo restituisce il LED del profilo (48 e 38), con un altro `{pin, -1}`. Quindi il GPIO 38 si pilota solo con il pin predefinito, e può essere scelto come pin dei dati.
+  - `boardWithLedPin(profilo, pin)`: copia del profilo con il LED scelto. Si passa poi a `boardWithEthSpi()`, che resta com'è: `led_pins`, avvisi e conflitti del W5500 seguono così il pin impostato.
+  - `checkLedPin(profilo, pin, messaggio)`: esistenza del GPIO, vietati, pin non impostabile.
+  - `ledPinWarning(...)`: testo per 33-37 e per i pin di strapping.
+  - `ledPinEthConflict(profilo, pin, eth)`: GPIO in comune con un W5500 attivo, compreso il 38 quando si torna al 48.
+
+  **API**
+  - `GET /api/board`: `led` non cambia. Si aggiunge `led_pin`, solo se il profilo lo permette: `{gpio, default, gpio_max, reserved:[{first,last,reason}], warn:[{first,last,reason}], strapping:[...], conflict}`. `conflict` c'è solo quando un W5500 attivo tiene spento il LED.
+  - `led_pin` è separato da `led` perché con un conflitto `led` è assente (US-171) ma il campo deve restare raggiungibile.
+  - `POST /api/board`: `led_pin` intero, controllato da una funzione separata, `checkLedPinBody()`. Così `checkBoardSettingsBody()` non cambia firma. Errori 400 con il motivo. Mai `restart`. Nessun salvataggio parziale: si salva solo se passano tutti e due i controlli.
+
+  **Cambio a caldo: `DiagnosticLED::setPins(pin, power_pin)`**
+  1. spegne il LED sul pin vecchio (`show()` con il nero);
+  2. rilascia come ingresso il pin di alimentazione vecchio, se non è più usato;
+  3. porta alto quello nuovo, se c'è;
+  4. chiama `setPin()`, e `begin()` se il LED non era partito;
+  5. ridisegna con `applyOutput()`.
+
+  Stato, colori, luminosità, accensione e modalità notte non si azzerano, a differenza di `begin()`. Web server e LED girano nello stesso `loop()`, quindi non serve un blocco.
+
+  **Fatti letti nei sorgenti (2026-12-23)**
+  - Adafruit_NeoPixel 1.15.5: `setPin()` mette il pin vecchio in ingresso, e il `pinMode()` del core stacca il canale RMT. `espShow()` ne inizializza uno nuovo sul pin nuovo.
+  - Se `rmtInit()` fallisce, `espShow()` esce senza rilasciare il suo mutex: da lì ogni `show()` aspetta 50 ms e il LED non funziona fino al riavvio. Per questo il controllo dei GPIO deve venire **prima** di `setPins()`.
+  - PSRAM: la spec dice che l'immagine non la usa, ma non è esatto. Le librerie precompilate hanno `CONFIG_SPIRAM=y` in modalità **quad** (`CONFIG_SPIRAM_MODE_OCT` non impostato, CS sul GPIO 26). L'immagine standard non è compilata per la PSRAM ottale, che è quella collegata ai GPIO 33-37.
+
+  **Da verificare, non ancora provato**
+  - Che un LED sui GPIO 33-37 non blocchi l'avvio su un modulo con PSRAM ottale. Se lo blocca, quei GPIO si rifiutano su quei moduli, prima di dare la build ai tester (PDR 0002 D4).
+  - Che l'ordine dei colori della AtomS3 Lite sia GRB come sulla DevKit. Lo dice il test dei colori all'avvio, sulla scheda di mapuo.
+
+  **Pagina web:** una riga "LED pin" nella sezione Status LED con campo numerico, "Apply" e "Use default (48)", avviso mentre si scrive e link alla tabella nel README. Con un conflitto la sezione mostra solo questa riga e il motivo. È un'aggiunta a una sezione esistente: nessun mockup.
+
+  **Decisioni di architettura:** rispetta ADR 0010 (regole nel profilo, logica pura con test, adattatori sottili) e PDR 0002 D7 (nessun elenco di schede nel firmware). Aggiorna PDR 0002 D4. Nessun nuovo ADR, nessuna nuova dipendenza.
+
+  ## Strategia di test
+
+  - **Test nativi prima del codice** per profilo, regole, impostazioni, JSON e corpo della richiesta. I test esistenti di US-171 restano validi senza modifiche.
+  - **E2E (Playwright, già presente, API simulate):**
+    - l'utente scrive 35, vede l'avviso, applica e legge l'esito senza conto alla rovescia;
+    - scrive 27 e vede il rifiuto della scheda, con il valore precedente ancora attivo;
+    - torna al predefinito;
+    - con un conflitto W5500 vede solo la riga del pin e il motivo, e scegliendo un pin libero ricompaiono LED e personalizzazione;
+    - una scheda senza `led_pin` non mostra la riga;
+    - nessuno scorrimento orizzontale a 375 px.
+  - **Non coperto da test automatici:** `setPins()` (RMT e GPIO) e il salvataggio in NVS. Si verificano sulla scheda di prova, con il consenso del maintainer, e poi da mapuo.
+  - **Regressione:** suite nativa intera, `native-arduino-nano-esp32`, e2e, build delle quattro schede.
+  - Il video dimostrativo non mostrerebbe il LED: decide la review.
+tasks:
+  - id: TASK-01
+    title: 'Test: regole del pin del LED nel profilo e nell''unità pura'
+    type: Test
+    status: TODO
+    body: |-
+      ## Descrizione
+      Scrivere prima i test delle regole descritte nella soluzione tecnica.
+
+      ## File Coinvolti
+      - test/test_led_pin/test_main.cpp — nuova suite
+      - test/test_board_profile/test_main.cpp — S3: `user_pin` vero, avviso solo su 33-37
+      - test/test_arduino_nano_profile/test_main.cpp — Nano: `user_pin` falso
+
+      ## Passi
+      1. Leggere `include/board/board.h`, `include/board/eth_spi_settings.h` e `test/test_eth_spi_settings/test_main.cpp` per lo stile.
+      2. Vietati, con messaggio che contiene il motivo: 19, 20, 22, 25, 26, 27, 32, 43, 44, 49, -5.
+      3. Ammessi senza avviso: 1, 21, 38, 47, 48. Con avviso: 33, 35, 37 (PSRAM ottale) e 0, 3, 45, 46 (strapping).
+      4. `ledConfigFor`: 48 → {48, 38}; 35 → {35, -1}; 38 → {38, -1}.
+      5. W5500: LED 35 e W5500 su 48 → LED presente; LED 35 e W5500 su 35 → LED assente e conflitto 35; ritorno al 48 con W5500 su 38 → conflitto 38; W5500 spento → nessun conflitto.
+      6. Le regole del W5500 per 33-37 restano: test esistenti invariati.
+      7. Profilo con `user_pin` falso: ogni pin diverso dal predefinito è rifiutato.
+
+      ## Verifica
+      `pio test -e native -f test_led_pin` (con `C:\msys64\ucrt64\bin` nel PATH). Deve fallire perché mancano header e campi.
+
+      ## Criteri di Completamento
+      - [ ] I casi sopra sono scritti
+      - [ ] La suite fallisce per il motivo atteso
+
+      ## Blocchi
+      Nessuno previsto.
+  - id: TASK-02
+    title: Regole nel profilo e unità pura led_pin.h
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      Aggiungere i due campi al profilo e le funzioni pure.
+
+      ## File Coinvolti
+      - include/board/board.h — `LedConfig::user_pin`, `ReservedGpio::led_warning`, commenti
+      - include/board/led_pin.h — nuovo
+      - src/board/esp32s3_devkit.cpp — `{ 48, 38, true }`, 33-37 con `led_warning`
+      - src/board/arduino_nano_esp32.cpp, src/board/esp32p4_eth.cpp — `user_pin` falso esplicito
+
+      ## Passi
+      1. Aggiungere i campi in coda alle rispettive struct, così le inizializzazioni esistenti restano valide.
+      2. Scrivere in `led_pin.h` le funzioni elencate nella soluzione tecnica, riusando `isStrappingGpio()` e le funzioni di `eth_spi_settings.h`.
+      3. Non modificare `checkEthSpiSettings()` né `boardWithEthSpi()`.
+
+      ## Verifica
+      `pio test -e native -f test_led_pin` (con `C:\msys64\ucrt64\bin` nel PATH). Poi le suite `test_board_profile` e `test_eth_spi_settings`, e `pio test -e native-arduino-nano-esp32`.
+
+      ## Criteri di Completamento
+      - [ ] Le suite passano
+      - [ ] Nessun controllo sul nome della scheda nel codice comune
+
+      ## Blocchi
+      Nessuno previsto.
+  - id: TASK-03
+    title: 'Impostazione led_pin: predefinito, controllo e NVS'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      Aggiungere il pin alle impostazioni della scheda, partendo dai test.
+
+      ## File Coinvolti
+      - test/test_board_settings/test_main.cpp — predefinito 48, 35 mantenuto, 27 e 99 riportati a 48, Nano sempre -1
+      - include/board/board_settings.h — campo `led_pin`, `defaultsFor()`, `sanitize()`
+      - src/core/board_settings_store.cpp, src/core/board_settings_store.h — chiave `led_pin`, riga WARN
+
+      ## Passi
+      1. Scrivere i test e vederli fallire.
+      2. Aggiungere `int8_t led_pin`; il predefinito è `b.led.pin`; `sanitize()` usa `checkLedPin()`.
+      3. Nello store leggere e scrivere la chiave con `getChar`/`putChar`. Se `sanitize()` cambia il pin letto, scrivere una riga WARN nel System Log con il valore scartato e quello usato.
+      4. Chi aggiorna non ha la chiave: vale il predefinito.
+
+      ## Verifica
+      `pio test -e native -f test_board_settings` (con `C:\msys64\ucrt64\bin` nel PATH).
+
+      ## Criteri di Completamento
+      - [ ] Test verdi
+      - [ ] Un valore non valido torna al predefinito con una riga WARN
+
+      ## Blocchi
+      Nessuno previsto.
+  - id: TASK-04
+    title: 'API /api/board: lettura e controllo di led_pin'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      Esporre il pin e controllare la richiesta, partendo dai test.
+
+      ## File Coinvolti
+      - test/test_web_api/test_main.cpp — nuovi casi, esistenti invariati
+      - lib/WebApi/src/WebApiJson.h — `BoardLedPinInfo`, `checkLedPinBody()`, commenti dell'API
+      - lib/WebApi/src/WebApiJson.cpp — implementazione
+
+      ## Passi
+      1. Aggiungere a `boardSettingsJson()` un parametro facoltativo `const BoardLedPinInfo*` (profilo e impostazioni del W5500), come già fatto con `BoardQxInfo`.
+      2. Test del JSON: S3 predefinita, S3 con 35, conflitto (`led` assente, `led_pin.conflict` presente), scheda con `user_pin` falso (`led_pin` assente).
+      3. Test di `ethSpiJson()` e `checkEthSpiBody()` con `boardWithLedPin(board(), 35)`: `led_pins` è [35], nessun avviso LED per il 48, avviso assente anche per il 38.
+      4. `checkLedPinBody()`: campo assente → 0 e nessuna modifica. Rifiutare `true`, 2.5, "35", null e i numeri fuori da `int8_t` senza troncarli.
+      5. 400 con il motivo per GPIO vietati, per un GPIO del W5500 attivo e per le schede senza pin impostabile.
+
+      ## Verifica
+      `pio test -e native -f test_web_api` (con `C:\msys64\ucrt64\bin` nel PATH).
+
+      ## Criteri di Completamento
+      - [ ] Test verdi
+      - [ ] I test di US-094 e US-171 passano senza modifiche
+
+      ## Blocchi
+      Nessuno previsto.
+  - id: TASK-05
+    title: 'DiagnosticLED::setPins: cambio del pin a scheda accesa'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      Cambiare pin senza perdere stato e impostazioni, nell'ordine della soluzione tecnica.
+
+      ## File Coinvolti
+      - lib/DiagnosticLED/src/DiagnosticLED.h
+      - lib/DiagnosticLED/src/DiagnosticLED.cpp
+
+      ## Passi
+      1. Ricordare il pin di alimentazione in uso in un nuovo membro.
+      2. Estrarre da `begin()` la parte che alimenta il LED, per non duplicarla.
+      3. Scrivere `setPins()`. Non fa nulla se i pin sono già quelli; funziona anche se il LED non era partito all'avvio.
+      4. Non modificare i disegni degli stati.
+
+      ## Verifica
+      `pio run -e esp32-s3-standard`. Un test prima non è possibile: RMT e GPIO esistono solo sulla scheda. La prova è nel TASK-09.
+
+      ## Criteri di Completamento
+      - [ ] Compila
+      - [ ] `begin()` si comporta come prima
+      - [ ] Il pin vecchio e quello di alimentazione vengono rilasciati
+
+      ## Blocchi
+      Nessuno previsto.
+  - id: TASK-06
+    title: Collegamento in main e nel web server
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-03
+      - TASK-04
+      - TASK-05
+    body: |-
+      ## Descrizione
+      Usare il pin impostato all'avvio e applicarlo al salvataggio.
+
+      ## File Coinvolti
+      - src/core/main.cpp — caricare `board_settings` prima del LED
+      - src/network/web_config_server.cpp — GET e POST di `/api/board`, `/api/network/eth`
+      - include/network/web_config_server.h — profilo con il LED scelto accanto a `board_in_use`
+
+      ## Passi
+      1. All'avvio: `boardWithLedPin()`, poi `boardWithEthSpi()`. La riga INFO del conflitto resta com'è.
+      2. Nel web server ricalcolare `board_in_use` in un solo metodo privato, chiamato da `setBoardSettings()`, `setEthSpi()` e dopo il salvataggio del pin.
+      3. Passare a `ethSpiJson()` e `checkEthSpiBody()` il profilo con il LED scelto, invece di `board()`.
+      4. Nel POST: i due controlli, un solo salvataggio, poi `setPins()` con i pin di `board_in_use` e una riga INFO con pin vecchio, pin nuovo e utente.
+      5. Se il salvataggio fallisce non cambiare il LED.
+
+      ## Verifica
+      Build delle quattro schede e suite nativa intera.
+
+      ## Criteri di Completamento
+      - [ ] Il cambio non riavvia la scheda
+      - [ ] L'anteprima del LED funziona dopo aver risolto un conflitto
+      - [ ] Nessuna modifica del comportamento con il pin predefinito
+
+      ## Blocchi
+      Nessuno previsto.
+  - id: TASK-07
+    title: 'Pagina Board Settings: riga LED pin'
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      Aggiungere la riga alla sezione Status LED, partendo dai test e2e.
+
+      ## File Coinvolti
+      - e2e/board-settings.spec.ts — scenari della strategia di test
+      - e2e/eth-spi.spec.ts — nota del LED con `led_pins` [35]
+      - data/www/index.html — riga, avviso, errore, link
+      - data/www/bundle.js — rendering, avvisi, invio
+      - data/www/bundle.css — solo se le classi esistenti non bastano
+
+      ## Passi
+      1. Scrivere i test e2e e vederli fallire.
+      2. Riusare `pin-input`, `board-row`, `auth-alert` e `postBoard()`. Gli avvisi si calcolano da `warn` e `strapping` del GET, non da numeri scritti nella pagina.
+      3. "Apply" attivo solo se il valore è cambiato; "Use default" nascosto quando è già in uso.
+      4. Con `led` assente e `led_pin` presente mostrare solo la riga del pin con il motivo, nascondendo LED e luminosità.
+      5. Dopo un salvataggio riuscito rileggere `/api/board`, così ricompare anche la personalizzazione.
+      6. Dire nella pagina che il cambio è immediato e che un pin sbagliato lascia solo il LED spento. "Locate" aiuta a provarlo.
+      7. Link a `https://github.com/maverick1982/esp32-nut#known-led-pins`.
+      8. Eseguire `python scripts/embed_web.py`.
+
+      ## Verifica
+      `npm run e2e`.
+
+      ## Criteri di Completamento
+      - [ ] Tutti gli scenari e2e passano
+      - [ ] Nessun conto alla rovescia dopo il cambio
+      - [ ] Pagine incorporate rigenerate
+
+      ## Blocchi
+      Nessuno previsto.
+  - id: TASK-08
+    title: README, tabella dei pin noti e PDR 0002
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-07
+    body: |-
+      ## Descrizione
+      Documentare l'impostazione, in parallelo nelle due lingue.
+
+      ## File Coinvolti
+      - README.md, README.it.md — funzione, tabella, testi sui pin 48 e 38
+      - docs/pdr/0002-supporto-multi-scheda-esp32-p4-ethernet.md — aggiornamento datato di D4
+
+      ## Passi
+      1. Aggiungere il titolo "Known LED pins" in entrambi i README, con lo stesso ancoraggio usato dalla pagina. Nel README italiano mettere un'ancora HTML con quel nome.
+      2. Tabella: scheda, GPIO, fonte, stato della prova. DevKitC-1: 48, provata. AtomS3 Lite: 35, fonte `variants/m5stack_atoms3/pins_arduino.h` di arduino-esp32, "not tested yet" fino alla conferma di mapuo.
+      3. Nota AtomS3 Lite: la Eaton Ellipse PRO 1600 non fornisce i 5 V, serve un cavo OTG sdoppiato con caricatore (#225).
+      4. Aggiornare il testo del W5500: i pin del LED sono quelli impostati, e la pagina Board tiene visibile la riga del pin.
+      5. In D4 registrare che il pin del LED è un'impostazione dove il profilo lo permette, e perché un errore non chiude fuori l'utente.
+
+      ## Verifica
+      Rilettura affiancata dei due README; controllo del link dalla pagina.
+
+      ## Criteri di Completamento
+      - [ ] README paralleli sezione per sezione
+      - [ ] Nessun pin senza fonte
+      - [ ] PDR aggiornato
+
+      ## Blocchi
+      Nessuno previsto.
+  - id: TASK-09
+    title: Verifica finale, prova sulla scheda e build per mapuo
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-06
+      - TASK-07
+      - TASK-08
+    body: |-
+      ## Descrizione
+      Eseguire tutti i controlli e preparare la build. Le prove sulla scheda e la pubblicazione richiedono un consenso esplicito del maintainer.
+
+      ## File Coinvolti
+      - test_us180_led_pin_v1.zip — build per il tester, non versionata
+
+      ## Passi
+      1. Suite nativa intera, Nano, test Python, e2e, build delle quattro schede.
+      2. Con il consenso: OTA sulla scheda di prova. Pin predefinito: LED come prima. Pin libero e ritorno al 48: il LED si spegne e riparte senza riavvio, con stessa luminosità e stato.
+      3. Leggere quale modulo monta la scheda. Se ha PSRAM ottale, impostare 35, riavviare e verificare che parta e che il NUT risponda. Se non ce l'ha, dichiarare la verifica mancante e decidere con il maintainer se consegnare la build.
+      4. Ripetere il cambio di pin una ventina di volte e confrontare la memoria libera prima e dopo.
+      5. Creare lo zip e il testo per #225: GPIO 35, colori del test all'avvio, comportamento dopo il riavvio.
+
+      ## Verifica
+      Esiti riportati nella chiusura, distinguendo ciò che è stato provato da ciò che non lo è.
+
+      ## Criteri di Completamento
+      - [ ] Tutti i test passano
+      - [ ] Prova sulla scheda eseguita o mancanza dichiarata
+      - [ ] Zip pronto e testo mostrato al maintainer
+
+      ## Blocchi
+      Se un LED sui GPIO 33-37 impedisce l'avvio su PSRAM ottale, fermarsi: quei GPIO vanno rifiutati su quei moduli prima di consegnare la build.
