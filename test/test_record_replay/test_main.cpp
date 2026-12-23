@@ -209,6 +209,15 @@ void test_replay_eaton_ellipse_pro_650_issue110(void) {
         RW_EATON_ELLIPSE_PRO, RW_EATON_ELLIPSE_PRO);
 }
 
+// Live dump of the Eaton Ellipse PRO 1600 attached to discussion #225. Its descriptor is not the
+// one of the 650, but binds the same mgeHid2Nut() rows. The values are the fixture's own
+// expectations; those decided on the device only are listed in its "notes".
+void test_replay_eaton_ellipse_pro_1600_discussion225(void) {
+    FixtureReplayRunner::runFixtureTest("test/fixtures/eaton/eaton_ellipse_pro_1600_vid0463_pidffff_discussion225.json",
+        CMD_BEEPER CMD_LOAD_FULL CMD_DEFAULT, nullptr, NUT_ROWS_EATON_ELLIPSE_PRO_650, {},
+        RW_EATON_ELLIPSE_PRO, RW_EATON_ELLIPSE_PRO);
+}
+
 // mgeHid2Nut() rows bound by the MGE Protection Center descriptor (issue #111): the 3S rows but
 // device.country, device.usb.version, battery.charger.*, outlet.1.protect.status, ups.alarm,
 // ups.firmware and ups.type. No UPS.Flow.[1]: no input.*.nominal. LIST RW is the 3S one.
@@ -1133,6 +1142,7 @@ void test_status_baseline_all_fixtures(void) {
         { "test/fixtures/eaton/eaton_5px_vid0463_pidffff_discussion212.json", "OL", nullptr, nullptr },
         // Charging 1 at 80 %: eaton_abm_check_chrg_fun keeps CHRG (mge-hid.c:556-576)
         { "test/fixtures/eaton/eaton_ellipse_eco_650_vid0463_pidffff_issue112.json", "OL CHRG", nullptr, nullptr },
+        { "test/fixtures/eaton/eaton_ellipse_pro_1600_vid0463_pidffff_discussion225.json", "OL", nullptr, nullptr },
         // Charging 1 at 100 %, ABM unknown: "!chrg" (mge-hid.c:556-576), OL as on the 3S
         { "test/fixtures/eaton/eaton_ellipse_pro_650_vid0463_pidffff_issue110.json", "OL", nullptr, nullptr },
         { "test/fixtures/eaton/mge_protection_center_vid0463_pidffff_issue111.json", "OL", nullptr, nullptr },
@@ -1143,7 +1153,7 @@ void test_status_baseline_all_fixtures(void) {
         // PresentStatus.NeedReplacement = 1 on mains (liebert_replacebatt_info, belkin-hid.c:538)
         { "test/fixtures/vertiv/vertiv_edge_750_vid10af_pid0002.json", "ALARM OL RB", "Replace battery!", nullptr },
     };
-    TEST_ASSERT_EQUAL_MESSAGE(34, (int)(sizeof(rows) / sizeof(rows[0])), "one row per fixture in test/fixtures");
+    TEST_ASSERT_EQUAL_MESSAGE(35, (int)(sizeof(rows) / sizeof(rows[0])), "one row per fixture in test/fixtures");
     for (const auto& r : rows) FixtureReplayRunner::runStatusBaseline(r.file, r.status, r.alarm, r.reason);
 }
 
@@ -1176,6 +1186,7 @@ static const char* const kAllFixtures[] = {
     "test/fixtures/eaton/eaton_5p_vid0463_pidffff_issue18.json",
     "test/fixtures/eaton/eaton_5px_vid0463_pidffff_discussion212.json",
     "test/fixtures/eaton/eaton_ellipse_eco_650_vid0463_pidffff_issue112.json",
+    "test/fixtures/eaton/eaton_ellipse_pro_1600_vid0463_pidffff_discussion225.json",
     "test/fixtures/eaton/eaton_ellipse_pro_650_vid0463_pidffff_issue110.json",
     "test/fixtures/eaton/mge_protection_center_vid0463_pidffff_issue111.json",
     "test/fixtures/legrand/legrand_keor_pdu800_vid1cb0_pid0038_issue90.json",
@@ -1190,7 +1201,7 @@ static const char* const kAllFixtures[] = {
 // of the command groups, which changed no known brand. A deliberate change regenerates them
 // (ESP32NUT_WRITE_GOLDEN=1) and shows its diff in the review.
 void test_golden_registry_all_fixtures(void) {
-    TEST_ASSERT_EQUAL_MESSAGE(34, (int)(sizeof(kAllFixtures) / sizeof(kAllFixtures[0])), "one row per fixture in test/fixtures");
+    TEST_ASSERT_EQUAL_MESSAGE(35, (int)(sizeof(kAllFixtures) / sizeof(kAllFixtures[0])), "one row per fixture in test/fixtures");
     for (const char* f : kAllFixtures) FixtureReplayRunner::checkGolden(f, false);
 }
 
@@ -2478,6 +2489,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_replay_eaton_3s);
     RUN_TEST(test_replay_eaton_5p);
     RUN_TEST(test_replay_eaton_5px_discussion212);
+    RUN_TEST(test_replay_eaton_ellipse_pro_1600_discussion225);
     RUN_TEST(test_replay_eaton_ellipse_pro_650_issue110);
     RUN_TEST(test_replay_mge_protection_center_issue111);
     RUN_TEST(test_replay_eaton_ellipse_eco_650_issue112);
@@ -2544,6 +2556,7 @@ void setup() {
     RUN_TEST(test_replay_eaton_3s);
     RUN_TEST(test_replay_eaton_5p);
     RUN_TEST(test_replay_eaton_5px_discussion212);
+    RUN_TEST(test_replay_eaton_ellipse_pro_1600_discussion225);
     RUN_TEST(test_replay_eaton_ellipse_pro_650_issue110);
     RUN_TEST(test_replay_mge_protection_center_issue111);
     RUN_TEST(test_replay_eaton_ellipse_eco_650_issue112);
