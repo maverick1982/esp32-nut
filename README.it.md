@@ -251,7 +251,7 @@ Verifica il pin sullo schema della tua scheda; per aggiungere una scheda manda u
 | Scheda | Pin del LED | Fonte |
 | :--- | :-: | :--- |
 | ESP32-S3-DevKitC-1 e schede compatibili | 48 (predefinito) | Provato; il GPIO 38 viene portato alto, per alimentare il LED sulle schede che lo richiedono |
-| M5Stack AtomS3 Lite | 35 | [`pins_arduino.h`](https://github.com/espressif/arduino-esp32/blob/master/variants/m5stack_atoms3/pins_arduino.h) di arduino-esp32; LED non ancora provato, la scheda è segnalata funzionante nella [#225](https://github.com/maverick1982/esp32-nut/discussions/225) |
+| M5Stack AtomS3 Lite | 35 | [`pins_arduino.h`](https://github.com/espressif/arduino-esp32/blob/master/variants/m5stack_atoms3/pins_arduino.h) di arduino-esp32; LED provato sulla scheda nella [#225](https://github.com/maverick1982/esp32-nut/discussions/225) |
 
 **M5Stack AtomS3 Lite**: alcuni UPS, come l'Eaton Ellipse PRO 1600, non forniscono i 5 V sulla porta USB. In questo caso serve un cavo OTG sdoppiato con un caricatore collegato ([#225](https://github.com/maverick1982/esp32-nut/discussions/225)).
 

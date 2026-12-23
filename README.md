@@ -249,7 +249,7 @@ Verify the pin against your board's schematic; send a PR to add a board.
 | Board | LED pin | Source |
 | :--- | :-: | :--- |
 | ESP32-S3-DevKitC-1 and compatible boards | 48 (default) | Tested; GPIO 38 is also driven high, to power the LED on the boards that need it |
-| M5Stack AtomS3 Lite | 35 | [`pins_arduino.h`](https://github.com/espressif/arduino-esp32/blob/master/variants/m5stack_atoms3/pins_arduino.h) of arduino-esp32; LED not tested yet, the board is reported working in [#225](https://github.com/maverick1982/esp32-nut/discussions/225) |
+| M5Stack AtomS3 Lite | 35 | [`pins_arduino.h`](https://github.com/espressif/arduino-esp32/blob/master/variants/m5stack_atoms3/pins_arduino.h) of arduino-esp32; LED tested on the board in [#225](https://github.com/maverick1982/esp32-nut/discussions/225) |
 
 **M5Stack AtomS3 Lite**: some UPS units, such as the Eaton Ellipse PRO 1600, give no 5 V on their USB port. The board then needs a split OTG cable with a charger connected ([#225](https://github.com/maverick1982/esp32-nut/discussions/225)).
 
