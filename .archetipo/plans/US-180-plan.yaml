@@ -323,7 +323,7 @@ tasks:
   - id: TASK-09
     title: Verifica finale, prova sulla scheda e build per mapuo
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-06
       - TASK-07
