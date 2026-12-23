@@ -81,6 +81,7 @@ Regola: **un parametro è un'impostazione della Web UI solo se, sbagliandolo, l'
   - porta USB a cui è collegato l'UPS, sulle schede che ne hanno più di una (ESP32-P4: High-Speed o Full-Speed);
   - LED di stato acceso o spento. Le schede senza il LED dell'ESP32-S3 DevKit partono senza LED.
 - Una scheda con un cablaggio diverso richiede un suo profilo e quindi una build dedicata.
+- Aggiornamento 2026-12-23 (US-180, #225): il pin dei dati del LED di stato è un'impostazione della Web UI dove il profilo lo permette, oggi solo nell'immagine ESP32-S3. Rispetta la regola perché la pagina e l'API rifiutano i GPIO riservati dal profilo (USB verso l'UPS, flash e PSRAM, console seriale) e quelli in uso al W5500; negli altri casi un pin sbagliato lascia solo il LED spento. I GPIO 33-37, vietati al W5500, sono ammessi con un avviso perché sulle schede senza PSRAM ottale il LED può essere lì (M5Stack AtomS3 Lite, GPIO 35); i pin di strapping sono ammessi con un avviso. L'alimentazione del LED (GPIO 38) si pilota solo con il pin predefinito. Nel firmware non ci sono elenchi di schede: la tabella dei pin noti sta nel README, come per il W5500 (D7).
 
 ### D5. Recupero dell'accesso sulle schede senza Wi-Fi
 

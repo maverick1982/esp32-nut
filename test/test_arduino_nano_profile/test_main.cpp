@@ -11,6 +11,7 @@ void test_identity_usb_and_led(void) {
     TEST_ASSERT_TRUE(board().has_wifi);
     TEST_ASSERT_FALSE(board().has_ethernet);
     TEST_ASSERT_EQUAL_INT8(-1, board().led.pin);
+    TEST_ASSERT_FALSE(board().led.user_pin);
     TEST_ASSERT_EQUAL_UINT8(1, board().usb.port_count);
     TEST_ASSERT_EQUAL_STRING("otg", board().usb.ports[0].id);
     TEST_ASSERT_FALSE(board().defaults.led_enabled);

@@ -338,14 +338,16 @@ void setup() {
     // W5500 wired by the user (US-126): off on every board until enabled in the Network page.
     // Loaded before the LED, which is not started when the W5500 uses one of its pins (US-171)
     EthSpiSettings eth_spi = eth_spi_store.load(board());
-    const int8_t led_taken = ethSpiLedConflict(board(), eth_spi);
+    // The LED is on the GPIO of the Board Settings page, the one of the profile by default (US-180)
+    BoardSettings board_settings = board_settings_store.load(board());
+    const BoardConfig led_profile = boardWithLedPin(board(), board_settings.led_pin);
+    const int8_t led_taken = ethSpiLedConflict(led_profile, eth_spi);
     if (led_taken >= 0) {
         AppLogger::log("INFO", "[MAIN] Status LED not started: GPIO %d is used by the W5500", (int)led_taken);
     }
     // Status LED, pins from the profile in use (US-090)
-    const BoardConfig led_board = boardWithEthSpi(board(), eth_spi);
+    const BoardConfig led_board = boardWithEthSpi(led_profile, eth_spi);
     diagnostic_led.begin(led_board.led.pin, led_board.led.power_pin);
-    BoardSettings board_settings = board_settings_store.load(board());
     diagnostic_led.setBrightness(ledBrightness(board_settings.led_level));
     diagnostic_led.setUserEnabled(board_settings.led_on);
     led_settings = led_settings_store.load();

@@ -19,6 +19,14 @@ void test_status_led_pins(void) {
     // DevKitC-1 NeoPixel and its power switch, before in DiagnosticLED.h
     TEST_ASSERT_EQUAL_INT8(48, board().led.pin);
     TEST_ASSERT_EQUAL_INT8(38, board().led.power_pin);
+    TEST_ASSERT_TRUE(board().led.user_pin);  // US-180
+}
+
+void test_only_the_octal_psram_range_is_open_to_the_led(void) {
+    const SpiEthOption& o = board().spi_eth;
+    for (uint8_t i = 0; i < o.reserved_count; i++) {
+        TEST_ASSERT_EQUAL(o.reserved[i].first == 33, o.reserved[i].led_allowed);
+    }
 }
 
 void test_usb_default_peripheral(void) {
@@ -61,6 +69,7 @@ int main(int argc, char **argv) {
     UNITY_BEGIN();
     RUN_TEST(test_identity_and_capabilities);
     RUN_TEST(test_status_led_pins);
+    RUN_TEST(test_only_the_octal_psram_range_is_open_to_the_led);
     RUN_TEST(test_usb_default_peripheral);
     RUN_TEST(test_initial_settings);
     RUN_TEST(test_spi_eth_option);

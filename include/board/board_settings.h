@@ -4,12 +4,14 @@
 #include <stdint.h>
 #include <string.h>
 #include "board/board.h"
+#include "board/led_pin.h"
 #include "QxProtocols.h"
 
 /**
  * @brief User settings of the board: status LED, UPS USB port (US-094), automatic
  * shutdown on low battery (US-114) and the protocol/novendor/battery_voltage_reports_one_pack
- * options of the Q* driver (US-138, US-153, the same options of ups.conf).
+ * options of the Q* driver (US-138, US-153, the same options of ups.conf), GPIO of the
+ * status LED (US-180).
  *
  * Pure logic, so it runs in the native unit tests. The initial values come from the
  * board profile; the user changes them from the web UI and they are kept in NVS.
@@ -29,6 +31,8 @@ struct BoardSettings {
     bool qx_novendor;
     // US-153: battery_voltage_reports_one_pack of ups.conf, off by default
     bool qx_one_pack;
+    // US-180: data pin of the status LED, the one of the profile until the user changes it
+    int8_t led_pin;
 };
 
 static const uint8_t LED_LEVELS = 5;
@@ -59,6 +63,7 @@ inline BoardSettings defaultsFor(const BoardConfig& b) {
     s.qx_protocol[0] = '\0'; // automatic
     s.qx_novendor = false;
     s.qx_one_pack = false;
+    s.led_pin = b.led.pin;
     return s;
 }
 
@@ -66,6 +71,8 @@ inline BoardSettings sanitize(const BoardConfig& b, BoardSettings s) {
     const BoardSettings d = defaultsFor(b);
     if (s.led_level < 1 || s.led_level > LED_LEVELS) s.led_level = d.led_level;
     if (s.usb_port >= b.usb.port_count) s.usb_port = d.usb_port;
+    LedPinCheck led_pin;
+    if (!checkLedPin(b, s.led_pin, led_pin)) s.led_pin = d.led_pin;
     // US-138: a protocol the firmware does not know becomes automatic (ADR 0010), a known one
     // takes its canonical lower-case name
     s.qx_protocol[QX_PROTOCOL_NAME_MAX - 1] = '\0';

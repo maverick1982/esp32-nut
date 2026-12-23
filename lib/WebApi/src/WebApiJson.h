@@ -73,6 +73,13 @@ struct BoardQxInfo {
     const char* detected;
 };
 
+// What the GPIO of the status LED depends on (US-180): the profile as compiled, not the one
+// in use, and the W5500 settings, because an enabled module can hold the pin
+struct BoardLedPinInfo {
+    const BoardConfig& profile;
+    const EthSpiSettings& eth_spi;
+};
+
 class WebApiJson {
 public:
     // Lunghezza massima del body di POST /api/ups/command, /api/ups/variable e
@@ -182,9 +189,14 @@ public:
     // absent on a board without LED. US-114: reason "no_ups" / "no_command", absent when
     // available. US-138: "qx":{"protocol","novendor","protocols":[names in probing order],
     // "detected"} only with qx (a Q* driver bound); protocol "" = automatic. US-153:
-    // "battery_voltage_reports_one_pack" in "qx"
+    // "battery_voltage_reports_one_pack" in "qx". US-180: "led_pin":{"gpio","default",
+    // "gpio_max","reserved":[{first,last,reason}] (refused),"caution":[same] and
+    // "strapping":[GPIOs] (allowed, with a warning),"conflict": GPIO an enabled W5500 took
+    // from the LED, absent without one}, only with led_pin and on a board with the setting.
+    // It is not in "led", which is absent when the W5500 took the pin
     static String boardSettingsJson(const BoardConfig& board, const BoardSettings& settings,
-                                    AutoShutdownAvailability auto_shutdown, const BoardQxInfo* qx = nullptr);
+                                    AutoShutdownAvailability auto_shutdown, const BoardQxInfo* qx = nullptr,
+                                    const BoardLedPinInfo* led_pin = nullptr);
     // POST /api/board: optional led_on (bool), led_level (integer 1-5), usb_port (port id),
     // auto_shutdown (bool, US-114: false always, true only when available), qx_protocol
     // ("" or a protocol name, case-insensitive, saved lower case) and qx_novendor (bool)
@@ -197,6 +209,11 @@ public:
     static int checkBoardSettingsBody(JsonVariantConst body, const BoardConfig& board,
                                       const BoardSettings& current, AutoShutdownAvailability auto_shutdown,
                                       BoardSettings& next, bool& restart, String& response);
+    // The optional "led_pin" of POST /api/board (US-180), an integer; applied without a
+    // restart. 0 with pin changed only when the key is there; otherwise 400 {"error"} with
+    // pin untouched: "Invalid LED pin", the message of checkLedPin() or
+    // "GPIO 21 is used by the W5500"
+    static int checkLedPinBody(JsonVariantConst body, const BoardLedPinInfo& info, int8_t& pin, String& response);
 
     // "network" of GET /api/system-status (US-112): type, state ("connected", "connecting",
     // "disconnected", "ap"), ip, gateway, mac ("AA:BB:CC:DD:EE:FF"), dhcp; Wi-Fi also ssid and

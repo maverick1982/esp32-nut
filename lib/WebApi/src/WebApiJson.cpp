@@ -483,8 +483,36 @@ String WebApiJson::nutConfigAppliedJson(bool applied, bool changed, unsigned ses
     return String(out_std.c_str());
 }
 
+// The reserved ranges the status LED can use (with a warning) or the ones it cannot
+static void ledGpioRanges(JsonArray out, const BoardConfig& profile, bool led_allowed) {
+    for (uint8_t i = 0; i < profile.spi_eth.reserved_count && i < 6; i++) {
+        const ReservedGpio& r = profile.spi_eth.reserved[i];
+        if (r.led_allowed != led_allowed) continue;
+        JsonObject range = out.add<JsonObject>();
+        range["first"] = r.first;
+        range["last"] = r.last;
+        range["reason"] = r.reason;
+    }
+}
+
+static void strappingPins(JsonArray out, const BoardConfig& board) {
+    for (uint8_t i = 0; i < board.spi_eth.strapping_count && i < 4; i++) out.add(board.spi_eth.strapping[i]);
+}
+
+static void ledPinJson(JsonObject out, const BoardLedPinInfo& info, int8_t pin) {
+    out["gpio"] = pin;
+    out["default"] = info.profile.led.pin;
+    out["gpio_max"] = info.profile.spi_eth.gpio_max;
+    ledGpioRanges(out["reserved"].to<JsonArray>(), info.profile, false);
+    ledGpioRanges(out["caution"].to<JsonArray>(), info.profile, true);
+    strappingPins(out["strapping"].to<JsonArray>(), info.profile);
+    const int8_t conflict = ledPinEthConflict(info.profile, pin, info.eth_spi);
+    if (conflict >= 0) out["conflict"] = conflict;
+}
+
 String WebApiJson::boardSettingsJson(const BoardConfig& board, const BoardSettings& settings,
-                                     AutoShutdownAvailability auto_shutdown, const BoardQxInfo* qx) {
+                                     AutoShutdownAvailability auto_shutdown, const BoardQxInfo* qx,
+                                     const BoardLedPinInfo* led_pin) {
     JsonDocument doc;
     doc["id"] = board.name;
     doc["label"] = board.label;
@@ -494,6 +522,9 @@ String WebApiJson::boardSettingsJson(const BoardConfig& board, const BoardSettin
         led["on"] = settings.led_on;
         led["level"] = settings.led_level;
         led["levels"] = LED_LEVELS;
+    }
+    if (led_pin && led_pin->profile.led.user_pin) {
+        ledPinJson(doc["led_pin"].to<JsonObject>(), *led_pin, settings.led_pin);
     }
     JsonObject usb = doc["usb"].to<JsonObject>();
     JsonArray ports = usb["ports"].to<JsonArray>();
@@ -607,6 +638,25 @@ int WebApiJson::checkBoardSettingsBody(JsonVariantConst body, const BoardConfig&
     return 0;
 }
 
+int WebApiJson::checkLedPinBody(JsonVariantConst body, const BoardLedPinInfo& info, int8_t& pin,
+                                String& response) {
+    JsonVariantConst value = body["led_pin"];
+    if (value.isUnbound()) return 0;
+    // An integer only: true, 2.5, "35" or null are rejected
+    if (!value.is<int>()) return sendError(response, 400, "Invalid LED pin");
+    const int gpio = value.as<int>();
+    LedPinCheck check;
+    if (!checkLedPin(info.profile, gpio, check)) return sendError(response, 400, check.message);
+    const int8_t taken = ledPinEthConflict(info.profile, (int8_t)gpio, info.eth_spi);
+    if (taken >= 0) {
+        char msg[48];
+        snprintf(msg, sizeof(msg), "GPIO %d is used by the W5500", (int)taken);
+        return sendError(response, 400, msg);
+    }
+    pin = (int8_t)gpio;
+    return 0;
+}
+
 static const char* netStateName(NetLinkState state) {
     switch (state) {
         case NetLinkState::CONNECTED: return "connected";
@@ -687,8 +737,7 @@ static String ethSpiJsonImpl(const BoardConfig& board, const EthSpiSettings& set
             pins[ETH_SPI_KEYS[i]] = nullptr;
         }
     }
-    JsonArray strapping = doc["strapping"].to<JsonArray>();
-    for (uint8_t i = 0; i < board.spi_eth.strapping_count && i < 4; i++) strapping.add(board.spi_eth.strapping[i]);
+    strappingPins(doc["strapping"].to<JsonArray>(), board);
     // US-171: status LED pins, allowed with a warning (the LED is not started then)
     JsonArray led_pins = doc["led_pins"].to<JsonArray>();
     if (board.led.pin >= 0) led_pins.add(board.led.pin);

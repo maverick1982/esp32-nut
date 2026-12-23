@@ -14,10 +14,10 @@ static const BoardConfig ESP32S3_DEVKIT = {
       { { 19, 20, "USB port of the UPS" },
         { 22, 25, "not present on the ESP32-S3" },
         { 26, 32, "flash and PSRAM" },
-        { 33, 37, "octal PSRAM" },
+        { 33, 37, "octal PSRAM", true },  // boards without it can have the LED there (US-180)
         { 43, 44, "serial console" } },
       4, { 0, 3, 45, 46 } },
-    { 48, 38 },
+    { 48, 38, true },  // other S3 boards have the LED on another GPIO (US-180)
     { 1, { { "otg", "USB OTG", 0 } } },  // single USB OTG peripheral
     { "ESP32-NUT", "12345678", true, 3, 0, NetworkMode::WIFI },
 };

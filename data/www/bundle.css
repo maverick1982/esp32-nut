@@ -2543,6 +2543,7 @@ body.auth-page {
     display: block;
     overflow-wrap: anywhere;
 }
+.board-row[hidden] { display: none; }
 .board-hint {
     color: var(--text-secondary);
     font-size: 0.8rem;
@@ -2682,6 +2683,11 @@ body.auth-page {
 
 /* Outcome line under the LED rows (reuses .cmd-result colours and fade) */
 .board-outcome { margin-top: -0.3rem; }
+/* US-180: GPIO of the status LED */
+.led-pin-control { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
+.led-pin-control .pin-input { flex: 1 1 8rem; }
+.led-pin-control .btn[hidden] { display: none; }
+#row-led-pin .board-hint a { color: var(--accent); }
 .board-outcome:has(.cmd-result:empty) { display: none; }
 .board-outcome .cmd-result { min-width: 0; justify-content: flex-start; white-space: normal; }
 .board-outcome .cmd-result .arrow { color: var(--text-secondary); }
@@ -2787,9 +2793,10 @@ body.auth-page {
     .board-lead { font-size: 0.8rem; margin-bottom: 1.25rem; }
     .board-body { gap: 1.6rem; }
 
-    /* LED switch row stays on one line; brightness stacks under its label */
+    /* LED switch row stays on one line; brightness and the pin stack under their label */
     .board-row { grid-template-columns: minmax(0, 1fr) auto; gap: 0.75rem; padding: 0.9rem; }
-    #row-brightness { grid-template-columns: minmax(0, 1fr); }
+    #row-brightness,
+    #row-led-pin { grid-template-columns: minmax(0, 1fr); }
     .board-hint { font-size: 0.76rem; }
     .level { height: 58px; }
 

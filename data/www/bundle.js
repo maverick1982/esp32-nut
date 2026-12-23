@@ -5154,6 +5154,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const levelBtns = Array.from(levelPicker.querySelectorAll('.level'));
         const ledSwitch = B('led-on');
         const ledResult = B('led-result');
+        const ledPinInput = B('led-pin');
+        const ledPinApply = B('led-pin-apply');
+        const ledPinDefault = B('led-pin-default');
         const btnSaveUsb = B('btn-save-usb');
         const usbPortBox = B('usb-port');
 
@@ -5195,7 +5198,81 @@ document.addEventListener('DOMContentLoaded', () => {
             ledSwitch.disabled = busy;
             const on = board && board.led && board.led.on === true;
             levelBtns.forEach(b => { b.disabled = busy || !on; });
+            refreshLedPin();
         }
+
+        // ---------- US-180: GPIO of the LED, with the rules of the board (led_pin of the GET) ----------
+        // { error } = cannot be applied, { warning } = allowed, both with the text to show
+        function checkLedPin(rules, text) {
+            const gpio = Number(text);
+            if (text === '' || !Number.isInteger(gpio)) return { error: 'Enter a whole number.' };
+            if (gpio === rules.default) return {};
+            if (gpio < 0 || gpio > rules.gpio_max) return { error: `GPIO ${gpio} does not exist on this board.` };
+            const inRange = r => gpio >= r.first && gpio <= r.last;
+            const reserved = rules.reserved.find(inRange);
+            if (reserved) return { error: `GPIO ${gpio} cannot be used for the status LED: ${reserved.reason}.` };
+            const caution = rules.caution.find(inRange);
+            if (caution) {
+                return { warning: `GPIO ${gpio} is in use on the modules with ${caution.reason}. Choose it only if the LED of your board is on this pin.` };
+            }
+            if (rules.strapping.includes(gpio)) {
+                return { warning: `GPIO ${gpio} is a strapping pin: the board may not start if the LED circuit pulls it at power-on.` };
+            }
+            return {};
+        }
+
+        function showLedPinNote(text, warning) {
+            B('led-pin-note').className = warning ? 'auth-alert warning' : 'auth-alert';
+            B('led-pin-note-text').textContent = text;
+            B('led-pin-note').hidden = !text;
+        }
+
+        // Buttons and note for the value in the field, live while typing
+        function refreshLedPin() {
+            const rules = board && board.led_pin;
+            if (!rules) return;
+            const check = checkLedPin(rules, ledPinInput.value.trim());
+            const saved = !check.error && Number(ledPinInput.value) === rules.gpio;
+            ledPinInput.disabled = ledBusy;
+            ledPinApply.disabled = ledBusy || saved || !!check.error;
+            ledPinDefault.disabled = ledBusy;
+            ledPinDefault.hidden = rules.gpio === rules.default;
+            ledPinDefault.textContent = `Use default (${rules.default})`;
+            if (saved && rules.conflict !== undefined) {
+                showLedPinNote(`The status LED is off: GPIO ${rules.conflict} is used by the W5500. Choose another pin for the LED here, or for the W5500 on the Network page.`, true);
+            } else {
+                showLedPinNote(check.error || check.warning || '', !check.error);
+            }
+        }
+
+        async function applyLedPin(gpio) {
+            if (!board || !board.led_pin || ledBusy) return;
+            clearLedError();
+            clearLedResult();
+            setLedBusy(true);
+            const r = await postBoard({ led_pin: gpio });
+            ledBusy = false;
+            if (!r.ok) {
+                setLedBusy(false);
+                showLedPinNote(r.message, false);
+                return;
+            }
+            // The W5500 held the old pin: the LED and its customization are available again
+            if (!board.led) await loadBoard();
+            if (board.led_pin) {
+                board.led_pin.gpio = gpio;
+                ledPinInput.value = gpio;
+            }
+            setLedBusy(false);
+            showLedResult(`LED moved to GPIO ${gpio}`);
+        }
+
+        ledPinInput.addEventListener('input', refreshLedPin);
+        ledPinInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !ledPinApply.disabled) applyLedPin(Number(ledPinInput.value));
+        });
+        ledPinApply.addEventListener('click', () => applyLedPin(Number(ledPinInput.value)));
+        ledPinDefault.addEventListener('click', () => applyLedPin(board.led_pin.default));
 
         function renderLed() {
             const led = board.led;
@@ -5746,11 +5823,16 @@ document.addEventListener('DOMContentLoaded', () => {
             B('board-profile').title = id ? `Board profile: ${id} (read-only)` : 'Board profile';
 
             const hasLed = !!board.led && typeof board.led === 'object' && board.led.present !== false;
-            B('led-section').hidden = !hasLed;
-            if (hasLed) {
-                clearLedError();
-                renderLed();
-            }
+            const hasLedPin = !!board.led_pin && typeof board.led_pin === 'object';
+            B('led-section').hidden = !hasLed && !hasLedPin;
+            B('row-led-on').hidden = !hasLed;
+            B('row-brightness').hidden = !hasLed;
+            B('row-led-pin').hidden = !hasLedPin;
+            B('led-pin-note').hidden = true;
+            clearLedError();
+            if (hasLedPin) ledPinInput.value = board.led_pin.gpio;
+            if (hasLed) renderLed();
+            else refreshLedPin();
 
             const ports = board.usb && Array.isArray(board.usb.ports)
                 ? board.usb.ports.filter(p => p && typeof p.id === 'string' && p.id !== '')

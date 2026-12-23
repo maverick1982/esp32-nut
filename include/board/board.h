@@ -45,10 +45,14 @@ struct EthConfig {
 };
 
 // A range of GPIOs (first..last, inclusive) the user cannot give to an SPI Ethernet module
+// nor, unless led_allowed, to the status LED
 struct ReservedGpio {
     uint8_t first;
     uint8_t last;
     const char* reason;  // shown in the error message of the web UI
+    // US-180: free on the modules without this hardware, so the status LED can use it, with
+    // a warning in the web UI (GPIO 35 of the M5Stack AtomS3 Lite is octal PSRAM elsewhere)
+    bool led_allowed;
 };
 
 // What the board can give to a W5500 wired by the user (US-126). The pins are a user
@@ -66,6 +70,7 @@ struct SpiEthOption {
 struct LedConfig {
     int8_t pin;        // addressable status LED (NeoPixel)
     int8_t power_pin;  // driven high before the LED is used
+    bool user_pin;     // the user can choose another data pin in the web UI (US-180)
 };
 
 // One USB host port the UPS can be attached to

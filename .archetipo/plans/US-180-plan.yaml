@@ -61,7 +61,7 @@ tasks:
   - id: TASK-01
     title: 'Test: regole del pin del LED nel profilo e nell''unità pura'
     type: Test
-    status: TODO
+    status: DONE
     body: |-
       ## Descrizione
       Scrivere prima i test delle regole descritte nella soluzione tecnica.
@@ -89,10 +89,11 @@ tasks:
 
       ## Blocchi
       Nessuno previsto.
+    ref: TASK-01
   - id: TASK-02
     title: Regole nel profilo e unità pura led_pin.h
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-01
     body: |-
@@ -119,10 +120,11 @@ tasks:
 
       ## Blocchi
       Nessuno previsto.
+    ref: TASK-02
   - id: TASK-03
     title: 'Impostazione led_pin: predefinito, controllo e NVS'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-02
     body: |-
@@ -149,10 +151,11 @@ tasks:
 
       ## Blocchi
       Nessuno previsto.
+    ref: TASK-03
   - id: TASK-04
     title: 'API /api/board: lettura e controllo di led_pin'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
     body: |-
@@ -180,10 +183,11 @@ tasks:
 
       ## Blocchi
       Nessuno previsto.
+    ref: TASK-04
   - id: TASK-05
     title: 'DiagnosticLED::setPins: cambio del pin a scheda accesa'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-02
     body: |-
@@ -210,10 +214,11 @@ tasks:
 
       ## Blocchi
       Nessuno previsto.
+    ref: TASK-05
   - id: TASK-06
     title: Collegamento in main e nel web server
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
       - TASK-04
@@ -244,10 +249,11 @@ tasks:
 
       ## Blocchi
       Nessuno previsto.
+    ref: TASK-06
   - id: TASK-07
     title: 'Pagina Board Settings: riga LED pin'
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-04
     body: |-
@@ -281,10 +287,11 @@ tasks:
 
       ## Blocchi
       Nessuno previsto.
+    ref: TASK-07
   - id: TASK-08
     title: README, tabella dei pin noti e PDR 0002
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-07
     body: |-
@@ -312,6 +319,7 @@ tasks:
 
       ## Blocchi
       Nessuno previsto.
+    ref: TASK-08
   - id: TASK-09
     title: Verifica finale, prova sulla scheda e build per mapuo
     type: Test
@@ -344,3 +352,4 @@ tasks:
 
       ## Blocchi
       Se un LED sui GPIO 33-37 impedisce l'avvio su PSRAM ottale, fermarsi: quei GPIO vanno rifiutati su quei moduli prima di consegnare la build.
+    ref: TASK-09

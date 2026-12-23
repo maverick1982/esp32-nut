@@ -220,7 +220,7 @@ An ESP32-S3 can use wired Ethernet through a W5500 SPI module: an external modul
 - **Wires**: SCK, MOSI, MISO and CS are required; INT and RST are optional. Power the module from 3.3 V and connect GND. Without INT the board reads the chip at regular intervals; without RST there is no hardware reset of the module.
 - **Pins that cannot be used** (the page refuses them): GPIO 19-20 (USB port of the UPS), 22-25 (not present on the ESP32-S3), 26-37 (flash and PSRAM), 43-44 (serial console) and the same GPIO in two fields.
 - **Strapping pins** (GPIO 0, 3, 45, 46) are allowed with a warning: the board may not start if the module pulls one of them high or low at power-on.
-- **Status LED pins** (48 and 38 on the DevKit) are allowed with a warning, for boards with the W5500 on one of them, such as the LilyGO T-ETH-Elite. While the W5500 is on and uses one of these pins, the board does not start the status LED and **Board Settings** shows neither the **Status LED** nor the **LED customization** section. With the W5500 off the LED works again, with its saved settings.
+- **Status LED pins** (48 and 38 on the DevKit, or the pin set in **Board Settings**) are allowed with a warning, for boards with the W5500 on one of them, such as the LilyGO T-ETH-Elite. While the W5500 is on and uses one of these pins, the board does not start the status LED and **Board Settings** shows only its **LED pin**: choose a free GPIO there if your board has its LED elsewhere. With the W5500 off the LED works again, with its saved settings.
 - **Turning it on**: in the **Network** tab, section **Ethernet module (W5500)**, turn on **Use a W5500 module**, enter the GPIOs and save. The board restarts. The example values in grey (SCK 12, MOSI 11, MISO 13, CS 10, INT 9, RST 14) are six adjacent pins on the DevKitC-1 header, none of them a strapping pin.
 - **Link to use**: with the module on, the W5500 section offers three choices. Only one link is active at a time, and the board has the same hostname on both (the one of the **Network** tab, or the default `esp32-nut-xxxxxx`).
   - **Automatic** (the default): Ethernet when the cable has a link and gets an address by DHCP, otherwise Wi-Fi. If the cable is unplugged while the board runs, it switches to Wi-Fi within 30 s, and goes back to Ethernet when the cable is connected again; each switch leaves a line in the **System Log**. If the cable has a link but the router gives it no address, the board stays on Wi-Fi and tries the cable again once it is replugged, or after 5 minutes. The switch needs a configured Wi-Fi network: it never goes to or from the access point.
@@ -239,6 +239,19 @@ An ESP32-S3 can use wired Ethernet through a W5500 SPI module: an external modul
 | Waveshare ESP32-S3-ETH / ESP32-S3-POE-ETH | 13 | 11 | 12 | 14 | 10 | 9 | USB-C, not documented as a host port: an OTG adapter may be needed | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-S3-ETH), tested with the PoE module ([#64](https://github.com/maverick1982/esp32-nut/issues/64)) |
 | LilyGO T-ETH-Lite S3 | 10 | 12 | 11 | 9 | 13 | 14 | Not known | [`utilities.h`](https://github.com/Xinyuan-LilyGO/LilyGO-T-ETH-Series) (the wiki gives different values) |
 | LilyGO T-ETH-Elite (ESP32-S3) | 48 | 21 | 47 | 45 | 14 | - | USB-C; with PoE power set the **OTG SW** switch to ON so the port supplies 5 V | [`utilities.h`](https://github.com/Xinyuan-LilyGO/LilyGO-T-ETH-Series) (`LILYGO_T_ETH_ELITE_ESP32S3`); the status LED stays off (GPIO 48), and so does the board's green LED (GPIO 38); reported in [#200](https://github.com/maverick1982/esp32-nut/issues/200) |
+
+### Known LED pins
+
+The ESP32-S3 image drives one addressable LED (WS2812), by default on GPIO 48 as on the DevKitC-1. If the LED of your board is on another GPIO, set it in **Board Settings** > **Status LED** > **LED pin**: the change is immediate, without a restart. With a wrong pin the LED just stays off; the GPIOs of the USB port, the flash and the serial console are refused.
+
+Verify the pin against your board's schematic; send a PR to add a board.
+
+| Board | LED pin | Source |
+| :--- | :-: | :--- |
+| ESP32-S3-DevKitC-1 and compatible boards | 48 (default) | Tested; GPIO 38 is also driven high, to power the LED on the boards that need it |
+| M5Stack AtomS3 Lite | 35 | [`pins_arduino.h`](https://github.com/espressif/arduino-esp32/blob/master/variants/m5stack_atoms3/pins_arduino.h) of arduino-esp32; LED not tested yet, the board is reported working in [#225](https://github.com/maverick1982/esp32-nut/discussions/225) |
+
+**M5Stack AtomS3 Lite**: some UPS units, such as the Eaton Ellipse PRO 1600, give no 5 V on their USB port. The board then needs a split OTG cable with a charger connected ([#225](https://github.com/maverick1982/esp32-nut/discussions/225)).
 
 ### 3D Printed Case (Optional)
 
@@ -334,7 +347,7 @@ The Web UI is protected by a username and password.
 - **W5500 Ethernet module** (**Network** tab, ESP32-S3, off by default): the pins of a W5500 wired to the board and the link to use (Automatic, Ethernet, Wi-Fi), see [Ethernet with a W5500 module](#ethernet-with-a-w5500-module-esp32-s3). The board restarts to apply them.
 - **Automatic shutdown** (**Board Settings** tab, off by default): when the UPS is on battery and reports low battery (`OB LB`), the board sends `shutdown.default` once, even with no NUT client connected, and not again until the UPS is back on line. The threshold is `battery.charge.low` / `battery.runtime.low` of the UPS (**UPS Settings** tab). Whether the UPS turns back on when power returns depends on the model.
 - **Time** (**Board Settings** tab): NTP on by default (`pool.ntp.org`, UTC), with a time zone list with automatic daylight saving time. The time is only shown in the System Log and written in the syslog lines; without Internet access the board works as before. The sidebar shows the board time (**Time**, next to **Uptime**): green with the network time and a time zone other than UTC, amber with **not synced** or while the zone is still UTC (what a full erase leaves, so the times in the logs and the syslog lines are in UTC without a hint); click it to open these settings.
-- **Status LED** (**Board Settings** tab, ESP32-S3): turn it off or choose its brightness. The **LED customization** section sets the colors and pattern of each state, the battery thresholds, a night mode (another brightness in a daily time window, which needs the network time) and a short red-green-blue color test when the board starts. **Test** shows the colors and pattern you picked for 10 seconds, saved or not, and **Blink white** makes the LED blink for a minute to find the board. The defaults are:
+- **Status LED** (**Board Settings** tab, ESP32-S3): turn it off, choose its brightness or set its GPIO ([known LED pins](#known-led-pins)). The **LED customization** section sets the colors and pattern of each state, the battery thresholds, a night mode (another brightness in a daily time window, which needs the network time) and a short red-green-blue color test when the board starts. **Test** shows the colors and pattern you picked for 10 seconds, saved or not, and **Blink white** makes the LED blink for a minute to find the board. The defaults are:
 
   | State | Default |
   |---|---|

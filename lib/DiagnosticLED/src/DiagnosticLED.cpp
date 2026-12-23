@@ -9,6 +9,7 @@
 
 DiagnosticLED::DiagnosticLED()
     : _pin(-1),
+      _powerPin(-1),
       _enabled(false),
       _userOn(true),
       _state(CONNECTING),
@@ -74,16 +75,11 @@ void DiagnosticLED::setPixelColorAndShow(uint32_t color) {
     _pixels.show();
 }
 
-void DiagnosticLED::begin(int8_t pin, int8_t power_pin) {
+// Powers the LED and gives its data pin to the NeoPixel driver
+void DiagnosticLED::startPixels(int8_t pin, int8_t power_pin) {
     _pin = pin;
+    _powerPin = power_pin;
     _enabled = pin >= 0;
-    _state = CONNECTING;
-    _stateStart = millis();
-    resetHeartbeat(_stateStart);
-    _previewActive = false;
-    _currentColor = 0;
-    _baseBrightness = 10;
-    _nightActive = false;
     if (!_enabled) return;
 
     // Make sure the NeoPixel is powered
@@ -94,6 +90,34 @@ void DiagnosticLED::begin(int8_t pin, int8_t power_pin) {
 
     _pixels.setPin(pin);
     _pixels.begin();
+}
+
+void DiagnosticLED::setPins(int8_t pin, int8_t power_pin) {
+    if (pin == _pin && power_pin == _powerPin) return;
+    if (_enabled) {
+        // Dark first: a LED without a signal keeps its last colour
+        _pixels.setPixelColor(0, 0);
+        _pixels.show();
+        // show() returns with the data sent; the LED takes it after 300 us of silence
+        delay(1);
+        pinMode(_pin, INPUT);
+        if (_powerPin >= 0) pinMode(_powerPin, INPUT);
+    }
+    startPixels(pin, power_pin);
+    applyOutput();
+}
+
+void DiagnosticLED::begin(int8_t pin, int8_t power_pin) {
+    _state = CONNECTING;
+    _stateStart = millis();
+    resetHeartbeat(_stateStart);
+    _previewActive = false;
+    _currentColor = 0;
+    _baseBrightness = 10;
+    _nightActive = false;
+    startPixels(pin, power_pin);
+    if (!_enabled) return;
+
     _pixels.setBrightness(_baseBrightness);
     _pixels.setPixelColor(0, 0, 0, 0);  // dark at the start
     _pixels.show();
