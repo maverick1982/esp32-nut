@@ -1,0 +1,237 @@
+schema: archetipo/plan/v2
+spec_code: US-181
+body: |
+  ---
+  type: plan
+  title: "US-181: Numero di serie dell'UPS oscurato nella diagnostica USB — Piano di implementazione"
+  description: "Piano di implementazione per US-181"
+  tags: [plan, implementation, US-181]
+  ---
+  # US-181: Numero di serie dell'UPS oscurato nella diagnostica USB — Piano di implementazione
+
+  **Data:** 2026-12-23
+  **Branch:** `feature/us-181-mask-ups-serial`, da `main`
+
+  ## Soluzione tecnica
+
+  Una funzione pura, `maskSerialNumbers(UsbDiagSnapshot&)`, modifica sul posto l'istantanea dell'export. La rotta `/api/usb/dump` (`src/network/web_config_server.cpp`) la chiama dopo `snapshotUSBDiagnostics()` e prima di `UsbDiagJson::write()`, fuori dal lock dell'host. È l'unico punto che produce il file, sia per la pagina sia per l'API.
+
+  - **Perché sull'istantanea:** è già una copia dei dati. NUT, dashboard, `/api/ups-vars`, MQTT e il riconoscimento dello stesso UPS (`UpsIdentity`) leggono altri dati e non cambiano. Non serve una seconda copia del file. `UsbDiagJson::write()` resta com'è, con i suoi test byte per byte.
+  - **Dove:** nuovi file `lib/WebApi/src/UsbDiagMask.h` e `.cpp`, accanto a `UsbDiagJson`, senza hardware.
+  - **Campi con il seriale:** `serial_number`, `serial.serial_number` e ogni variabile di `ups_data` il cui ultimo elemento del nome (dopo l'ultimo punto) contiene `serial`: `ups.serial`, `device.serial`, `unmapped.*serialnumber`. Ogni byte diventa `X`, stessa lunghezza.
+  - **Valori non significativi:** un valore senza lettere né cifre diverse da `0` (vuoto, spazi, zeri, trattini) non si tocca e non si cerca.
+  - **Ricerca negli altri dati:** i valori originali, senza gli spazi iniziali e finali, si raccolgono prima di oscurare i campi. Si cercano solo se hanno almeno 6 caratteri e almeno 3 caratteri diversi: con la seconda condizione un seriale come `000001` non copre i bit di stato di `QPIWS`. Si cercano in:
+    - risposte degli scambi Q* (`qx.exchanges[].answer`): testo ed esadecimale vengono dagli stessi byte, quindi restano coerenti;
+    - `qx.sf_answer` e dati dei report;
+    - `manufacturer`, `product` e i valori delle altre variabili.
+  - **Due forme nei byte:** ASCII e UTF-16LE (un byte zero dopo ogni carattere), perché `sf_answer` contiene un descrittore di stringa USB grezzo. In UTF-16LE si cambia solo il byte del carattere.
+  - **Risposta a `QID`:** si oscura per comando, anche senza una variabile. Si coprono i byte dopo l'eventuale `(` iniziale e prima del primo `\r` (o fino alla fine). Restano leggibili `NAK`, `ACK`, l'eco `QID` e i valori non significativi. Il valore letto si aggiunge a quelli da cercare, così è coperto anche in uno scambio fuori sequenza.
+  - **Non si toccano:** descriptor, comandi inviati, lunghezze, tempi, errori.
+
+  **Limiti noti**
+  - Con il protocollo Megatec `ups.serial` viene dai caratteri 8-15 della risposta a `I`. Su alcuni UPS quei caratteri sono parte del nome del produttore: verranno oscurati lo stesso, perché la scheda li pubblica come seriale.
+  - Un seriale corto o ripetitivo può restare nei dati grezzi (criterio "Nessuna sostituzione sbagliata"), salvo nella risposta a `QID`.
+
+  **ADR:** rispetta l'ADR 0010 (logica in un'unità senza hardware, adattatore sottile) e gli ADR 0013 e 0014 (la struttura delle sezioni `qx` e `serial` non cambia). Nessun ADR nuovo.
+
+  **Rapporto con la #222:** il branch `feature/issue-222-apc-microlink` non modifica `UsbDiagJson`, `UsbDiagSnapshot` né `test_usb_diag_json`. Le registrazioni di sessione Microlink restano fuori ambito.
+
+  ## Strategia di test
+
+  Test nativi scritti prima del codice, in una suite nuova `test/test_usb_diag_mask`.
+
+  - **Campi:** seriale HID, adattatore USB seriale, `device.serial`, `unmapped.*serialnumber`; lunghezza invariata; variabili senza seriale invariate.
+  - **Non significativi:** vuoto, spazi, zeri, trattini.
+  - **Dati grezzi:** `I` di megatec, `QID` di voltronic con e senza variabile, `NAK`, eco, risposta senza `\r`, seriale in uno scambio fuori sequenza, UTF-16LE in `sf_answer`, report.
+  - **Nessuna sostituzione sbagliata:** seriale di 5 caratteri e seriale `000001` con una risposta `QPIWS`.
+  - **File completo:** il JSON scritto da `UsbDiagJson::write()` dopo l'oscuramento è valido, non contiene il seriale né in testo né in esadecimale, e ha le stesse chiavi. Senza seriale il file è identico byte per byte.
+  - **Playwright:** nessun test nuovo, la pagina web non cambia. Nessun video dimostrativo previsto.
+  - **Non coperto dai test nativi:** la chiamata nella rotta. Si verifica con la compilazione delle quattro schede e scaricando la diagnostica dalla scheda di prova, solo dopo il consenso del maintainer.
+tasks:
+  - id: TASK-01
+    title: Test dei campi che contengono il seriale
+    type: Test
+    status: TODO
+    body: |
+      ## Descrizione
+      **Objective:** descrivere con test nativi l'oscuramento dei campi con il nome del seriale, prima del codice.
+      **Read:** `test/test_usb_diag_json/test_main.cpp` (`baseSnapshot()`, `serialSection()`, `writeChunked()`), `lib/USBHostUPS/src/UsbDiagSnapshot.h`.
+      **Change:** nuova suite `test/test_usb_diag_mask` che include `UsbDiagMask.h`.
+      **Steps:**
+      1. `serial_number`, `serial.serial_number`, `ups.serial`, `device.serial` e `unmapped.ups.powersummary.serialnumber` diventano `X` con la stessa lunghezza.
+      2. Le variabili senza `serial` nell'ultimo elemento del nome non cambiano.
+      3. Vuoto, soli spazi, soli zeri e soli trattini non cambiano.
+      4. Un seriale di 3 caratteri è oscurato nei campi.
+      5. Un'istantanea senza seriale scritta con `UsbDiagJson::write()` è identica byte per byte prima e dopo.
+      **Verify:** `pio test -e native -f test_usb_diag_mask` fallisce perché manca `UsbDiagMask.h`.
+      **Done:** i test esistono e falliscono per il motivo atteso.
+      **Blockers:** nessuno. Usare solo seriali inventati.
+
+      ## File Coinvolti
+      - test/test_usb_diag_mask/test_main.cpp — nuova suite
+
+      ## Criteri di Completamento
+      - [ ] La suite copre i cinque punti e fallisce per l'assenza dell'unità
+      - [ ] Nessun numero di serie reale nei test
+  - id: TASK-02
+    title: Unità UsbDiagMask, oscuramento dei campi
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-01
+    body: |
+      ## Descrizione
+      **Objective:** creare `maskSerialNumbers(UsbDiagSnapshot&)` con la parte sui campi.
+      **Read:** `lib/WebApi/src/UsbDiagJson.h`, `lib/USBHostUPS/src/UsbDiagSnapshot.h`, `lib/USBHostUPS/src/UPSData.h` (`UPSParameter`).
+      **Change:** nuovi `UsbDiagMask.h` e `UsbDiagMask.cpp`.
+      **Steps:**
+      1. Funzione interna per il valore non significativo: nessuna lettera o cifra diversa da `0`.
+      2. Funzione interna per il nome: `serial` nell'ultimo elemento, senza distinzione tra maiuscole e minuscole.
+      3. Sostituzione di ogni byte con `X`, stessa lunghezza.
+      4. Commento in inglese nell'header: scopo, cosa resta leggibile, perché opera sull'istantanea.
+      **Verify:** `pio test -e native -f test_usb_diag_mask` passa.
+      **Done:** test del TASK-01 verdi, nessuna dipendenza da ESP-IDF o dalla rete.
+      **Blockers:** nessuno.
+
+      ## File Coinvolti
+      - lib/WebApi/src/UsbDiagMask.h — dichiarazione e contratto
+      - lib/WebApi/src/UsbDiagMask.cpp — implementazione
+
+      ## Criteri di Completamento
+      - [ ] I test del TASK-01 passano
+      - [ ] Nessun `#include` di ESP-IDF o di rete nell'unità
+  - id: TASK-03
+    title: Test dei dati grezzi e della risposta a QID
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-02
+    body: |
+      ## Descrizione
+      **Objective:** descrivere con test nativi l'oscuramento negli scambi Q*, nella risposta di stringa fallita e nei report.
+      **Read:** `test/test_usb_diag_json/test_main.cpp` (`qxExchange()`), `lib/USBHostUPS/src/QxMegatec.cpp:60-106`, `lib/USBHostUPS/src/QxVoltronic.cpp:885-897` e `3013-3025`.
+      **Change:** nuovi casi nella suite.
+      **Steps:**
+      1. Megatec: seriale nella risposta a `I\r`, il resto della risposta invariato, `answer_text` e `answer_hex` coerenti nel JSON.
+      2. Voltronic: `(12345678901234\r` a `QID\r` con e senza `device.serial`; restano `(` e `\r`.
+      3. `QID` con `(NAK\r`, eco `QID\r` e `(00000000000000\r` invariati; risposta senza `\r` oscurata fino alla fine.
+      4. Seriale di `QID` in uno scambio con un altro comando: oscurato.
+      5. `sf_answer` in UTF-16LE e un report con il seriale in ASCII: cambiano solo i byte dei caratteri.
+      6. Seriale di 5 caratteri e seriale `000001`: dati grezzi invariati, compresa una risposta `QPIWS` di bit.
+      7. Seriale contenuto in `product` o in un'altra variabile: oscurato.
+      8. File completo: JSON valido, stesse chiavi, seriale assente in testo e in esadecimale.
+      **Verify:** i casi nuovi falliscono, quelli del TASK-01 passano.
+      **Done:** ogni caso fallisce per il motivo atteso.
+      **Blockers:** nessuno.
+
+      ## File Coinvolti
+      - test/test_usb_diag_mask/test_main.cpp — casi sui dati grezzi
+
+      ## Criteri di Completamento
+      - [ ] Gli otto punti sono coperti
+      - [ ] I casi nuovi falliscono prima del TASK-04
+  - id: TASK-04
+    title: Oscuramento nei dati grezzi e nella risposta a QID
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-03
+    body: |
+      ## Descrizione
+      **Objective:** completare `maskSerialNumbers()` con la ricerca nei dati grezzi e la regola di `QID`.
+      **Read:** `lib/WebApi/src/UsbDiagMask.cpp`, "Soluzione tecnica" del piano.
+      **Change:** `UsbDiagMask.cpp`.
+      **Steps:**
+      1. Raccogliere i valori prima di oscurare i campi, senza spazi iniziali e finali; aggiungere quello letto dalle risposte a `QID`.
+      2. Tenere per la ricerca solo i valori con almeno 6 caratteri, di cui almeno 3 diversi (costanti con nome).
+      3. Una sola funzione di ricerca sui byte, con passo 1 (ASCII) e 2 (UTF-16LE), usata per scambi, `sf_answer` e report; la stessa regola per le stringhe.
+      4. Regola di `QID` come nel piano.
+      **Verify:** `pio test -e native -f test_usb_diag_mask -f test_usb_diag_json`.
+      **Done:** tutti i casi verdi, nessuna logica duplicata tra byte e stringhe.
+      **Blockers:** nessuno.
+
+      ## File Coinvolti
+      - lib/WebApi/src/UsbDiagMask.cpp — ricerca nei dati grezzi e regola di QID
+
+      ## Criteri di Completamento
+      - [ ] Tutta la suite `test_usb_diag_mask` passa
+      - [ ] `test_usb_diag_json` passa senza modifiche
+  - id: TASK-05
+    title: Chiamata nella rotta /api/usb/dump
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-04
+    body: |
+      ## Descrizione
+      **Objective:** oscurare il seriale in ogni download.
+      **Read:** `src/network/web_config_server.cpp:183-213`.
+      **Change:** una chiamata a `maskSerialNumbers(snap)` prima di `UsbDiagJson::write()`.
+      **Steps:**
+      1. Includere `UsbDiagMask.h` e aggiungere la chiamata dopo `snapshotUSBDiagnostics(snap)`.
+      2. Aggiungere una riga al commento di `UsbDiagJson.h`: il chiamante oscura prima il seriale.
+      3. Cercare altri usi di `UsbDiagJson::write()` nel firmware: ce ne deve essere uno solo.
+      **Verify:** `pio run -e esp32-s3-standard`.
+      **Done:** il firmware compila e l'unica chiamata a `write()` è preceduta dall'oscuramento.
+      **Blockers:** se risulta un secondo punto che scrive l'export, fermarsi e segnalarlo.
+
+      ## File Coinvolti
+      - src/network/web_config_server.cpp — chiamata nella rotta
+      - lib/WebApi/src/UsbDiagJson.h — commento
+
+      ## Criteri di Completamento
+      - [ ] Il firmware ESP32-S3 compila
+      - [ ] Nessun export scritto senza oscuramento
+  - id: TASK-06
+    title: Testo dei moduli delle issue
+    type: Impl
+    status: TODO
+    dependencies:
+      - TASK-05
+    body: |
+      ## Descrizione
+      **Objective:** dire nei moduli da quale versione il seriale è oscurato.
+      **Read:** le voci `usb_diagnostics` dei tre moduli.
+      **Change:** una frase breve in inglese in ognuno; in `ups_report.yml` sostituisce l'invito a cancellare `serial_number`.
+      **Steps:**
+      1. Testo: "From v1.25.0 the UPS serial number is masked in this file. With an earlier version, remove it by hand before uploading." Adattare il numero se la prossima versione è un'altra.
+      2. Non modificare README.md e README.it.md (decisione del maintainer).
+      **Verify:** i tre file restano YAML validi.
+      **Done:** i tre moduli hanno la frase, i README sono invariati.
+      **Blockers:** nessuno.
+
+      ## File Coinvolti
+      - .github/ISSUE_TEMPLATE/bug_report.yml — frase nella descrizione
+      - .github/ISSUE_TEMPLATE/new_ups.yml — frase nella descrizione
+      - .github/ISSUE_TEMPLATE/ups_report.yml — sostituzione della frase attuale
+
+      ## Criteri di Completamento
+      - [ ] I tre moduli sono aggiornati e validi
+      - [ ] README.md e README.it.md invariati
+  - id: TASK-07
+    title: Verifica finale
+    type: Test
+    status: TODO
+    dependencies:
+      - TASK-05
+      - TASK-06
+    body: |
+      ## Descrizione
+      **Objective:** verificare la modifica su tutta la suite e su tutte le schede.
+      **Read:** `AGENTS.md`, "Build and test".
+      **Change:** nessun file.
+      **Steps:**
+      1. Suite nativa completa, test Python degli script, compilazione di `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`.
+      2. `git diff --numstat` senza file binari.
+      3. Solo con il consenso esplicito del maintainer: sulla scheda di prova scaricare la diagnostica e controllare che il seriale non ci sia e che `ups.serial` in NUT sia quello vero. Non stampare il seriale; ripristinare il firmware di partenza.
+      **Verify:** i comandi sopra.
+      **Done:** tutto verde; l'esito, o l'assenza, della prova sulla scheda è scritto nella chiusura.
+      **Blockers:** senza consenso la prova sulla scheda si salta e si dichiara.
+
+      ## File Coinvolti
+      - nessuno
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa e test Python passano
+      - [ ] Le quattro schede compilano
+      - [ ] Esito della prova sulla scheda dichiarato
