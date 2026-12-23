@@ -15,7 +15,7 @@ static const BoardConfig NANO_ESP32_BOARD = {
         { 33, 37, "octal PSRAM" },
         { 43, 44, "serial console" } },
       4, { 0, 3, 45, 46 } },
-    { -1, -1 },  // no status LED: RGB pins are strapping pins
+    { -1, -1, false },  // no status LED: RGB pins are strapping pins
     { 1, { { "otg", "USB OTG", 0 } } },
     { "ESP32-NUT", "12345678", false, 3, 0, NetworkMode::WIFI },
 };

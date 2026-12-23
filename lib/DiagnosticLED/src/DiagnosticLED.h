@@ -29,6 +29,12 @@ public:
     // Pins from the board profile (US-090); a pin of -1 means no LED: every call is a no-op
     void begin(int8_t pin, int8_t power_pin);
 
+    // Moves the LED to other pins while the board runs (US-180): the old pins are released
+    // and the LED goes on from the new one, with the same state, colours and brightness.
+    // The caller checks the pin first: after a pin the chip refuses, Adafruit_NeoPixel 1.15.5
+    // does not draw any more until a restart
+    void setPins(int8_t pin, int8_t power_pin);
+
     // Sets the current state of the LED
     void setState(LedState state);
 
@@ -68,6 +74,7 @@ public:
 
 private:
     int8_t _pin;
+    int8_t _powerPin;
     bool _enabled;      // the board has a LED and begin() ran
     bool _userOn;       // the user did not turn it off
     LedState _state;
@@ -92,6 +99,7 @@ private:
     bool visible() const;
     uint8_t effectiveBrightness() const;
     void applyOutput();
+    void startPixels(int8_t pin, int8_t power_pin);
     void setPixelColorAndShow(uint32_t color);
 };
 

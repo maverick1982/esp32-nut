@@ -6,10 +6,24 @@ import { clickTab, serveIndex } from './support/webui';
 // restart). Serves the real data/www sources (support/webui.ts) and mocks
 // GET/POST /api/board with page.route.
 
+interface GpioRange { first: number; last: number; reason: string }
+
+interface LedPinJson {
+  gpio: number;
+  default: number;
+  gpio_max: number;
+  reserved: GpioRange[];
+  caution: GpioRange[];
+  strapping: number[];
+  conflict?: number;
+}
+
 interface BoardJson {
   id: string;
   label: string;
   led?: { present: boolean; on: boolean; level: number; levels: number };
+  // US-180
+  led_pin?: LedPinJson;
   usb: { ports: { id: string; label: string }[]; port: string };
   // US-114
   auto_shutdown?: { on: boolean; available: boolean; reason?: string };
@@ -30,6 +44,21 @@ function s3Board(): BoardJson {
     led: { present: true, on: true, level: 3, levels: 5 },
     usb: { ports: [{ id: 'otg', label: 'USB OTG' }], port: 'otg' },
     auto_shutdown: { on: false, available: true },
+  };
+}
+
+// GET /api/board of the ESP32-S3 image (WebApiJson::boardSettingsJson)
+function s3LedPin(gpio = 48): LedPinJson {
+  return {
+    gpio, default: 48, gpio_max: 48,
+    reserved: [
+      { first: 19, last: 20, reason: 'USB port of the UPS' },
+      { first: 22, last: 25, reason: 'not present on the ESP32-S3' },
+      { first: 26, last: 32, reason: 'flash and PSRAM' },
+      { first: 43, last: 44, reason: 'serial console' },
+    ],
+    caution: [{ first: 33, last: 37, reason: 'octal PSRAM' }],
+    strapping: [0, 3, 45, 46],
   };
 }
 
@@ -88,6 +117,12 @@ test.describe('Board page (US-094)', () => {
       let restart = false;
       if (typeof body.led_on === 'boolean' && mock.board.led) mock.board.led.on = body.led_on;
       if (typeof body.led_level === 'number' && mock.board.led) mock.board.led.level = body.led_level;
+      if (typeof body.led_pin === 'number' && mock.board.led_pin) {
+        mock.board.led_pin.gpio = body.led_pin;
+        // The W5500 no longer holds the pin: the LED is back
+        delete mock.board.led_pin.conflict;
+        mock.board.led = mock.board.led || { present: true, on: true, level: 3, levels: 5 };
+      }
       if (typeof body.auto_shutdown === 'boolean' && mock.board.auto_shutdown) {
         mock.board.auto_shutdown.on = body.auto_shutdown;
       }
@@ -216,11 +251,115 @@ test.describe('Board page (US-094)', () => {
     await expect(levelButton(page, 2)).toBeEnabled();
   });
 
+  // US-180 (#225): GPIO of the status LED
+  test('LED pin: GPIO 35 shows the PSRAM warning and is applied without a restart', async ({ page }) => {
+    mock.board.led_pin = s3LedPin();
+    await openBoardTab(page);
+
+    await expect(page.locator('#row-led-pin')).toBeVisible();
+    await expect(page.locator('#led-pin')).toHaveValue('48');
+    await expect(page.locator('#led-pin-apply')).toBeDisabled();
+    await expect(page.locator('#led-pin-default')).toBeHidden();
+    await expect(page.locator('#led-pin-note')).toBeHidden();
+    await expect(page.locator('#row-led-pin a')).toHaveAttribute(
+      'href', 'https://github.com/maverick1982/esp32-nut#known-led-pins');
+
+    await page.locator('#led-pin').fill('35');
+    await expect(page.locator('#led-pin-note')).toContainText('octal PSRAM');
+    await expect(page.locator('#led-pin-note')).toHaveClass(/warning/);
+    await page.locator('#led-pin-apply').click();
+
+    await expect(page.locator('#led-result')).toContainText('LED moved to GPIO 35');
+    expect(mock.posts.map(p => p.body)).toEqual([{ led_pin: 35 }]);
+    await expect(page.locator('#led-pin-apply')).toBeDisabled();
+    await expect(page.locator('#led-pin-default')).toHaveText('Use default (48)');
+    await expect(page.locator('#usb-section')).toBeHidden();
+
+    await page.locator('#led-pin-default').click();
+    await expect(page.locator('#led-result')).toContainText('LED moved to GPIO 48');
+    expect(mock.posts[1].body).toEqual({ led_pin: 48 });
+    await expect(page.locator('#led-pin')).toHaveValue('48');
+    await expect(page.locator('#led-pin-default')).toBeHidden();
+    await expect(page.locator('#led-pin-note')).toBeHidden();
+  });
+
+  test('LED pin: reserved, missing and invalid GPIOs cannot be applied', async ({ page }) => {
+    mock.board.led_pin = s3LedPin();
+    await openBoardTab(page);
+
+    const refused: [string, string][] = [
+      ['27', 'GPIO 27 cannot be used for the status LED: flash and PSRAM'],
+      ['19', 'GPIO 19 cannot be used for the status LED: USB port of the UPS'],
+      ['49', 'GPIO 49 does not exist on this board'],
+      ['-1', 'GPIO -1 does not exist on this board'],
+      ['3.5', 'Enter a whole number'],
+    ];
+    for (const [value, text] of refused) {
+      await page.locator('#led-pin').fill(value);
+      await expect(page.locator('#led-pin-note')).toContainText(text);
+      await expect(page.locator('#led-pin-note')).not.toHaveClass(/warning/);
+      await expect(page.locator('#led-pin-apply')).toBeDisabled();
+      await page.locator('#led-pin').press('Enter');
+    }
+    await page.locator('#led-pin').fill('');
+    await expect(page.locator('#led-pin-apply')).toBeDisabled();
+    await page.locator('#led-pin').press('Enter');
+    expect(mock.posts).toHaveLength(0);
+
+    await page.locator('#led-pin').fill('45');
+    await expect(page.locator('#led-pin-note')).toContainText('GPIO 45 is a strapping pin');
+    await expect(page.locator('#led-pin-apply')).toBeEnabled();
+  });
+
+  test('LED pin: refused by the board, the message is shown and the saved pin stays', async ({ page }) => {
+    mock.board.led_pin = s3LedPin();
+    await openBoardTab(page);
+    mock.postStatus = 400;
+    mock.postError = 'GPIO 21 is used by the W5500';
+
+    await page.locator('#led-pin').fill('21');
+    await page.locator('#led-pin').press('Enter');
+    await expect(page.locator('#led-pin-note')).toContainText('GPIO 21 is used by the W5500');
+    await expect(page.locator('#led-pin')).toHaveValue('21');
+    await expect(page.locator('#led-result')).toBeEmpty();
+    expect(mock.posts).toHaveLength(1);
+    // Still on 48: the default is in use
+    await expect(page.locator('#led-pin-default')).toBeHidden();
+    await expect(page.locator('#level-picker')).not.toHaveClass(/invalid/);
+  });
+
+  test('LED pin taken by the W5500: only the pin row, and a free pin brings the LED back', async ({ page }) => {
+    mock.board.led_pin = { ...s3LedPin(), conflict: 48 };
+    delete mock.board.led;
+    await openBoardTab(page);
+
+    await expect(page.locator('#led-section')).toBeVisible();
+    await expect(page.locator('#row-led-pin')).toBeVisible();
+    await expect(page.locator('#row-led-on')).toBeHidden();
+    await expect(page.locator('#row-brightness')).toBeHidden();
+    await expect(page.locator('#led-pin-note')).toContainText('GPIO 48 is used by the W5500');
+
+    await page.locator('#led-pin').fill('21');
+    await page.locator('#led-pin-apply').click();
+    await expect(page.locator('#row-led-on')).toBeVisible();
+    await expect(page.locator('#row-brightness')).toBeVisible();
+    await expect(page.locator('#led-pin-note')).toBeHidden();
+    await expect(page.locator('#led-result')).toContainText('LED moved to GPIO 21');
+  });
+
+  test('LED pin: no row on a board without the setting', async ({ page }) => {
+    await openBoardTab(page);
+    await expect(page.locator('#led-section')).toBeVisible();
+    await expect(page.locator('#row-led-pin')).toBeHidden();
+  });
+
   test('375 px: no horizontal scroll with LED and two USB ports', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     mock.board = dualBoard(true);
+    mock.board.led_pin = s3LedPin(35);
     await openBoardTab(page);
     await expect(page.locator('#usb-section')).toBeVisible();
+    await expect(page.locator('#row-led-pin')).toBeVisible();
 
     const overflow = await page.evaluate(() => {
       const doc = document.documentElement;
@@ -229,6 +368,12 @@ test.describe('Board page (US-094)', () => {
     });
     expect(overflow.page, 'page horizontal overflow').toBeLessThanOrEqual(0);
     expect(overflow.area, '.content-area horizontal overflow').toBeLessThanOrEqual(0);
+
+    // The text of the LED pin row is above the field, not squeezed beside it
+    const label = (await page.locator('#row-led-pin .board-label').boundingBox())!;
+    const field = (await page.locator('#row-led-pin .led-pin-control').boundingBox())!;
+    expect(label.width).toBeGreaterThan(200);
+    expect(field.y).toBeGreaterThanOrEqual(label.y + label.height);
 
     const box = (await page.locator('#btn-save-usb').boundingBox())!;
     expect(box.x + box.width).toBeLessThanOrEqual(375);

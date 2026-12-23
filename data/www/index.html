@@ -1305,11 +1305,12 @@
 
                     <div class="board-body">
 
-                        <!-- Status LED (only if the profile has a LED) -->
+                        <!-- Status LED (only if the profile has a LED). When the W5500 took its pin
+                             only the pin row is shown (US-180) -->
                         <section class="board-section" id="led-section" hidden>
                             <div class="cred-section">Status LED</div>
 
-                            <div class="board-row">
+                            <div class="board-row" id="row-led-on">
                                 <div class="board-label">
                                     <span class="board-name">
                                         <span class="led-preview" id="led-preview" aria-hidden="true"></span>
@@ -1347,6 +1348,35 @@
                                         <span>Max</span>
                                     </div>
                                 </div>
+                            </div>
+
+                            <!-- US-180: GPIO of the LED, only on the boards whose profile allows it (led_pin of the GET) -->
+                            <div class="board-row" id="row-led-pin" hidden>
+                                <div class="board-label">
+                                    <span class="board-name">LED pin</span>
+                                    <span class="board-hint">Data GPIO of the addressable LED (WS2812) of your board.
+                                        Applied immediately, no restart; with a wrong pin the LED just stays off.
+                                        See the <a href="https://github.com/maverick1982/esp32-nut#known-led-pins"
+                                            target="_blank" rel="noopener">pins of known boards</a>.</span>
+                                </div>
+                                <div class="board-control led-pin-control">
+                                    <div class="pin-input"><span class="pin-prefix">GPIO</span>
+                                        <input type="number" id="led-pin" min="0" step="1" inputmode="numeric"
+                                            aria-label="GPIO of the status LED" aria-describedby="led-pin-note"></div>
+                                    <button type="button" class="btn btn-primary" id="led-pin-apply" disabled>
+                                        <span class="glow"></span>
+                                        Apply
+                                    </button>
+                                    <button type="button" class="btn btn-outline" id="led-pin-default" hidden></button>
+                                </div>
+                            </div>
+                            <!-- Why a GPIO is refused, a warning for an allowed one, or the W5500 conflict -->
+                            <div class="auth-alert" id="led-pin-note" role="status" hidden>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="10" />
+                                    <path d="M12 8v4M12 16h.01" />
+                                </svg>
+                                <span id="led-pin-note-text"></span>
                             </div>
 
                             <!-- Outcome of the last LED change (applied immediately) -->

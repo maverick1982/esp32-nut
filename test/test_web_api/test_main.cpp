@@ -1954,6 +1954,116 @@ void test_board_json_without_led_when_the_w5500_takes_its_pin(void) {
     TEST_ASSERT_EQUAL_STRING("{\"error\":\"No status LED on this board\"}", out.c_str());
 }
 
+// --- US-180 (#225): GPIO of the status LED ---
+
+static JsonDocument ledPinDoc(const BoardConfig& profile, int8_t pin, const EthSpiSettings& eth) {
+    BoardSettings s = defaultsFor(profile);
+    s.led_pin = pin;
+    const BoardLedPinInfo info = { profile, eth };
+    const BoardConfig in_use = boardWithEthSpi(boardWithLedPin(profile, pin), eth);
+    JsonDocument doc;
+    deserializeJson(doc, WebApiJson::boardSettingsJson(in_use, s, AutoShutdownAvailability::AVAILABLE, nullptr,
+                                                       &info));
+    return doc;
+}
+
+static int checkLedPinJson(const char* json, const BoardConfig& profile, const EthSpiSettings& eth, int8_t& pin,
+                           String& out) {
+    JsonDocument doc;
+    deserializeJson(doc, json);
+    const BoardLedPinInfo info = { profile, eth };
+    return WebApiJson::checkLedPinBody(doc, info, pin, out);
+}
+
+void test_board_json_led_pin(void) {
+    JsonDocument doc = ledPinDoc(board(), 48, ethSpiDefaults());
+    std::string text;
+    serializeJson(doc["led_pin"], text);
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"gpio\":48,\"default\":48,\"gpio_max\":48,\"reserved\":["
+        "{\"first\":19,\"last\":20,\"reason\":\"USB port of the UPS\"},"
+        "{\"first\":22,\"last\":25,\"reason\":\"not present on the ESP32-S3\"},"
+        "{\"first\":26,\"last\":32,\"reason\":\"flash and PSRAM\"},"
+        "{\"first\":43,\"last\":44,\"reason\":\"serial console\"}],"
+        "\"caution\":[{\"first\":33,\"last\":37,\"reason\":\"octal PSRAM\"}],"
+        "\"strapping\":[0,3,45,46]}",
+        text.c_str());
+    TEST_ASSERT_TRUE(doc["led"]["present"].as<bool>());
+
+    doc = ledPinDoc(board(), 35, ethSpiDefaults());
+    TEST_ASSERT_EQUAL(35, doc["led_pin"]["gpio"].as<int>());
+    TEST_ASSERT_EQUAL(48, doc["led_pin"]["default"].as<int>());
+}
+
+void test_board_json_led_pin_taken_by_the_w5500(void) {
+    // No "led" as in US-171, but the pin can still be changed
+    JsonDocument doc = ledPinDoc(board(), 48, ethElite());
+    TEST_ASSERT_TRUE(doc["led"].isNull());
+    TEST_ASSERT_EQUAL(48, doc["led_pin"]["gpio"].as<int>());
+    TEST_ASSERT_EQUAL(48, doc["led_pin"]["conflict"].as<int>());
+    // LED moved to another GPIO: both work
+    doc = ledPinDoc(board(), 35, ethElite());
+    TEST_ASSERT_TRUE(doc["led"]["present"].as<bool>());
+    TEST_ASSERT_TRUE(doc["led_pin"]["conflict"].isNull());
+}
+
+void test_board_json_without_the_led_pin_setting(void) {
+    TEST_ASSERT_TRUE(ledPinDoc(P4_LIKE, -1, ethSpiDefaults())["led_pin"].isNull());
+}
+
+void test_led_pin_body_accepted(void) {
+    int8_t pin = 48;
+    String out;
+    TEST_ASSERT_EQUAL(0, checkLedPinJson("{\"led_pin\":35}", board(), ethSpiDefaults(), pin, out));
+    TEST_ASSERT_EQUAL_INT8(35, pin);
+    TEST_ASSERT_EQUAL(0, checkLedPinJson("{\"led_pin\":48}", board(), ethSpiDefaults(), pin, out));
+    TEST_ASSERT_EQUAL_INT8(48, pin);
+    // Without the key nothing changes, also on a board without the setting
+    pin = 35;
+    TEST_ASSERT_EQUAL(0, checkLedPinJson("{\"led_on\":true}", board(), ethSpiDefaults(), pin, out));
+    TEST_ASSERT_EQUAL_INT8(35, pin);
+    pin = -1;
+    TEST_ASSERT_EQUAL(0, checkLedPinJson("{\"usb_port\":\"fs\"}", P4_LIKE, ethSpiDefaults(), pin, out));
+    TEST_ASSERT_EQUAL_INT8(-1, pin);
+}
+
+void test_led_pin_body_refused(void) {
+    int8_t pin = 48;
+    String out;
+    const char* bad[] = { "{\"led_pin\":true}", "{\"led_pin\":2.5}", "{\"led_pin\":\"35\"}", "{\"led_pin\":null}" };
+    for (const char* b : bad) {
+        TEST_ASSERT_EQUAL_MESSAGE(400, checkLedPinJson(b, board(), ethSpiDefaults(), pin, out), b);
+        TEST_ASSERT_EQUAL_STRING("{\"error\":\"Invalid LED pin\"}", out.c_str());
+    }
+    TEST_ASSERT_EQUAL(400, checkLedPinJson("{\"led_pin\":27}", board(), ethSpiDefaults(), pin, out));
+    TEST_ASSERT_EQUAL_STRING("{\"error\":\"GPIO 27 cannot be used for the status LED: flash and PSRAM\"}", out.c_str());
+    // 304 is 48 in 8 bits: never truncated
+    TEST_ASSERT_EQUAL(400, checkLedPinJson("{\"led_pin\":304}", board(), ethSpiDefaults(), pin, out));
+    TEST_ASSERT_EQUAL_STRING("{\"error\":\"GPIO 304 does not exist on this board\"}", out.c_str());
+    TEST_ASSERT_EQUAL(400, checkLedPinJson("{\"led_pin\":21}", board(), ethElite(), pin, out));
+    TEST_ASSERT_EQUAL_STRING("{\"error\":\"GPIO 21 is used by the W5500\"}", out.c_str());
+    TEST_ASSERT_EQUAL(400, checkLedPinJson("{\"led_pin\":35}", P4_LIKE, ethSpiDefaults(), pin, out));
+    TEST_ASSERT_EQUAL_STRING("{\"error\":\"The status LED pin cannot be changed on this board\"}", out.c_str());
+    TEST_ASSERT_EQUAL_INT8(48, pin);
+}
+
+void test_eth_spi_follows_the_chosen_led_pin(void) {
+    const BoardConfig chosen = boardWithLedPin(board(), 35);
+    JsonDocument doc;
+    deserializeJson(doc, WebApiJson::ethSpiJson(chosen, ethSpiDefaults(), "off", ""));
+    TEST_ASSERT_EQUAL(1, doc["led_pins"].size());
+    TEST_ASSERT_EQUAL(35, doc["led_pins"][0].as<int>());
+
+    // GPIO 48 and 38 are ordinary pins now: no LED warning
+    JsonDocument body;
+    deserializeJson(body, "{\"enabled\":true,\"pins\":{\"sck\":48,\"mosi\":21,\"miso\":47,\"cs\":38}}");
+    EthSpiSettings next;
+    bool restart = false;
+    String out;
+    TEST_ASSERT_EQUAL(0, WebApiJson::checkEthSpiBody(body, chosen, ethSpiDefaults(), next, restart, out));
+    TEST_ASSERT_EQUAL_STRING("{\"success\":true,\"restart\":true,\"warnings\":[]}", out.c_str());
+}
+
 void test_eth_spi_body_duplicate_and_required(void) {
     EthSpiSettings next;
     bool restart = false;
@@ -3716,6 +3826,12 @@ int main(int argc, char **argv) {
     RUN_TEST(test_eth_spi_body_us126_overload_ignores_the_mode);
     RUN_TEST(test_eth_spi_body_led_pin_allowed_with_a_warning);
     RUN_TEST(test_board_json_without_led_when_the_w5500_takes_its_pin);
+    RUN_TEST(test_board_json_led_pin);
+    RUN_TEST(test_board_json_led_pin_taken_by_the_w5500);
+    RUN_TEST(test_board_json_without_the_led_pin_setting);
+    RUN_TEST(test_led_pin_body_accepted);
+    RUN_TEST(test_led_pin_body_refused);
+    RUN_TEST(test_eth_spi_follows_the_chosen_led_pin);
     RUN_TEST(test_network_links_with_w5500);
     RUN_TEST(test_remote_log_json);
     RUN_TEST(test_remote_log_body_full_update);

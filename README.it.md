@@ -220,7 +220,7 @@ Un ESP32-S3 può usare l'Ethernet via cavo con un modulo SPI W5500: un modulo es
 - **Fili**: SCK, MOSI, MISO e CS sono obbligatori; INT e RST sono facoltativi. Alimenta il modulo a 3,3 V e collega GND. Senza INT la scheda legge il chip a intervalli regolari; senza RST non viene fatto il reset hardware del modulo.
 - **Pin non ammessi** (la pagina li rifiuta): GPIO 19-20 (porta USB dell'UPS), 22-25 (non presenti sull'ESP32-S3), 26-37 (flash e PSRAM), 43-44 (console seriale) e lo stesso GPIO in due campi.
 - **Pin di strapping** (GPIO 0, 3, 45, 46): ammessi con un avviso, perché la scheda potrebbe non avviarsi se il modulo ne tiene uno alto o basso all'accensione.
-- **Pin del LED di stato** (48 e 38 sulla DevKit): ammessi con un avviso, per le schede che hanno il W5500 su uno di essi, come la LilyGO T-ETH-Elite. Finché il W5500 è attivo e usa uno di questi pin, la scheda non avvia il LED di stato e **Board Settings** non mostra né la sezione **Status LED** né la sezione **LED customization**. Con il W5500 spento il LED torna a funzionare, con le impostazioni salvate.
+- **Pin del LED di stato** (48 e 38 sulla DevKit, oppure il pin impostato in **Board Settings**): ammessi con un avviso, per le schede che hanno il W5500 su uno di essi, come la LilyGO T-ETH-Elite. Finché il W5500 è attivo e usa uno di questi pin, la scheda non avvia il LED di stato e **Board Settings** ne mostra solo il pin, **LED pin**: se la tua scheda ha il LED altrove, scegli lì un GPIO libero. Con il W5500 spento il LED torna a funzionare, con le impostazioni salvate.
 - **Attivazione**: nella scheda **Network**, sezione **Ethernet module (W5500)**, attiva **Use a W5500 module**, inserisci i GPIO e salva. La scheda si riavvia. I valori di esempio in grigio (SCK 12, MOSI 11, MISO 13, CS 10, INT 9, RST 14) sono sei pin adiacenti sul connettore della DevKitC-1, nessuno di strapping.
 - **Collegamento da usare** (**Link to use**): con il modulo attivo la sezione W5500 offre tre scelte. È attivo un solo collegamento alla volta e la scheda ha lo stesso nome host su entrambi (quello della scheda **Network**, oppure il predefinito `esp32-nut-xxxxxx`).
   - **Automatic** (predefinito): Ethernet se il cavo ha il link e riceve un indirizzo in DHCP, altrimenti Wi-Fi. Se il cavo viene staccato mentre la scheda è accesa, passa al Wi-Fi entro 30 s e torna all'Ethernet quando il cavo viene ricollegato; ogni passaggio lascia una riga nel **System Log**. Se il cavo ha il link ma il router non gli dà un indirizzo, la scheda resta sul Wi-Fi e riprova il cavo quando viene ricollegato, oppure dopo 5 minuti. Il passaggio richiede una rete Wi-Fi configurata: non va mai verso l'access point né parte da lì.
@@ -239,6 +239,21 @@ Un ESP32-S3 può usare l'Ethernet via cavo con un modulo SPI W5500: un modulo es
 | Waveshare ESP32-S3-ETH / ESP32-S3-POE-ETH | 13 | 11 | 12 | 14 | 10 | 9 | USB-C, non documentata come host: può servire un adattatore OTG | [Wiki Waveshare](https://www.waveshare.com/wiki/ESP32-S3-ETH), provata con il modulo PoE ([#64](https://github.com/maverick1982/esp32-nut/issues/64)) |
 | LilyGO T-ETH-Lite S3 | 10 | 12 | 11 | 9 | 13 | 14 | Non nota | [`utilities.h`](https://github.com/Xinyuan-LilyGO/LilyGO-T-ETH-Series) (il wiki riporta valori diversi) |
 | LilyGO T-ETH-Elite (ESP32-S3) | 48 | 21 | 47 | 45 | 14 | - | USB-C; con l'alimentazione PoE porta l'interruttore **OTG SW** su ON perché la porta fornisca i 5 V | [`utilities.h`](https://github.com/Xinyuan-LilyGO/LilyGO-T-ETH-Series) (`LILYGO_T_ETH_ELITE_ESP32S3`); il LED di stato resta spento (GPIO 48), come il LED verde della scheda (GPIO 38); segnalata nella [#200](https://github.com/maverick1982/esp32-nut/issues/200) |
+
+<a id="known-led-pins"></a>
+
+### Pin noti del LED
+
+L'immagine ESP32-S3 pilota un LED indirizzabile (WS2812), per impostazione predefinita sul GPIO 48 come sulla DevKitC-1. Se il LED della tua scheda è su un altro GPIO, impostalo in **Board Settings** > **Status LED** > **LED pin**: il cambio è immediato, senza riavvio. Con un pin sbagliato il LED resta solo spento; i GPIO della porta USB, della flash e della console seriale vengono rifiutati.
+
+Verifica il pin sullo schema della tua scheda; per aggiungere una scheda manda una PR.
+
+| Scheda | Pin del LED | Fonte |
+| :--- | :-: | :--- |
+| ESP32-S3-DevKitC-1 e schede compatibili | 48 (predefinito) | Provato; il GPIO 38 viene portato alto, per alimentare il LED sulle schede che lo richiedono |
+| M5Stack AtomS3 Lite | 35 | [`pins_arduino.h`](https://github.com/espressif/arduino-esp32/blob/master/variants/m5stack_atoms3/pins_arduino.h) di arduino-esp32; LED non ancora provato, la scheda è segnalata funzionante nella [#225](https://github.com/maverick1982/esp32-nut/discussions/225) |
+
+**M5Stack AtomS3 Lite**: alcuni UPS, come l'Eaton Ellipse PRO 1600, non forniscono i 5 V sulla porta USB. In questo caso serve un cavo OTG sdoppiato con un caricatore collegato ([#225](https://github.com/maverick1982/esp32-nut/discussions/225)).
 
 ### Case in Stampa 3D (Opzionale)
 
@@ -334,7 +349,7 @@ La Web UI è protetta da nome utente e password.
 - **Modulo Ethernet W5500** (scheda **Network**, ESP32-S3, spento di default): i pin di un W5500 collegato alla scheda e il collegamento da usare (Automatic, Ethernet, Wi-Fi), vedi [Ethernet con un modulo W5500](#ethernet-con-un-modulo-w5500-esp32-s3). La scheda si riavvia per applicarli.
 - **Automatic shutdown** (scheda **Board Settings**, disattivato di default): quando l'UPS è a batteria e segnala batteria scarica (`OB LB`), la scheda invia una volta `shutdown.default`, anche senza client NUT collegati, e non lo invia di nuovo finché l'UPS non torna in rete. La soglia è `battery.charge.low` / `battery.runtime.low` dell'UPS (scheda **UPS Settings**). Se l'UPS si riaccende al ritorno della corrente dipende dal modello.
 - **Time** (scheda **Board Settings**): NTP attivo di default (`pool.ntp.org`, UTC), con un elenco di fusi orari con ora legale automatica. L'ora serve solo a mostrarla nel System Log e a scriverla nelle righe syslog; senza accesso a Internet la scheda funziona come prima. La barra laterale mostra l'ora della scheda (**Time**, accanto a **Uptime**): verde con l'ora di rete e un fuso diverso da UTC, ambra con **not synced** o finché il fuso resta UTC (quello che lascia un full erase, per cui le ore nei log e nelle righe syslog sono in UTC senza alcun avviso); un clic apre queste impostazioni.
-- **Status LED** (scheda **Board Settings**, ESP32-S3): spegnilo o scegline la luminosità. La sezione **LED customization** imposta colori e sequenza di ogni stato, le soglie della batteria, una modalità notte (un'altra luminosità in una fascia oraria giornaliera, che richiede l'ora di rete) e una breve prova rosso-verde-blu all'avvio della scheda. **Test** mostra per 10 secondi i colori e la sequenza scelti, salvati o no, e **Blink white** fa lampeggiare il LED per un minuto per trovare la scheda. I valori predefiniti sono:
+- **Status LED** (scheda **Board Settings**, ESP32-S3): spegnilo, scegline la luminosità o impostane il GPIO ([pin noti del LED](#known-led-pins)). La sezione **LED customization** imposta colori e sequenza di ogni stato, le soglie della batteria, una modalità notte (un'altra luminosità in una fascia oraria giornaliera, che richiede l'ora di rete) e una breve prova rosso-verde-blu all'avvio della scheda. **Test** mostra per 10 secondi i colori e la sequenza scelti, salvati o no, e **Blink white** fa lampeggiare il LED per un minuto per trovare la scheda. I valori predefiniti sono:
 
   | Stato | Predefinito |
   |---|---|

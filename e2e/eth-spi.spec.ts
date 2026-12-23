@@ -169,6 +169,16 @@ test.describe('W5500 section of the Network page (US-126)', () => {
     await expect(page.locator('#w5500-strapping')).toBeHidden();
   });
 
+  test('LED moved to GPIO 21: no LED note on 48, the note is on the chosen pin (US-180)', async ({ page }) => {
+    await openNetwork(page, { json: { ...OFF, led_pins: [21] } });
+
+    await page.locator('#sec-w5500 .switch').click();
+    await fillPins(page, { ...ELITE, mosi: 11 });
+    await expect(page.locator('#w5500-ledpin')).toBeHidden();
+    await pin(page, 'mosi').fill('21');
+    await expect(page.locator('#w5500-ledpin-text')).toContainText('GPIO 21 (MOSI) is a status LED pin');
+  });
+
   test('a GET without led_pins (older firmware) shows no LED note (US-171)', async ({ page }) => {
     const { led_pins: _omitted, ...older } = OFF;
     await openNetwork(page, { json: older });

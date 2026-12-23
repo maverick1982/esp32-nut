@@ -322,6 +322,12 @@ void WebConfigServer::setChipTemperature(const ChipTemperatureReading* reading) 
 void WebConfigServer::setBoardSettings(BoardSettingsStore* store, const BoardSettings& settings) {
     board_store = store;
     board_settings = settings;
+    updateBoardInUse();
+}
+
+void WebConfigServer::updateBoardInUse() {
+    board_with_led = boardWithLedPin(board(), board_settings.led_pin);
+    board_in_use = boardWithEthSpi(board_with_led, eth_spi);
 }
 
 void WebConfigServer::setStatusLed(DiagnosticLED* led) {
@@ -345,9 +351,10 @@ void WebConfigServer::handleGetBoard() {
     BoardQxInfo qx = { nullptr };
     bool has_qx = usb_ups && usb_ups->qxDriverInfo(detected);
     qx.detected = detected.c_str();
+    const BoardLedPinInfo led_pin = { board(), eth_spi };
     server.send(200, "application/json",
                 WebApiJson::boardSettingsJson(board_in_use, board_settings, autoShutdownAvailability(),
-                                              has_qx ? &qx : nullptr));
+                                              has_qx ? &qx : nullptr, &led_pin));
 }
 
 void WebConfigServer::handleSetBoard() {
@@ -365,11 +372,16 @@ void WebConfigServer::handleSetBoard() {
         server.send(status, "application/json", rejected);
         return;
     }
+    if (int status = WebApiJson::checkLedPinBody(doc, { board(), eth_spi }, next.led_pin, rejected)) {
+        server.send(status, "application/json", rejected);
+        return;
+    }
     if (!board_store || !board_store->save(next)) {
         server.send(500, "application/json", "{\"error\":\"Failed to save settings\"}");
         return;
     }
     bool led_changed = next.led_on != board_settings.led_on || next.led_level != board_settings.led_level;
+    const int8_t old_led_pin = board_settings.led_pin;
     bool sd_changed = next.auto_shutdown != board_settings.auto_shutdown;
     bool qx_changed = strcmp(next.qx_protocol, board_settings.qx_protocol) != 0 ||
                       next.qx_novendor != board_settings.qx_novendor ||
@@ -395,6 +407,12 @@ void WebConfigServer::handleSetBoard() {
         }
         AppLogger::log("INFO", "[BOARD] Status LED %s, brightness level %u", next.led_on ? "on" : "off",
                        (unsigned)next.led_level);
+    }
+    if (next.led_pin != old_led_pin) {
+        updateBoardInUse();
+        if (status_led) status_led->setPins(board_in_use.led.pin, board_in_use.led.power_pin);
+        AppLogger::log("INFO", "[BOARD] Status LED moved from GPIO %d to GPIO %d (by '%s')", (int)old_led_pin,
+                       (int)next.led_pin, webUiUser().c_str());
     }
     server.send(200, "application/json", restart ? "{\"success\":true,\"restart\":true}"
                                                  : "{\"success\":true,\"restart\":false}");
@@ -664,7 +682,7 @@ void WebConfigServer::setEthSpi(EthSpiStore* store, const EthSpiSettings& settin
     eth_spi_store = store;
     eth_spi = settings;
     eth_mode = mode;
-    board_in_use = boardWithEthSpi(board(), settings);
+    updateBoardInUse();
 }
 
 void WebConfigServer::handleGetEthSpi() {
@@ -694,7 +712,7 @@ void WebConfigServer::handleGetEthSpi() {
             reason = network ? ethProbeReason(network->ethProbe()) : "";
         }
     }
-    server.send(200, "application/json", WebApiJson::ethSpiJson(board(), eth_spi, eth_mode, state, reason));
+    server.send(200, "application/json", WebApiJson::ethSpiJson(board_with_led, eth_spi, eth_mode, state, reason));
 }
 
 void WebConfigServer::handleSetEthSpi() {
@@ -708,7 +726,7 @@ void WebConfigServer::handleSetEthSpi() {
     NetworkMode next_mode = eth_mode;
     bool restart = false;
     String response;
-    if (int status = WebApiJson::checkEthSpiBody(doc, board(), eth_spi, eth_mode, next, next_mode, restart,
+    if (int status = WebApiJson::checkEthSpiBody(doc, board_with_led, eth_spi, eth_mode, next, next_mode, restart,
                                                  response)) {
         server.send(status, "application/json", response);
         return;

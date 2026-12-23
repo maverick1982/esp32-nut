@@ -57,6 +57,27 @@ void test_sanitize_usb_port(void) {
     TEST_ASSERT_EQUAL_UINT8(0, sanitize(P4_LIKE, s).usb_port);
 }
 
+// US-180: GPIO of the status LED
+void test_led_pin_default_kept_and_sanitized(void) {
+    BoardSettings s = defaultsFor(board());
+    TEST_ASSERT_EQUAL_INT8(48, s.led_pin);
+    TEST_ASSERT_EQUAL_INT8(48, sanitize(board(), s).led_pin);
+    s.led_pin = 35;
+    TEST_ASSERT_EQUAL_INT8(35, sanitize(board(), s).led_pin);
+    const int8_t bad[] = { 27, 19, 99, -1, -5 };
+    for (int8_t pin : bad) {
+        s.led_pin = pin;
+        TEST_ASSERT_EQUAL_INT8(48, sanitize(board(), s).led_pin);
+    }
+}
+
+void test_led_pin_on_a_board_without_the_setting(void) {
+    BoardSettings s = defaultsFor(P4_LIKE);
+    TEST_ASSERT_EQUAL_INT8(-1, s.led_pin);
+    s.led_pin = 35;
+    TEST_ASSERT_EQUAL_INT8(-1, sanitize(P4_LIKE, s).led_pin);
+}
+
 void test_auto_shutdown_off_by_default_and_kept(void) {
     // US-114: off on every profile, and sanitize() keeps the saved value
     TEST_ASSERT_FALSE(defaultsFor(board()).auto_shutdown);
@@ -129,6 +150,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_brightness_scale);
     RUN_TEST(test_sanitize_led_level);
     RUN_TEST(test_sanitize_usb_port);
+    RUN_TEST(test_led_pin_default_kept_and_sanitized);
+    RUN_TEST(test_led_pin_on_a_board_without_the_setting);
     RUN_TEST(test_auto_shutdown_off_by_default_and_kept);
     RUN_TEST(test_qx_settings_default_automatic);
     RUN_TEST(test_qx_one_pack_off_by_default_and_kept);
