@@ -117,7 +117,8 @@ body:
       description: |
         With this file we build a test fixture for your model, so future releases are checked against its real data before they ship.
         Open the Web UI, go to the **System Logs** tab and click **"Export USB Diagnostics"**, then drag and drop the downloaded `.json` file here.
-        It contains only the UPS data (model, report descriptor, current readings). You can blank out the `serial_number` field first: we anonymize it anyway.
+        It contains only the UPS data (model, report descriptor, current readings).
+        From v1.25.0 the UPS serial number is masked in this file. With an earlier version, remove it by hand before uploading.
       placeholder: "Drag and drop the exported JSON file here..."
     validations:
       required: false

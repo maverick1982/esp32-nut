@@ -51,7 +51,7 @@ tasks:
   - id: TASK-01
     title: Test dei campi che contengono il seriale
     type: Test
-    status: TODO
+    status: DONE
     body: |
       ## Descrizione
       **Objective:** descrivere con test nativi l'oscuramento dei campi con il nome del seriale, prima del codice.
@@ -73,10 +73,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] La suite copre i cinque punti e fallisce per l'assenza dell'unità
       - [ ] Nessun numero di serie reale nei test
+    ref: TASK-01
   - id: TASK-02
     title: Unità UsbDiagMask, oscuramento dei campi
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-01
     body: |
@@ -100,10 +101,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] I test del TASK-01 passano
       - [ ] Nessun `#include` di ESP-IDF o di rete nell'unità
+    ref: TASK-02
   - id: TASK-03
     title: Test dei dati grezzi e della risposta a QID
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-02
     body: |
@@ -130,10 +132,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Gli otto punti sono coperti
       - [ ] I casi nuovi falliscono prima del TASK-04
+    ref: TASK-03
   - id: TASK-04
     title: Oscuramento nei dati grezzi e nella risposta a QID
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-03
     body: |
@@ -156,10 +159,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Tutta la suite `test_usb_diag_mask` passa
       - [ ] `test_usb_diag_json` passa senza modifiche
+    ref: TASK-04
   - id: TASK-05
     title: Chiamata nella rotta /api/usb/dump
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-04
     body: |
@@ -182,10 +186,11 @@ tasks:
       ## Criteri di Completamento
       - [ ] Il firmware ESP32-S3 compila
       - [ ] Nessun export scritto senza oscuramento
+    ref: TASK-05
   - id: TASK-06
     title: Testo dei moduli delle issue
     type: Impl
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-05
     body: |
@@ -208,6 +213,7 @@ tasks:
       ## Criteri di Completamento
       - [ ] I tre moduli sono aggiornati e validi
       - [ ] README.md e README.it.md invariati
+    ref: TASK-06
   - id: TASK-07
     title: Verifica finale
     type: Test
@@ -235,3 +241,4 @@ tasks:
       - [ ] Suite nativa e test Python passano
       - [ ] Le quattro schede compilano
       - [ ] Esito della prova sulla scheda dichiarato
+    ref: TASK-07

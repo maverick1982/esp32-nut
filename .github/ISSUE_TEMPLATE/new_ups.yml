@@ -24,6 +24,7 @@ body:
       description: |
         Please connect the UPS to the ESP32, open the Web UI, go to the **System Logs** tab, and click the **"Export USB Diagnostics"** button to download the .json diagnostic file.
         **Upload the downloaded .json file here** by dragging and dropping it into this box (or using the file attachment link below).
+        From v1.25.0 the UPS serial number is masked in this file. With an earlier version, remove it by hand before uploading.
       placeholder: "Drag and drop the exported JSON file here..."
     validations:
       required: true
