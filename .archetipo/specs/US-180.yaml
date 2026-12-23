@@ -1,0 +1,53 @@
+schema: archetipo/spec/v2
+code: US-180
+title: Pin del LED di stato impostabile dalla web UI sulle schede ESP32-S3 (#225)
+epic:
+  code: EP-005
+  title: Supporto multi-scheda (ESP32-P4, Ethernet)
+priority: MEDIUM
+points: 3
+status: TODO
+body: |
+  #### US-180: Pin del LED di stato impostabile dalla web UI sulle schede ESP32-S3 (#225)
+
+  **Epic:** EP-005 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come utente con una scheda ESP32-S3 diversa dalla DevKitC-1,
+  voglio indicare nella web UI il GPIO del LED di stato della mia scheda,
+  così da vedere lo stato della rete e dell'UPS anche dove il LED non è sul GPIO 48.
+
+  **Contesto**
+  - Segnalazione: discussion #225 (mapuo), M5Stack AtomS3 Lite con v1.24.0. Tutto funziona, ma il LED resta spento.
+  - Il profilo dell'immagine ESP32-S3 (`src/board/esp32s3_devkit.cpp`) usa sempre il GPIO 48 per i dati e porta alto il GPIO 38 per l'alimentazione del LED.
+  - Sulla AtomS3 il LED RGB è sul GPIO 35 (`PIN_RGB_LED` della variante `m5stack_atoms3` di arduino-esp32). Il GPIO 27 citato nella discussion è della Atom Lite, che ha un ESP32: sull'ESP32-S3 il 27 è della flash.
+  - Il profilo vieta al W5500 i GPIO 33-37 perché sui moduli con PSRAM ottale sono collegati alla PSRAM. La AtomS3 Lite (ESP32-S3FN8) non ha PSRAM: per il LED serve quindi una regola diversa da quella del W5500.
+  - PDR 0002 D4: un pin può essere un'impostazione dell'utente se un valore sbagliato non può escluderlo dalla scheda.
+
+  **Dimostrazione**
+  Dopo l'implementazione, su una AtomS3 Lite l'utente apre Board Settings, imposta 35 come GPIO del LED, salva e vede subito, senza riavvio, il LED seguire lo stato della rete e dell'UPS. Senza toccare l'impostazione, una DevKitC-1 si comporta come prima.
+
+  **Criteri di Accettazione**
+  - [ ] **Impostazione:** nell'immagine ESP32-S3 la sezione del LED in Board Settings ha un campo per il GPIO dei dati. Il valore predefinito è quello del profilo (48) e chi aggiorna da una versione precedente non vede alcun cambiamento.
+  - [ ] **Salvataggio:** il valore si salva in NVS, resta dopo il riavvio e l'aggiornamento OTA, e si può riportare al predefinito. Il cambio si applica subito, senza riavviare la scheda: il LED sul pin precedente viene spento, il pin precedente e, se era in uso, il GPIO 38 vengono rilasciati, e il LED riparte sul pin nuovo con lo stato, i colori e la luminosità correnti.
+  - [ ] **Pin vietati:** la pagina e il server rifiutano, con il motivo, i GPIO che romperebbero la scheda: 19-20 (USB dell'UPS), 22-25 (assenti), 26-32 (flash e PSRAM), 43-44 (console seriale) e i numeri fuori dal chip.
+  - [ ] **Pin con avviso:** i GPIO 33-37 sono ammessi con un avviso sui moduli con PSRAM ottale, e i pin di strapping (0, 3, 45, 46) con l'avviso già usato per il W5500. Le regole del W5500 non cambiano.
+  - [ ] **Alimentazione del LED:** con un pin diverso dal predefinito il GPIO 38 non viene pilotato, perché su altre schede può essere collegato ad altro o essere il pin del LED.
+  - [ ] **Convivenza con il W5500:** un GPIO usato da un W5500 attivo viene rifiutato per il LED. L'avviso della pagina del W5500 (`led_pins`) e l'avvio del LED seguono il pin impostato: con il LED sul 35 e il W5500 sul 48 funzionano entrambi. Se il LED è spento per un conflitto con il W5500, il campo del GPIO resta raggiungibile.
+  - [ ] **Valore non valido:** un valore salvato non valido fa ripartire la scheda con il pin predefinito e una riga di avviso nel System Log.
+  - [ ] **Altre immagini:** le immagini senza LED di stato (Arduino Nano ESP32, ESP32-P4) non mostrano il campo e l'API rifiuta il valore, come già fa per le altre impostazioni del LED.
+  - [ ] **Regole nel profilo:** ogni profilo di scheda dichiara se il pin del LED è impostabile e quali GPIO sono vietati o ammessi con un avviso; il codice comune non controlla di quale scheda si tratta (ADR 0010). La funzione è attiva solo nel profilo ESP32-S3: per estenderla a Nano o P4 bastano i dati del profilo e una prova su quella scheda.
+  - [ ] **Test:** test nativi per le regole sui pin, il salvataggio e i conflitti; test Playwright per il campo, i rifiuti e gli avvisi.
+  - [ ] **Documentazione:** README.md e README.it.md spiegano l'impostazione e citano la AtomS3 Lite: GPIO 35, cavo OTG sdoppiato con caricatore. Il PDR 0002 (D4) registra che il pin del LED diventa un'impostazione: oggi un cablaggio diverso richiede un profilo dedicato.
+  - [ ] **Prova:** una build di prova conferma il LED sulla AtomS3 Lite di mapuo, se accetta di provarla; altrimenti la verifica mancante è dichiarata nella chiusura.
+
+  **Assunzioni**
+  - L'immagine ESP32-S3 non usa la PSRAM. Va verificato in pianificazione che, su un modulo con PSRAM ottale, un LED impostato sui GPIO 33-37 non impedisca l'avvio. Se può impedirlo, quei pin si ammettono solo sui chip senza PSRAM ottale: un pin sbagliato non deve mai togliere l'accesso alla scheda (PDR 0002 D4).
+  - Cambio a caldo: Adafruit_NeoPixel 1.15.5 lo prevede (`setPin()` rilascia il pin vecchio e `espShow()` inizializza di nuovo il canale RMT sul nuovo). Letto nei sorgenti, da provare su una scheda.
+
+  **Fuori ambito**
+  Pin di alimentazione impostabile, numero di LED e ordine dei colori diversi, LED non indirizzabili, profili dedicati per singole schede, LED sulle immagini Nano e P4.
+history:
+  - status: TODO
+    at: "2026-12-23T10:24:54Z"
