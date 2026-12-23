@@ -39,6 +39,7 @@ body: |
   - [ ] **Altre immagini:** le immagini senza LED di stato (Arduino Nano ESP32, ESP32-P4) non mostrano il campo e l'API rifiuta il valore, come già fa per le altre impostazioni del LED.
   - [ ] **Regole nel profilo:** ogni profilo di scheda dichiara se il pin del LED è impostabile e quali GPIO sono vietati o ammessi con un avviso; il codice comune non controlla di quale scheda si tratta (ADR 0010). La funzione è attiva solo nel profilo ESP32-S3: per estenderla a Nano o P4 bastano i dati del profilo e una prova su quella scheda.
   - [ ] **Test:** test nativi per le regole sui pin, il salvataggio e i conflitti; test Playwright per il campo, i rifiuti e gli avvisi.
+  - [ ] **Tabella dei pin noti:** README.md e README.it.md hanno una tabella con scheda, GPIO del LED, fonte e stato della prova, che si amplia con una PR come quella dei pin del W5500 (PDR 0002 D7); il campo in Board Settings ha un link alla tabella. Solo pin con una fonte verificabile, a partire da DevKitC-1 (48) e AtomS3 Lite (35). Nessun elenco di schede nel firmware (suggerimento di mapuo, #225).
   - [ ] **Documentazione:** README.md e README.it.md spiegano l'impostazione e citano la AtomS3 Lite: GPIO 35, cavo OTG sdoppiato con caricatore. Il PDR 0002 (D4) registra che il pin del LED diventa un'impostazione: oggi un cablaggio diverso richiede un profilo dedicato.
   - [ ] **Prova:** una build di prova conferma il LED sulla AtomS3 Lite di mapuo, se accetta di provarla; altrimenti la verifica mancante è dichiarata nella chiusura.
 
