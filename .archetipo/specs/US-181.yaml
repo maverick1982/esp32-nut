@@ -6,7 +6,7 @@ epic:
   title: Gestione USB Host
 priority: MEDIUM
 points: 2
-status: IN PROGRESS
+status: DONE
 body: |
   #### US-181: Numero di serie dell'UPS oscurato nella diagnostica USB (#225)
 
@@ -51,3 +51,7 @@ history:
     at: "2026-12-23T13:14:31Z"
   - status: IN PROGRESS
     at: "2026-12-23T13:16:33Z"
+  - status: REVIEW
+    at: "2026-12-23T13:41:22Z"
+  - status: DONE
+    at: "2026-12-23T13:43:12Z"

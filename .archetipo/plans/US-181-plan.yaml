@@ -217,7 +217,7 @@ tasks:
   - id: TASK-07
     title: Verifica finale
     type: Test
-    status: TODO
+    status: DONE
     dependencies:
       - TASK-05
       - TASK-06
