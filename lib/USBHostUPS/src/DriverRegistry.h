@@ -59,8 +59,8 @@ namespace DriverRegistry {
 
     struct SerialMatch {
         SerialClaim claim;
-        const char* adapter;      // "xr21v141x", "cdc-acm"; nullptr unless CLAIM
-        const char* chip;         // "XR21V141x", "CDC-ACM", for the log and the banner
+        const char* adapter;      // "ch340", "xr21v141x", "cdc-acm"; nullptr unless CLAIM
+        const char* chip;         // "CH340", "XR21V141x", "CDC-ACM", for the log and banner
         uint8_t interface_number; // interface_idx of cdc_acm_host_open_v2(), with CLAIM
         const char* reason;       // why UNSUPPORTED, for the log
     };

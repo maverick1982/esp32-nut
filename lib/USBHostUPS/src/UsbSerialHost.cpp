@@ -7,6 +7,7 @@
 #include "esp_err.h"
 #include "usb/cdc_acm_host_ops.h"
 #include "XrUartSetup.h"
+#include "Ch340UartSetup.h"
 #include "DriverRegistry.h"
 #include "UsbSerialDiag.h"
 
@@ -333,11 +334,38 @@ void UsbSerialHost::Port::setError(const char* what, int err) {
     _h._link.noteError(text);
 }
 
+bool UsbSerialHost::Port::configureCh340(const SerialLineSettings& s) {
+    uint8_t version[2] = {};
+    esp_err_t err = cdc_acm_host_send_custom_request(_h._cdc, 0xC0, 0x5F, 0, 0, sizeof(version), version);
+    if (err != ESP_OK) {
+        setError("CH340 version", err);
+        return false;
+    }
+    auto writeReg = [&](uint8_t request, uint16_t value, uint16_t index) {
+        err = cdc_acm_host_send_custom_request(_h._cdc, 0x40, request, value, index, 0, nullptr);
+        return err == ESP_OK;
+    };
+    if (!Ch340Uart::configure(s, version[0], writeReg)) {
+        setError("CH340 setup", err == ESP_OK ? ESP_ERR_NOT_SUPPORTED : err);
+        return false;
+    }
+    _h.log("INFO", "[USB] CH340 v%02X: Serial line 2400 8N1, DTR %s, RTS %s",
+           (unsigned)version[0], s.dtr ? "on" : "off", s.rts ? "on" : "off");
+    return true;
+}
+
 bool UsbSerialHost::Port::configure(const SerialLineSettings& s) {
     if (!_h._cdc) {
         snprintf(_error, sizeof(_error), "no device");
         return false;
     }
+    const char* adapter;
+    {
+        std::lock_guard<std::mutex> lock(_h._mutex);
+        adapter = _h._link.adapter();
+    }
+    // The CH340 uses vendor requests only. A CDC line request would stall EP0.
+    if (strcmp(adapter, "ch340") == 0) return configureCh340(s);
     // CDC-ACM SET_LINE_CODING: the XR21V141x takes it too (datasheet section 1.2, table 4)
     cdc_acm_line_coding_t coding = {};
     coding.dwDTERate = s.baud;
@@ -348,11 +376,6 @@ bool UsbSerialHost::Port::configure(const SerialLineSettings& s) {
     if (err != ESP_OK) {
         setError("line coding", err);
         return false;
-    }
-    const char* adapter;
-    {
-        std::lock_guard<std::mutex> lock(_h._mutex);
-        adapter = _h._link.adapter();
     }
     const bool xr = strcmp(adapter, "xr21v141x") == 0;
 #if defined(NUT_TEST_XR_LOOPBACK) && NUT_TEST_XR_LOOPBACK

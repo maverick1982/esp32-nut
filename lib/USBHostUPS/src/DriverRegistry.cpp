@@ -136,7 +136,8 @@ struct QxUsbId {
 
 // Copy of qx_usb_id[] in the order of NUT, with the comment of each row. The QinHeng
 // 1a86:7523 row is left out: its handler is NULL (no USB subdriver in NUT, and CH340/341
-// chips of non-UPS devices use the same VID:PID), so NUT never claims it with nutdrv_qx.
+// chips of non-UPS devices use the same VID:PID). Open it through SERIAL_ROWS below
+// and let the existing serial protocol probe identify the UPS.
 // The snr row stays although krauler, with NULL strings, comes first and hides it: so it
 // is in NUT too.
 const QxUsbId QX_USB_ID[] = {
@@ -228,6 +229,7 @@ struct SerialRow {
 };
 
 const SerialRow SERIAL_ROWS[] = {
+    { 0x1A86, 0x7523, "ch340", "CH340" },         // WCH USB-UART, e.g. IPPON Back Basic
     { 0x04E2, 0x1410, "xr21v141x", "XR21V141x" },  // MaxLinear/Exar XR21V1410 (APC SRV2KI-E)
 };
 
