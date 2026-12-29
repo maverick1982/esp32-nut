@@ -56,7 +56,7 @@ Il firmware utilizza le mappature HID ufficiali del progetto Network UPS Tools (
 - APC BackUPS Pro 900
 - APC Back-UPS Pro BN1050M, BGM2200
 - APC Back-UPS XS 700U, XS 1500M
-- APC Back-UPS BX750MI, BX1200MI
+- APC Back-UPS BX750MI, BX950MI, BX1200MI
 - APC Back-UPS BXR1200MI
 - APC Back-UPS ES 600M1, ES 700G
 - APC Smart-UPS 750, 750L, 1000L
