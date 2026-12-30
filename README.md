@@ -140,6 +140,7 @@ Some UPS units show up on USB as HID devices but send their data with a protocol
 
 - VIDA Armour 1200VA (Protocol `hunnox`, novendor on)
 - IPPON (Protocol `innovatae`)
+- IPPON Back Basic 1500 Euro (Protocol `megatec`, CH340 USB serial bridge, monitoring only)
 - Salicru SPS SOHO+ 400 (Protocol `innovatae`)
 - Legrand KEOR SP 600 VA (Protocol `mustek`)
 - Cleanline Evolution 1000 (Protocol `mustek`)
@@ -149,7 +150,7 @@ Some UPS units show up on USB as HID devices but send their data with a protocol
 
 - **Supported**: UPS units that NUT handles with the `krauler`, `fabula`, `hunnox` or `cypress` USB subdriver: units with USB ID `0001:0000` (for example Krauler, Fideltronik/MEC LUPUS, Hunnox and other units whose USB product name is `MEC0003`) and units with the Cypress USB bridge (for example the Voltronic Power units with USB ID `0665:5161`, sold as Legrand KEOR SP, IPPON and other brands, Phoenixtec Innova, Unitek Alpha 1200Sx). Protocols: `voltronic`, `voltronic-qs-hex`, `megatec`, `megatec/old`, `mustek`, `zinto`, `hunnox`, `innovatae` and `q1`.
 - **USB serial**: Q\* UPS units whose USB port is a CDC-ACM device or an XR21V1410 bridge (`04e2:1410`, for example the APC SRV2KI-E) run the same protocols over a serial line, as NUT's `nutdrv_qx` on a serial port (2400 baud, 8N1). The System Log shows the line settings, and the USB Diagnostics export has a `serial` section next to the `qx` one ([ADR 0014](docs/adr/0014-usb-serial-transport.md)).
-- **CH340 (experimental)**. A WCH bridge with USB ID `1a86:7523` uses the serial Q\* driver at 2400 baud, 8N1. For IPPON Back Basic 1500/2200 Euro, start with Automatic and try `q1` if needed. The USB ID identifies the bridge alone. Check the detected protocol, voltages and mains status on your hardware before relying on automation. Connect only a UPS to this port, as probing sends serial commands.
+- **CH340 (experimental)**. The WCH bridge (`1a86:7523`) uses the serial Q\* driver at 2400 baud, 8N1. On the IPPON Back Basic 1500 Euro, Automatic detected `Megatec 0.10`. **Commands do not work reliably on this model. Do not rely on automatic UPS shutdown.** A battery test started even though the web UI reported that the UPS rejected the command. The USB ID identifies only the bridge. Connect only a UPS to this port, as probing sends serial commands.
 - **`voltronic`**: the `ups.conf` options of NUT's voltronic subdriver (capability settings such as `bypass_alarm`, `reset_to_default`, the bypass limits) are not offered yet: the board behaves as NUT does without them.
 - **Settings**: if your UPS needs `protocol` or `novendor` in NUT's `ups.conf`, set them in **Board Settings** > **Q\* UPS driver** (see [More Settings](#5-more-settings)). `langid_fix` is applied by itself when the UPS needs it.
 - **Not supported yet**: Q\* UPS units with other USB adapters (`phoenix`, `ippon`, `sgs`, … in NUT, for example Mustek Powermust `06da:0003` and GE EP series). The board recognizes them and the Web UI says they are not supported yet.
