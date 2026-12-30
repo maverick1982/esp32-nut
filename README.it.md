@@ -76,7 +76,7 @@ Il firmware utilizza le mappature HID ufficiali del progetto Network UPS Tools (
 - CyberPower CP2000EIPFCRM2U
 - CyberPower CP1500PFCLCDa
 - CyberPower CP1500PFCRM2U
-- CyberPower SL700U
+- CyberPower SL700U, SL750U
 </details>
 
 <details>
