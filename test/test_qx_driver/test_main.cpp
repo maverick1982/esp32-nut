@@ -418,6 +418,8 @@ void test_deadline_of_the_command_is_set_and_cleared(void) {
 // only the previous one published leave the host data, the identity keys stay
 void test_protocol_change_drops_the_previous_values(void) {
     Rig r;
+    // The I reply of the testing table has no number as battery.runtime (US-188)
+    r.usb.device.override("I\r", "#MegaTecabcedfhi k130v12345 v3.400000\r");
     TEST_ASSERT_TRUE(r.runUntilFirstData());
     TEST_ASSERT_EQUAL_STRING("Megatec 0.10", r.get("driver.version.data").c_str());
     // From the I command of Megatec, not of the Q1-only UPS
@@ -426,6 +428,7 @@ void test_protocol_change_drops_the_previous_values(void) {
 
     // The UPS behind the bridge answers only Q1 now: in NUT INNOVATAE claims it (US-134)
     r.usb.device.setTable(Q1_TESTING, QX_Q1.rejected);
+    r.usb.device.override("I\r", nullptr);
     r.driver.setup(); // recovery of the host
     UsbDiagQx d;
     for (int i = 0; i < 2000; i++) {

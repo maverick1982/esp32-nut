@@ -81,7 +81,7 @@ void test_megatec_testing_values(void) {
     TEST_ASSERT_EQUAL_STRING("NOT_A_L", r.get("device.mfr"));   // 1-7, trimmed
     TEST_ASSERT_EQUAL_STRING("IVE_UPS ", r.get("ups.serial")); // 8-15, no trim
     TEST_ASSERT_EQUAL_STRING("TESTI", r.get("device.model"));   // 17-21
-    TEST_ASSERT_EQUAL_STRING("NG", r.get("battery.runtime"));   // 22-26 "NG   " trimmed, %s: as NUT
+    TEST_ASSERT_NULL(r.d.find("battery.runtime"));              // 22-26 "NG   ": no number (NUT: "NG")
     TEST_ASSERT_EQUAL_STRING("TESTING", r.get("ups.firmware")); // 28-end, trimmed
     // QX_FLAG_ABSENT server-side vars: DEFAULT_ONDELAY / DEFAULT_OFFDELAY
     TEST_ASSERT_EQUAL_STRING("180", r.get("ups.delay.start"));
@@ -93,6 +93,62 @@ void test_megatec_testing_values(void) {
     TEST_ASSERT_EQUAL_STRING("37", r.get("battery.charge"));
     TEST_ASSERT_EQUAL_STRING("OL", r.status().c_str());
     TEST_ASSERT_NULL(r.d.find("ups.alarm"));
+}
+
+// battery.runtime, columns 22-26 of the I reply: only when it is a number (US-188)
+static const char* megatecRuntimeOf(Run& r, const char* identification) {
+    r.t.override("I\r", identification);
+    TEST_ASSERT_TRUE(r.start());
+    return r.get("battery.runtime");
+}
+
+// IPPON Back Basic 1500 Euro (issue #34), reply of its USB diagnostics: columns 22-26 hold the
+// second word of the model name
+void test_megatec_model_name_is_not_a_runtime(void) {
+    Run r(QX_MEGATEC, MEGATEC_TESTING);
+    TEST_ASSERT_EQUAL_STRING("(missing)", megatecRuntimeOf(r, "#000000000000000 Back Basic 1500 PE02495.01\r"));
+    TEST_ASSERT_EQUAL_STRING("Back", r.get("device.model"));
+    TEST_ASSERT_EQUAL_STRING("1500 PE02495.01", r.get("ups.firmware"));
+    TEST_ASSERT_TRUE(r.e.updateInfo(r.d, 40000) == QxEngine::Update::Ok); // a full poll too
+    TEST_ASSERT_NULL(r.d.find("battery.runtime"));
+}
+
+void test_megatec_numeric_runtime_is_kept(void) {
+    Run r(QX_MEGATEC, MEGATEC_TESTING);
+    // The example of nutdrv_qx_megatec.c
+    TEST_ASSERT_EQUAL_STRING("12345", megatecRuntimeOf(r, "#MegaTecabcedfhi k130v12345 v3.400000\r"));
+    Run padded(QX_MEGATEC, MEGATEC_TESTING);
+    TEST_ASSERT_EQUAL_STRING("00090", megatecRuntimeOf(padded, "#MegaTecabcedfhi k130v00090 v3.400000\r"));
+    Run trimmed(QX_MEGATEC, MEGATEC_TESTING);
+    TEST_ASSERT_EQUAL_STRING("90", megatecRuntimeOf(trimmed, "#MegaTecabcedfhi k130v #90  v3.400000\r"));
+}
+
+void test_megatec_other_runtime_texts_are_hidden(void) {
+    for (const char* id : { "#MegaTecabcedfhi k130v      v3.400000\r", "#MegaTecabcedfhi k130v12a45 v3.400000\r",
+                            "#MegaTecabcedfhi k130v12 45 v3.400000\r", "#MegaTecabcedfhi k130v-1234 v3.400000\r" }) {
+        Run r(QX_MEGATEC, MEGATEC_TESTING);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("(missing)", megatecRuntimeOf(r, id), id);
+    }
+}
+
+// The rest of the values does not depend on the runtime
+void test_megatec_without_runtime_keeps_the_other_values(void) {
+    Run with(QX_MEGATEC, MEGATEC_TESTING), without(QX_MEGATEC, MEGATEC_TESTING);
+    megatecRuntimeOf(with, "#MegaTecabcedfhi k130v12345 v3.400000\r");
+    megatecRuntimeOf(without, "#MegaTecabcedfhi k130vBasic v3.400000\r");
+    for (uint32_t at : { 40000u, 80000u }) {
+        for (Run* r : { &with, &without }) {
+            r->t.override("Q1\r", at == 40000u ? "(215.0 195.0 230.0 014 49.0 24.3 30.0 00000000\r"
+                                               : "(000.0 195.0 230.0 014 49.0 21.0 30.0 11000000\r");
+            TEST_ASSERT_TRUE(r->e.updateInfo(r->d, at) == QxEngine::Update::Ok);
+        }
+        TEST_ASSERT_EQUAL_STRING(with.status().c_str(), without.status().c_str());
+        for (const char* name : { "battery.charge", "battery.voltage", "battery.voltage.low", "battery.voltage.high",
+                                  "input.voltage", "ups.load", "device.model", "ups.firmware" }) {
+            TEST_ASSERT_NOT_EQUAL_MESSAGE(0, strcmp("(missing)", with.get(name)), name);
+            TEST_ASSERT_EQUAL_STRING_MESSAGE(with.get(name), without.get(name), name);
+        }
+    }
 }
 
 void test_megatec_claim_sends_status_then_vendor(void) {
@@ -725,6 +781,10 @@ void test_dfl_formats_are_safe(void) {
 int main(int argc, char **argv) {
     UNITY_BEGIN();
     RUN_TEST(test_megatec_testing_values);
+    RUN_TEST(test_megatec_model_name_is_not_a_runtime);
+    RUN_TEST(test_megatec_numeric_runtime_is_kept);
+    RUN_TEST(test_megatec_other_runtime_texts_are_hidden);
+    RUN_TEST(test_megatec_without_runtime_keeps_the_other_values);
     RUN_TEST(test_megatec_claim_sends_status_then_vendor);
     RUN_TEST(test_megatec_battery_charge_recomputed_by_full_update);
     RUN_TEST(test_q1_testing_values);

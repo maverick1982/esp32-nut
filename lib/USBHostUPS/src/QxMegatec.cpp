@@ -12,6 +12,8 @@
 #include "QxProtocols.h"
 #include "QxBlazerCommon.h"
 #include "QxEngine.h"
+#include <stdio.h>
+#include <string.h>
 
 // Row by row copy of nut_repo/drivers/nutdrv_qx_megatec.c:28-173 (MEGATEC_VERSION
 // "Megatec 0.10"). Columns of item_t without the runtime answer and value (QxTypes.h):
@@ -19,6 +21,18 @@
 // preprocess_command, preprocess_answer, preprocess. DEFAULT_ONDELAY "180" and
 // DEFAULT_OFFDELAY "30" of nutdrv_qx.h. The testing table (megatec_testing) lives in
 // test/test_qx_protocols.
+
+// Deviation from NUT, which publishes the text of these columns as it is: battery.runtime only when
+// it is a number. A longer model name ends up here: "Basic" of "Back Basic 1500" on the IPPON of
+// issue #34. The engine does not trim a row with a preprocess, so QX_FLAG_TRIM is applied here
+static int megatecRuntime(QxEngine& qx, const QxItem& item, char* value, size_t valuelen) {
+    (void)item;
+    const char* s = qx.value() + strspn(qx.value(), "# ");
+    const size_t digits = strspn(s, "0123456789");
+    if (digits == 0 || s[digits + strspn(s + digits, "# ")] != '\0') return -1;
+    snprintf(value, valuelen, "%.*s", (int)digits, s);
+    return 0;
+}
 
 /* qx2nut lookup table */
 static const QxItem MEGATEC_QX2NUT[] = {
@@ -92,7 +106,7 @@ static const QxItem MEGATEC_QX2NUT[] = {
     { "device.mfr",      0, nullptr, "I\r", 38, '#', 1,  7,  "%s", QX_FLAG_STATIC | QX_FLAG_TRIM, nullptr, nullptr, nullptr }, /* Shorter field than in other dialects */
     { "ups.serial",      0, nullptr, "I\r", 38, '#', 8,  15, "%s", 0,                             nullptr, nullptr, nullptr }, /* Megatec IC adds "ups.serial" support function */
     { "device.model",    0, nullptr, "I\r", 38, '#', 17, 21, "%s", QX_FLAG_STATIC | QX_FLAG_TRIM, nullptr, nullptr, nullptr }, /* Shorter field than in other dialects */
-    { "battery.runtime", 0, nullptr, "I\r", 38, '#', 22, 26, "%s", QX_FLAG_TRIM,                  nullptr, nullptr, nullptr }, /* Megatec IC adds "ups.runtime" support function */
+    { "battery.runtime", 0, nullptr, "I\r", 38, '#', 22, 26, "%s", QX_FLAG_TRIM,                  nullptr, nullptr, megatecRuntime }, /* Megatec IC adds "ups.runtime" support function */
 
     /* Notes:
      * 1) Per example above, this should end at 36 not 37 as in other dialects;

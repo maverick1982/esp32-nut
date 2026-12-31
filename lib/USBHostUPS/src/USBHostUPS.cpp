@@ -1306,6 +1306,9 @@ void USBHostUPS::serviceSerialDriver(uint32_t now) {
     if (serviceQxRequest(true)) return;
     logStats(now);
     _driver->poll(_ups_data, now);
+    // The export waits for its read of the HID reports (US-119): a serial UPS has none and the
+    // read ends at once, without a request
+    serviceDiagRead();
     serviceFirstData(now);
 }
 
