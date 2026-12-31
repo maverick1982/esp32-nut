@@ -52,6 +52,10 @@ QxEngine::Instcmd QxEngine::instcmd(UPSData& data, const char* cmdname, const ch
     return doInstcmd(cmdname, extradata);
 }
 
+bool QxEngine::replyAccepted() const {
+    return strlen(_value) == 0 || (_sub->accepted && equalsIgnoreCase(_value, _sub->accepted));
+}
+
 // nutdrv_qx.c:2802-2945. The aliases beeper.on/beeper.off are not ported: they are not in
 // the UpsCommands.h catalog, so they never reach the driver (as with HidControl).
 QxEngine::Instcmd QxEngine::doInstcmd(const char* cmdname, const char* extradata) {
@@ -115,7 +119,7 @@ QxEngine::Instcmd QxEngine::doInstcmd(const char* cmdname, const char* extradata
 
     // We got a reply from the UPS: either subdriver->accepted (-> command handled) or the
     // command itself echoed back (-> command failed). No reply -> command handled
-    bool handled = strlen(_value) == 0 || (_sub->accepted && equalsIgnoreCase(_value, _sub->accepted));
+    const bool handled = replyAccepted();
     clearWork();
     if (!handled) return Instcmd::Failed;
 
@@ -196,7 +200,7 @@ QxEngine::Setvar QxEngine::doSetvar(const char* varname, const char* val) {
 
     // Reply: subdriver->accepted (-> handled) or the command echoed back (-> failed, reported
     // as STAT_SET_UNKNOWN upstream). No reply -> handled
-    bool handled = strlen(_value) == 0 || (_sub->accepted && equalsIgnoreCase(_value, _sub->accepted));
+    const bool handled = replyAccepted();
     clearWork();
     if (!handled) return Setvar::Unknown;
 

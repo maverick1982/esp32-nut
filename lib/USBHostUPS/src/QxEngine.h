@@ -288,6 +288,8 @@ private:
     int battery();
     void initBattery();
     void clearWork();
+    // The reply of an instcmd()/setvar() row, in _value: none, or the protocol's accepted one
+    bool replyAccepted() const;
     // instcmd()/setvar() with the data already bound (the fallbacks call them again)
     Instcmd doInstcmd(const char* cmdname, const char* extradata);
     Setvar doSetvar(const char* varname, const char* val);
