@@ -119,6 +119,9 @@ struct QxSubdriver {
     // voltronic_r_eco_volt_max/min, nutdrv_qx_voltronic.c:702-714). nullptr, as for every
     // other protocol: item.info_rw. See QxEngine::infoRw()
     const QxInfoRw* (*info_rw)(QxEngine& qx, const QxItem& item);
+    // Not in subdriver_t, a deviation from NUT (ADR 0003): a second reply of an accepted
+    // instcmd/setvar, for the units that do not send the upstream one. nullptr: none
+    const char* accepted_too;
 };
 
 // The ups.conf flags of the blazer protocols (testvar() upstream); novendor becomes a

@@ -139,4 +139,9 @@ const QxSubdriver QX_MEGATEC = {
     nullptr,
     "ACK",
     nullptr,
+    nullptr,
+    // Deviation from NUT, which takes "#0" as a refusal: the IPPON Back Basic 1500 Euro (firmware
+    // PE02495.01, issue #34) sends it for a command it runs, and "#-10" for one it does not. The
+    // CyberPower text protocol of NUT (powerp-txt.c) reads "#0" as success too
+    "#0",
 };

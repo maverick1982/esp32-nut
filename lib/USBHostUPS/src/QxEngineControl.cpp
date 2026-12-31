@@ -53,7 +53,8 @@ QxEngine::Instcmd QxEngine::instcmd(UPSData& data, const char* cmdname, const ch
 }
 
 bool QxEngine::replyAccepted() const {
-    return strlen(_value) == 0 || (_sub->accepted && equalsIgnoreCase(_value, _sub->accepted));
+    return strlen(_value) == 0 || (_sub->accepted && equalsIgnoreCase(_value, _sub->accepted)) ||
+           (_sub->accepted_too && equalsIgnoreCase(_value, _sub->accepted_too));
 }
 
 // nutdrv_qx.c:2802-2945. The aliases beeper.on/beeper.off are not ported: they are not in
