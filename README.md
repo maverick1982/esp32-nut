@@ -54,7 +54,7 @@ The firmware uses the official Network UPS Tools (NUT) HID mappings and supports
 
 - APC Back-UPS CS 500
 - APC BackUPS Pro 900
-- APC Back-UPS Pro BN1050M, BGM2200
+- APC Back-UPS Pro BN1050M, BGM2200, BR1500GI
 - APC Back-UPS XS 700U, XS 1500M
 - APC Back-UPS BX750MI, BX950MI, BX1200MI
 - APC Back-UPS BXR1200MI
@@ -371,8 +371,8 @@ The Web UI is protected by a username and password.
 
 ## 🛠 Support the Project
 
-This project is entirely open-source and free to use. 
-If it helped you integrate your UPS into your smart home or server rack, please consider supporting its ongoing development! 
+This project is entirely open-source and free to use.
+If it helped you integrate your UPS into your smart home or server rack, please consider supporting its ongoing development!
 
 ⭐ **The simplest way to support it is to star the repository on GitHub.** It costs nothing and helps other people find the project.
 

@@ -54,7 +54,7 @@ Il firmware utilizza le mappature HID ufficiali del progetto Network UPS Tools (
 
 - APC Back-UPS CS 500
 - APC BackUPS Pro 900
-- APC Back-UPS Pro BN1050M, BGM2200
+- APC Back-UPS Pro BN1050M, BGM2200, BR1500GI
 - APC Back-UPS XS 700U, XS 1500M
 - APC Back-UPS BX750MI, BX950MI, BX1200MI
 - APC Back-UPS BXR1200MI
@@ -373,7 +373,7 @@ La Web UI è protetta da nome utente e password.
 
 ## 🛠 Supporta il Progetto
 
-Questo progetto è completamente open-source e gratuito. 
+Questo progetto è completamente open-source e gratuito.
 Se ti è stato utile per integrare il tuo UPS nella domotica o nel tuo server rack, prendi in considerazione l'idea di supportarne lo sviluppo!
 
 ⭐ **Il modo più semplice per supportarlo è mettere una stellina al repository su GitHub.** Non costa nulla e aiuta altre persone a trovare il progetto.
