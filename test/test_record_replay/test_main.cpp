@@ -804,6 +804,8 @@ void test_replay_powercom_spd750u(void) {
 // only with Output.Overload and Output.Boost (402-403), without the three Output flags cps-hid
 // does not read
 #define NUT_ROWS_CPS_CP2000EIPFCRM2U NUT_ROWS_CPS_CP1600EPFCLCD
+// CP1500PFCLCDa: the CP2000EIPFCRM2U rows. Its descriptor has the same usages, only other logical ranges
+#define NUT_ROWS_CPS_CP1500PFCLCDA NUT_ROWS_CPS_CP1600EPFCLCD
 // UT850EG: the BR700ELCD rows plus input.frequency (408, Input.Frequency FEATURE 42). Its
 // 0xFF010043 is under UPS.0xFF0100BA, not UPS.Output: no input.sensitivity row
 #define NUT_ROWS_CPS_UT850EG NUT_ROWS_CPS_COMMON_1 "input.frequency " NUT_ROWS_CPS_COMMON_2 \
@@ -860,6 +862,25 @@ void test_replay_cyberpower_cp1600epfclcd_issue48(void) {
         // cps-hid.c rows: FEATURE 0x07 byte 4 = 10; INPUT 0x08 bytes 4-5 [.., 44, 1] = 300;
         // FEATURE 0x10 [16, 195, 0, 1, 1] = 195 / 257 (Output.*VoltageTransfer, 414-415: no
         // Input.*VoltageTransfer in this descriptor); FEATURE 0x1A [26, 1]
+        RW_CPS_5 " " RW_DELAYS, RW_CPS_5 " " RW_DELAYS);
+}
+
+// Live dump of v1.7.2 attached to discussion #72, the first 120 V unit with PID 0601. Its report 0x12
+// (Output.Voltage) has no logical range of its own and inherits 135..144 of HighVoltageTransfer: the
+// defect cps_fix_report_desc works around (cps-hid.c:504). 117.0 V, outside that range, is served
+// because extractUsage() does not clip
+void test_replay_cyberpower_cp1500pfclcda_discussion72(void) {
+    FixtureReplayRunner::runFixtureTest("test/fixtures/cyberpower/cyberpower_cp1500pfclcda_vid0764_pid0601_discussion72.json",
+        CMD_BEEPER CMD_BATTERY_TEST CMD_LOAD_FULL CMD_DEFAULT, nullptr, NUT_ROWS_CPS_CP1500PFCLCDA,
+        /* replayed FEATURE 0x1A, CPSInputSensitivity = 1 -> cps_sensitivity_info */ { { "input.sensitivity", "normal" },
+          // Output.ConfigApparentPower (FEATURE 0x18 [24, 232, 3, 220, 5] = 1500); ups.realpower measured
+          // by Output.ActivePower (INPUT 0x19 [25, 65, 0]), not the estimate (6% of 1000 W = 60)
+          { "ups.power.nominal", "1500" }, { "ups.realpower", "65" }, { "battery.voltage", "27.6" },
+          { "output.voltage", "117.0" }, { "battery.charge.warning", "20" },
+          { "ups.timer.shutdown", "-1" }, { "ups.timer.start", "-1" } },
+        // cps-hid.c rows: FEATURE 0x07 byte 4 = 10; INPUT 0x08 bytes 4-5 [.., 44, 1] = 300;
+        // FEATURE 0x10 [16, 100, 0, 139, 0] = 100 / 139 (Output.*VoltageTransfer, 414-415);
+        // FEATURE 0x1A [26, 1]
         RW_CPS_5 " " RW_DELAYS, RW_CPS_5 " " RW_DELAYS);
 }
 
@@ -1132,6 +1153,7 @@ void test_status_baseline_all_fixtures(void) {
         { "test/fixtures/cyberpower/cyberpower_br700elcd_vid0764_pid0501.json", "Unknown", nullptr, nullptr },
         { "test/fixtures/cyberpower/cyberpower_cp1350c_vid0764_pid0501.json", "OL", nullptr, nullptr },
         { "test/fixtures/cyberpower/cyberpower_cp1500epfclcd_vid0764_pid0501.json", "OL", nullptr, nullptr },
+        { "test/fixtures/cyberpower/cyberpower_cp1500pfclcda_vid0764_pid0601_discussion72.json", "OL", nullptr, nullptr },
         { "test/fixtures/cyberpower/cyberpower_cp1600epfclcd_vid0764_pid0601_issue48.json", "OL", nullptr, nullptr },
         { "test/fixtures/cyberpower/cyberpower_cp2000eipfcrm2u_vid0764_pid0601_issue108.json", "OL", nullptr, nullptr },
         { "test/fixtures/cyberpower/cyberpower_cp2000eipfcrm2u_vid0764_pid0601_issue108_report4.json", "OL", nullptr, nullptr },
@@ -1153,7 +1175,7 @@ void test_status_baseline_all_fixtures(void) {
         // PresentStatus.NeedReplacement = 1 on mains (liebert_replacebatt_info, belkin-hid.c:538)
         { "test/fixtures/vertiv/vertiv_edge_750_vid10af_pid0002.json", "ALARM OL RB", "Replace battery!", nullptr },
     };
-    TEST_ASSERT_EQUAL_MESSAGE(35, (int)(sizeof(rows) / sizeof(rows[0])), "one row per fixture in test/fixtures");
+    TEST_ASSERT_EQUAL_MESSAGE(36, (int)(sizeof(rows) / sizeof(rows[0])), "one row per fixture in test/fixtures");
     for (const auto& r : rows) FixtureReplayRunner::runStatusBaseline(r.file, r.status, r.alarm, r.reason);
 }
 
@@ -1177,6 +1199,7 @@ static const char* const kAllFixtures[] = {
     "test/fixtures/cyberpower/cyberpower_br700elcd_vid0764_pid0501.json",
     "test/fixtures/cyberpower/cyberpower_cp1350c_vid0764_pid0501.json",
     "test/fixtures/cyberpower/cyberpower_cp1500epfclcd_vid0764_pid0501.json",
+    "test/fixtures/cyberpower/cyberpower_cp1500pfclcda_vid0764_pid0601_discussion72.json",
     "test/fixtures/cyberpower/cyberpower_cp1600epfclcd_vid0764_pid0601_issue48.json",
     "test/fixtures/cyberpower/cyberpower_cp2000eipfcrm2u_vid0764_pid0601_issue108.json",
     "test/fixtures/cyberpower/cyberpower_cp2000eipfcrm2u_vid0764_pid0601_issue108_report4.json",
@@ -1201,7 +1224,7 @@ static const char* const kAllFixtures[] = {
 // of the command groups, which changed no known brand. A deliberate change regenerates them
 // (ESP32NUT_WRITE_GOLDEN=1) and shows its diff in the review.
 void test_golden_registry_all_fixtures(void) {
-    TEST_ASSERT_EQUAL_MESSAGE(35, (int)(sizeof(kAllFixtures) / sizeof(kAllFixtures[0])), "one row per fixture in test/fixtures");
+    TEST_ASSERT_EQUAL_MESSAGE(36, (int)(sizeof(kAllFixtures) / sizeof(kAllFixtures[0])), "one row per fixture in test/fixtures");
     for (const char* f : kAllFixtures) FixtureReplayRunner::checkGolden(f, false);
 }
 
@@ -1486,6 +1509,48 @@ static const char* const kCpsSnapshotCp1600epfclcd =
     "ups.timer.start=-1\n"
     "ups.status=OL\n";
 
+// CP1500PFCLCDa (discussion #72, after the migration): the expected_ups_data of the v1.7.2 dump, key
+// by key, plus the variables served since then
+static const char* const kCpsSnapshotCp1500pfclcda =
+    "battery.charge.low=10\n"
+    "battery.charge.warning=20\n"
+    "battery.charge=100\n"
+    "battery.runtime.low=300\n"
+    "battery.runtime=5525\n"
+    "battery.status=100%\n"
+    "battery.voltage.nominal=24\n"
+    "battery.voltage=27.6\n"
+    "driver.name=CyberPowerDriver\n"
+    "input.sensitivity=normal\n"
+    "input.transfer.high=139\n"
+    "input.transfer.low=100\n"
+    "input.voltage.nominal=120\n"
+    "input.voltage=117.0\n"
+    "output.voltage=117.0\n"
+    "ups.beeper.status=enabled\n"
+    "ups.delay.shutdown=60\n"
+    "ups.delay.start=120\n"
+    "ups.load=6\n"
+    "ups.mfr=CPS\n"
+    "ups.model=CP1500PFCLCDa\n"
+    "ups.power.nominal=1500\n"
+    "ups.power=95\n"
+    "ups.realpower.nominal=1000\n"
+    "ups.realpower=65\n"
+    "ups.serial=TEST0000\n"
+    "ups.status.ac_present=1\n"
+    "ups.status.battery_low=0\n"
+    "ups.status.boost=0\n"
+    "ups.status.charging=0\n"
+    "ups.status.discharging=0\n"
+    "ups.status.fully_charged=1\n"
+    "ups.status.overload=0\n"
+    "ups.status.remaining_time_limit_expired=0\n"
+    "ups.test.result=No test initiated\n"
+    "ups.timer.shutdown=-1\n"
+    "ups.timer.start=-1\n"
+    "ups.status=OL\n";
+
 // Added after the cps_hid2nut migration (issue #108, dump of v1.11.0): taken from main, the same
 // as the dump but battery.type and ups.firmware (strings the dump does not have) and the serial
 // (anonymized). No battery.mfr.date: report 4 is read since US-111, but the dump has neither
@@ -1617,6 +1682,7 @@ void test_cyberpower_snapshot_baseline(void) {
         { "test/fixtures/cyberpower/cyberpower_cp1350c_vid0764_pid0501.json", kCpsSnapshotCp1350c },
         { "test/fixtures/cyberpower/cyberpower_cp1500epfclcd_vid0764_pid0501.json", kCpsSnapshotCp1500epfclcd },
         { "test/fixtures/cyberpower/cyberpower_cp1600epfclcd_vid0764_pid0601_issue48.json", kCpsSnapshotCp1600epfclcd },
+        { "test/fixtures/cyberpower/cyberpower_cp1500pfclcda_vid0764_pid0601_discussion72.json", kCpsSnapshotCp1500pfclcda },
         { "test/fixtures/cyberpower/cyberpower_cp2000eipfcrm2u_vid0764_pid0601_issue108.json", kCpsSnapshotCp2000eipfcrm2u },
         { "test/fixtures/cyberpower/cyberpower_ut850eg_vid0764_pid0501_discussion95.json", kCpsSnapshotUt850eg },
         { "test/fixtures/cyberpower/cyberpower_sl700u_vid0764_pid0501_discussion79.json", kCpsSnapshotSl700u },
@@ -2518,6 +2584,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_replay_cyberpower_cp1350c);
     RUN_TEST(test_replay_cyberpower_cp1500epfclcd);
     RUN_TEST(test_replay_cyberpower_cp1600epfclcd_issue48);
+    RUN_TEST(test_replay_cyberpower_cp1500pfclcda_discussion72);
     RUN_TEST(test_replay_cyberpower_cp2000eipfcrm2u_issue108);
     RUN_TEST(test_replay_cyberpower_cp2000eipfcrm2u_issue108_report4);
     RUN_TEST(test_replay_cyberpower_ut850eg_discussion95);
@@ -2585,6 +2652,7 @@ void setup() {
     RUN_TEST(test_replay_cyberpower_cp1350c);
     RUN_TEST(test_replay_cyberpower_cp1500epfclcd);
     RUN_TEST(test_replay_cyberpower_cp1600epfclcd_issue48);
+    RUN_TEST(test_replay_cyberpower_cp1500pfclcda_discussion72);
     RUN_TEST(test_replay_cyberpower_cp2000eipfcrm2u_issue108);
     RUN_TEST(test_replay_cyberpower_cp2000eipfcrm2u_issue108_report4);
     RUN_TEST(test_replay_cyberpower_ut850eg_discussion95);
