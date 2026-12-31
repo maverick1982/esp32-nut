@@ -164,6 +164,26 @@ void test_echoed_command_is_rejected(void) {
     TEST_ASSERT_EQUAL((int)HANDLED, (int)r.cmd("beeper.toggle"));
 }
 
+// IPPON Back Basic 1500 Euro (firmware PE02495.01, issue #34), from its USB diagnostics: T10 got
+// "#0" and the battery test started, Q got "#-10" and the beeper did not change
+void test_megatec_hash_zero_is_accepted(void) {
+    Run r(QX_MEGATEC, MEGATEC_TESTING);
+    TEST_ASSERT_TRUE(r.start());
+    r.t.override("T10\r", "#0\r");
+    size_t before = r.t.sent.size();
+    TEST_ASSERT_EQUAL((int)HANDLED, (int)r.cmd("test.battery.start"));
+    TEST_ASSERT_EQUAL(before + 1, r.t.sent.size());
+}
+
+void test_megatec_other_hash_replies_are_rejected(void) {
+    Run r(QX_MEGATEC, MEGATEC_TESTING);
+    TEST_ASSERT_TRUE(r.start());
+    for (const char* reply : { "#-10\r", "#-1\r", "#01\r", "#00\r", "#0 1\r", "#0 \r", "#1\r", "#\r", "0\r" }) {
+        r.t.override("Q\r", reply);
+        TEST_ASSERT_EQUAL_MESSAGE((int)FAILED, (int)r.cmd("beeper.toggle"), reply);
+    }
+}
+
 void test_rejected_reply_of_the_protocol_fails(void) {
     // innovatae: rejected "NAK\r" fails in qx_process_answer(); accepted "ACK"
     Run r(QX_INNOVATAE, INNOVATAE_TESTING);
@@ -649,6 +669,35 @@ void test_default_shutdown_stops_then_returns(void) {
     c.checkNoHid();
 }
 
+// "#0" to a shutdown command: sent once, not three times
+void test_default_shutdown_accepted_with_hash_zero_is_sent_once(void) {
+    Ctl c(QX_MEGATEC, MEGATEC_TESTING);
+    TEST_ASSERT_TRUE(c.start());
+    c.t.override("C\r", "#0\r");
+    c.t.override("S.5R0003\r", "#0\r");
+    size_t from = c.t.sent.size();
+    TEST_ASSERT_EQUAL((int)CommandResult::OK, (int)c.exec("shutdown.default"));
+    TEST_ASSERT_EQUAL(from + 2, c.t.sent.size());
+    TEST_ASSERT_EQUAL_STRING("C\r", c.t.sent[from].c_str());
+    TEST_ASSERT_EQUAL_STRING("S.5R0003\r", c.t.sent[from + 1].c_str());
+    TEST_ASSERT_EQUAL_STRING(",shutdown.return", joined(c.p.defaults).c_str());
+}
+
+// Only megatec takes "#0": the others keep the replies of NUT
+void test_hash_zero_is_rejected_by_the_other_protocols(void) {
+    int n = 0;
+    for (const QxSubdriver* const* s = QX_SUBDRIVER_LIST; *s; s++) {
+        if (*s == &QX_MEGATEC) continue;
+        Ctl c(**s, testingOf(*s));
+        TEST_ASSERT_TRUE_MESSAGE(c.start(), (*s)->name);
+        TEST_ASSERT_EQUAL_MESSAGE((int)CommandResult::OK, (int)c.exec("beeper.toggle"), (*s)->name);
+        c.t.override(c.last().c_str(), "#0\r");
+        TEST_ASSERT_EQUAL_MESSAGE((int)CommandResult::FAILED, (int)c.exec("beeper.toggle"), (*s)->name);
+        n++;
+    }
+    TEST_ASSERT_EQUAL(8, n);
+}
+
 void test_default_shutdown_goes_on_when_no_shutdown_is_pending(void) {
     Ctl c(QX_MEGATEC, MEGATEC_TESTING);
     TEST_ASSERT_TRUE(c.start());
@@ -700,6 +749,8 @@ int main(int argc, char** argv) {
     RUN_TEST(test_command_without_preprocess_ignores_the_value);
     RUN_TEST(test_no_reply_is_handled);
     RUN_TEST(test_echoed_command_is_rejected);
+    RUN_TEST(test_megatec_hash_zero_is_accepted);
+    RUN_TEST(test_megatec_other_hash_replies_are_rejected);
     RUN_TEST(test_rejected_reply_of_the_protocol_fails);
     RUN_TEST(test_transport_error_fails);
     RUN_TEST(test_unanswered_command_fails_as_nut);
@@ -738,6 +789,8 @@ int main(int argc, char** argv) {
     RUN_TEST(test_command_not_offered_reaches_nothing);
     RUN_TEST(test_commands_through_the_port);
     RUN_TEST(test_default_shutdown_stops_then_returns);
+    RUN_TEST(test_default_shutdown_accepted_with_hash_zero_is_sent_once);
+    RUN_TEST(test_hash_zero_is_rejected_by_the_other_protocols);
     RUN_TEST(test_default_shutdown_goes_on_when_no_shutdown_is_pending);
     RUN_TEST(test_default_shutdown_fails_after_three_attempts);
     RUN_TEST(test_set_variable_through_the_port);

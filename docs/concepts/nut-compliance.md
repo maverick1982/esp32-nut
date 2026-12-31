@@ -48,6 +48,10 @@ Per mantenere l'integrità del bus USB e prevenire errori di `STALL` critici, è
 *   **Comportamento di NUT (usbhid-ups):** Durante la funzione di aggiornamento (polling), NUT esegue richieste di lettura (`GET_REPORT`) *esclusivamente* verso i report di tipo **Input** (1) e, all'occorrenza, **Feature** (3). NUT non richiede **mai** la lettura dei report di **Output** (2), in quanto per lo standard HID sono riservati alla scrittura (Host verso Device).
 *   **Implementazione ESP32:** Il ciclo `loop()` di ogni driver deve filtrare la lista degli endpoint e saltare rigorosamente i report di tipo 2 prima di invocare `host->requestReport()`. Leggere un report di Output causerà un rigetto con `STALL` da parte dell'UPS, che interromperà il flusso USB bloccando l'aggiornamento dei successivi parametri vitali (come Voltaggi o Stati di Rete). Usare sempre il check: `if (u.report_type == 2) continue; // Skip OUTPUT reports`.
 
+## 7. Scostamenti voluti dei protocolli Q*
+I protocolli Q* sono copiati riga per riga dai sottodriver di `nutdrv_qx` (ADR 0003, ADR 0013). In questi casi la scheda si comporta in modo diverso da NUT per scelta. Riguardano solo il protocollo `megatec` e nascono dall'IPPON Back Basic 1500 Euro (firmware PE02495.01).
+*   **Risposta `#0` a un comando**: NUT considera riuscito un comando solo con `ACK` o senza risposta, quindi con `#0` lo segna come fallito. La scheda lo considera riuscito: su questo UPS il test della batteria parte dopo `#0`, e anche il driver NUT del protocollo testuale CyberPower (`powerp-txt.c`) legge `#0` come esito positivo. Ogni altra risposta, come `#-10`, resta un rifiuto.
+
 ---
 *Documento generato e aggiornato sulla base delle analisi di aderenza a NUT del 16 Agosto 2026.*
 
