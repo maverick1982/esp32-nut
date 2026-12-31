@@ -51,6 +51,7 @@ Per mantenere l'integrità del bus USB e prevenire errori di `STALL` critici, è
 ## 7. Scostamenti voluti dei protocolli Q*
 I protocolli Q* sono copiati riga per riga dai sottodriver di `nutdrv_qx` (ADR 0003, ADR 0013). In questi casi la scheda si comporta in modo diverso da NUT per scelta. Riguardano solo il protocollo `megatec` e nascono dall'IPPON Back Basic 1500 Euro (firmware PE02495.01).
 *   **Risposta `#0` a un comando**: NUT considera riuscito un comando solo con `ACK` o senza risposta, quindi con `#0` lo segna come fallito. La scheda lo considera riuscito: su questo UPS il test della batteria parte dopo `#0`, e anche il driver NUT del protocollo testuale CyberPower (`powerp-txt.c`) legge `#0` come esito positivo. Ogni altra risposta, come `#-10`, resta un rifiuto.
+*   **`battery.runtime` non numerico**: NUT pubblica il testo delle colonne 22-26 della risposta a `I`, che su questo UPS è una parola del nome del modello (`Basic`). La scheda pubblica la variabile solo se è un numero, altrimenti la omette (sezione 3).
 
 ---
 *Documento generato e aggiornato sulla base delle analisi di aderenza a NUT del 16 Agosto 2026.*
