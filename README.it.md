@@ -140,6 +140,7 @@ Alcuni UPS si presentano sulla USB come dispositivi HID ma inviano i dati con un
 
 - VIDA Armour 1200VA (Protocol `hunnox`, novendor attivo)
 - IPPON (Protocol `innovatae`)
+- IPPON Back Basic 1500 Euro (Protocol `megatec`, bridge USB seriale CH340, solo monitoraggio)
 - Salicru SPS SOHO+ 400 (Protocol `innovatae`)
 - Legrand KEOR SP 600 VA (Protocol `mustek`)
 - Cleanline Evolution 1000 (Protocol `mustek`)
@@ -149,12 +150,13 @@ Alcuni UPS si presentano sulla USB come dispositivi HID ma inviano i dati con un
 
 - **Supportati**: gli UPS che NUT gestisce con il sottodriver USB `krauler`, `fabula`, `hunnox` o `cypress`: quelli con ID USB `0001:0000` (per esempio Krauler, Fideltronik/MEC LUPUS, Hunnox e altri UPS con nome prodotto USB `MEC0003`) e quelli con il bridge USB Cypress (per esempio gli UPS Voltronic Power con ID USB `0665:5161`, venduti come Legrand KEOR SP, IPPON e altre marche, Phoenixtec Innova, Unitek Alpha 1200Sx). Protocolli: `voltronic`, `voltronic-qs-hex`, `megatec`, `megatec/old`, `mustek`, `zinto`, `hunnox`, `innovatae` e `q1`.
 - **USB seriale**: gli UPS Q\* la cui porta USB è un dispositivo CDC-ACM o un bridge XR21V1410 (`04e2:1410`, per esempio l'APC SRV2KI-E) usano gli stessi protocolli su una linea seriale, come `nutdrv_qx` di NUT su una porta seriale (2400 baud, 8N1). Il System Log mostra le impostazioni della linea e l'export della diagnostica USB ha una sezione `serial` accanto a quella `qx` ([ADR 0014](docs/adr/0014-usb-serial-transport.md)).
+- **CH340 (sperimentale)**. Il bridge WCH (`1a86:7523`) usa il driver seriale Q\* a 2400 baud, 8N1. Sull’IPPON Back Basic 1500 Euro, la modalità Automatic ha rilevato `Megatec 0.10`. **I comandi non funzionano in modo affidabile su questo modello. Non fare affidamento sullo spegnimento automatico dell’UPS.** Un test della batteria è partito anche se l’interfaccia web indicava che l’UPS aveva rifiutato il comando. L’ID USB identifica solo il bridge. Collegare solo un UPS a questa porta perché il rilevamento invia comandi seriali.
 - **`voltronic`**: le opzioni `ups.conf` del sottodriver voltronic di NUT (impostazioni delle capacità come `bypass_alarm`, `reset_to_default`, i limiti del bypass) non sono ancora offerte: la scheda si comporta come NUT senza di esse.
 - **Impostazioni**: se il tuo UPS in NUT richiede `protocol` o `novendor` in `ups.conf`, impostali in **Board Settings** > **Q\* UPS driver** (vedi [Altre Impostazioni](#5-altre-impostazioni)). `langid_fix` viene applicato da solo quando l'UPS ne ha bisogno.
 - **Non ancora supportati**: gli UPS Q\* con altri adattatori USB (`phoenix`, `ippon`, `sgs`, … in NUT, per esempio Mustek Powermust `06da:0003` e GE serie EP). La scheda li riconosce e la Web UI indica che non sono ancora supportati.
 
 > [!NOTE]
-> Gli UPS con un altro convertitore USB-seriale (CH340, CP210x, FTDI, …) o un protocollo proprietario non sono ancora supportati. Un dispositivo USB seriale che la scheda riconosce ma su cui non riesce ad avviare un protocollo viene indicato come non ancora supportato, con il motivo nel System Log ([ADR 0014](docs/adr/0014-usb-serial-transport.md)).
+> Gli UPS con un altro convertitore USB-seriale (CP210x, FTDI, …) o un protocollo proprietario non sono ancora supportati. Un dispositivo USB seriale che la scheda riconosce ma su cui non riesce ad avviare un protocollo viene indicato come non ancora supportato, con il motivo nel System Log ([ADR 0014](docs/adr/0014-usb-serial-transport.md)).
 
 ## 📸 Screenshot
 

@@ -102,6 +102,7 @@ private:
         const char* lastError() const override { return _error; }
     private:
         void setError(const char* what, int err);
+        bool configureCh340(const SerialLineSettings& settings);
         // XR21V141x: the registers after the setup, in the System Log (XR_GETN_REG)
         void logXrRegisters();
         bool readXrRegister(uint16_t wIndex, uint8_t& value);

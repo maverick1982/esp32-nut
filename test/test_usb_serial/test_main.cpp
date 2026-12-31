@@ -7,6 +7,12 @@
 #include "UsbSerialLink.h"
 #include "UsbSerialDiag.h"
 #include "UsbPortOwner.h"
+#include "Ch340UartSetup.h"
+#include "FakeSerialPort.h"
+#include "QxSerialTransport.h"
+#include "QxEngine.h"
+#include "QxProtocols.h"
+#include "UPSData.h"
 
 // ADR 0014: the serial family next to hid_host. The configuration descriptor parser, the
 // device-level classification (DriverRegistry::matchSerial), the claimed device
@@ -297,15 +303,89 @@ void test_hub_is_ignored(void) {
     TEST_ASSERT_TRUE(DriverRegistry::matchSerial(info).claim == SerialClaim::HUB);
 }
 
-void test_vendor_bridge_without_a_row_is_unsupported(void) {
-    // CH340 (1a86:7523, issue #34): vendor class, no row yet
+void test_ch340_claims_vendor_interface_for_serial_qx(void) {
+    // IPPON Back Basic 1500 Euro: interface 0, FF/01/02.
     std::vector<uint8_t> cfg = Cfg()
         .iface(0, 0, 3, 0xFF, 0x01, 0x02).ep(0x82, BULK, 32).ep(0x02, BULK, 32).ep(0x81, INTR, 8)
         .done();
     DriverRegistry::SerialMatch m = DriverRegistry::matchSerial(deviceInfo(0x1A86, 0x7523, cfg));
+    TEST_ASSERT_TRUE(m.claim == SerialClaim::CLAIM);
+    TEST_ASSERT_EQUAL_STRING("ch340", m.adapter);
+    TEST_ASSERT_EQUAL_STRING("CH340", m.chip);
+    TEST_ASSERT_EQUAL_UINT8(0, m.interface_number);
+    // An identical interface on an unregistered bridge is still unsupported.
+    m = DriverRegistry::matchSerial(deviceInfo(0x1A86, 0x7524, cfg));
     TEST_ASSERT_TRUE(m.claim == SerialClaim::UNSUPPORTED);
     TEST_ASSERT_NULL(m.adapter);
     TEST_ASSERT_NOT_NULL(m.reason);
+}
+
+void test_ch340_requires_both_bulk_endpoints_and_leaves_hid_alone(void) {
+    Cfg cfg;
+    cfg.iface(0, 0, 1, 0xFF, 1, 2).ep(0x82, BULK, 32);
+    TEST_ASSERT_TRUE(DriverRegistry::matchSerial(deviceInfo(0x1A86, 0x7523, cfg.done())).claim ==
+                     SerialClaim::UNSUPPORTED);
+    cfg.iface(1, 0, 1, 3, 0, 0).ep(0x81, INTR, 8);
+    TEST_ASSERT_TRUE(DriverRegistry::matchSerial(deviceInfo(0x1A86, 0x7523, cfg.done())).claim ==
+                     SerialClaim::HID_DEVICE);
+}
+
+struct Ch340Writes {
+    struct Write { uint8_t request; uint16_t value, index; };
+    std::vector<Write> sent;
+    size_t fail = 0;
+    bool operator()(uint8_t request, uint16_t value, uint16_t index) {
+        sent.push_back({request, value, index});
+        return sent.size() != fail;
+    }
+};
+
+void test_ch340_setup_for_qx(void) {
+    Ch340Writes bus;
+    const auto settings = QxSerialTransport::lineSettings();
+    TEST_ASSERT_TRUE(Ch340Uart::configure(settings, 0x31, bus));
+    TEST_ASSERT_EQUAL_UINT(4, bus.sent.size());
+    TEST_ASSERT_EQUAL_HEX8(0xA1, bus.sent[0].request);
+    TEST_ASSERT_EQUAL_HEX8(0x9A, bus.sent[1].request);
+    TEST_ASSERT_EQUAL_HEX16(0x1312, bus.sent[1].value);
+    TEST_ASSERT_EQUAL_HEX16(0xD981, bus.sent[1].index);
+    TEST_ASSERT_EQUAL_HEX16(0x2518, bus.sent[2].value);
+    TEST_ASSERT_EQUAL_HEX16(0x00C3, bus.sent[2].index);
+    TEST_ASSERT_EQUAL_HEX8(0xA4, bus.sent[3].request);
+    TEST_ASSERT_EQUAL_HEX16(0x40, bus.sent[3].value);
+    bus.sent.clear();
+    TEST_ASSERT_TRUE(Ch340Uart::configure(settings, 0x27, bus));
+    TEST_ASSERT_EQUAL_UINT(3, bus.sent.size());
+    TEST_ASSERT_EQUAL_HEX16(0xD901, bus.sent[1].index);
+    TEST_ASSERT_EQUAL_HEX8(0xA4, bus.sent[2].request);
+}
+
+void test_ch340_stops_on_setup_failure(void) {
+    auto settings = QxSerialTransport::lineSettings();
+    for (size_t i = 1; i <= 4; ++i) {
+        Ch340Writes bus;
+        bus.fail = i;
+        TEST_ASSERT_FALSE(Ch340Uart::configure(settings, 0x30, bus));
+        TEST_ASSERT_EQUAL_UINT(i, bus.sent.size());
+    }
+    Ch340Writes bus;
+    settings.baud = 9600;
+    TEST_ASSERT_FALSE(Ch340Uart::configure(settings, 0x30, bus));
+    TEST_ASSERT_TRUE(bus.sent.empty());
+}
+
+// Synthetic 24 V Q1 reply, not a capture from a particular hardware revision.
+void test_ippon_q1_serial_status(void) {
+    FakeSerialPort port;
+    port.answers["Q1\r"] = "(230.0 230.0 230.0 014 50.0 27.7 30.0 00001000\r";
+    QxSerialTransport transport(port);
+    QxEngine engine(QX_Q1, transport);
+    UPSData data;
+    TEST_ASSERT_TRUE(engine.claim(data));
+    TEST_ASSERT_TRUE(engine.initInfo(data, port.now));
+    TEST_ASSERT_EQUAL_STRING("230.0", data.get("input.voltage").c_str());
+    TEST_ASSERT_EQUAL_STRING("27.7", data.get("battery.voltage").c_str());
+    TEST_ASSERT_EQUAL_STRING("14", data.get("ups.load").c_str());
 }
 
 void test_comm_interface_without_data_is_unsupported(void) {
@@ -628,7 +708,11 @@ int main(int argc, char** argv) {
     RUN_TEST(test_composite_hid_and_cdc_stays_hid);
     RUN_TEST(test_hid_ups_is_left_to_hid_host);
     RUN_TEST(test_hub_is_ignored);
-    RUN_TEST(test_vendor_bridge_without_a_row_is_unsupported);
+    RUN_TEST(test_ch340_claims_vendor_interface_for_serial_qx);
+    RUN_TEST(test_ch340_requires_both_bulk_endpoints_and_leaves_hid_alone);
+    RUN_TEST(test_ch340_setup_for_qx);
+    RUN_TEST(test_ch340_stops_on_setup_failure);
+    RUN_TEST(test_ippon_q1_serial_status);
     RUN_TEST(test_comm_interface_without_data_is_unsupported);
     RUN_TEST(test_data_interface_without_comm_is_unsupported);
     RUN_TEST(test_device_without_interfaces_is_unsupported);
