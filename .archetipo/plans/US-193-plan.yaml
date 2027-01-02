@@ -1,0 +1,128 @@
+schema: archetipo/plan/v2
+spec_code: US-193
+body: |
+  # US-193: UPS Q*: dopo un avvio fallito la lettura riparte da dati vuoti
+
+  ## Soluzione tecnica
+
+  In NUT `fatalx("Can't initialise data")` chiude il driver: quello nuovo parte con `dstate` vuoto e, nel frattempo, upsd dichiara i dati scaduti. `QxDriver` ripete il rilevamento dopo 30 secondi ma oggi non fa nessuna delle due cose. La correzione le aggiunge nel ramo `Phase::Failed` di `State::Init`, e solo lì.
+
+  ### 1. Valori svuotati
+
+  - Nel ramo `Failed` si tolgono da `_shadow` i valori letti dall'UPS. `publish()` li toglie già anche dai dati dell'host.
+  - Restano `driver.name`, `ups.vendorid`, `ups.productid` (scritti da `setup()`, non dal claim) e `ups.delay.*`: righe `QX_FLAG_ABSENT`, mai lette dall'UPS, che l'utente può aver cambiato con SET VAR. Perderle riporterebbe il ritardo di spegnimento al predefinito senza avviso.
+  - `dropValuesExceptIdentity()` resta com'è per il cambio di protocollo e di impostazioni, dove i ritardi devono tornare quelli del protocollo nuovo. Le due varianti condividono lo stesso ciclo, senza copiarlo.
+
+  ### 2. Dati scaduti
+
+  - Nel ramo `Failed` `_stale` diventa vero. Torna falso alla prima lettura completa, come oggi (`Update::Ok`).
+  - Serve quando `recoverInterface()` richiama `setup()` su un driver già in funzione: l'host ha `_first_data_ready` vero e non dichiara scaduti i dati. Oggi serve i valori vecchi come validi; svuotandoli senza questa modifica servirebbe uno stato vuoto come valido.
+  - Nessuna riga di log in più: quella di `Can't initialise data` c'è già.
+
+  ### ADR
+
+  - **Rispetta** ADR 0003 e ADR 0013: `QxEngine` e le tabelle, copiati da NUT, non cambiano; il comportamento si avvicina a NUT. Rispetta ADR 0008: nessun lock durante i trasferimenti.
+  - **Aggiorna** ADR 0013 con una nota datata nella sezione 4.
+
+  ### Alternative scartate
+
+  - **Rileggere nell'`INIT` le variabili già presenti** (proposta anche dal reporter): eviterebbe il primo fallimento dopo un recupero, ma cambia il ciclo copiato da `qx_ups_walk()` per tutti i protocolli. Il guadagno è di circa 30 secondi in un caso raro.
+  - **Svuotare i valori in `setup()`:** li farebbe sparire a ogni recupero riuscito, che oggi li conserva apposta.
+  - **Accettare l'uscita a 0 nel bit 40:** si allontana da NUT e mostrerebbe uno stato inventato.
+
+  ### Rischi
+
+  - Dopo un avvio fallito la pagina web non mostra più i valori vecchi. È voluto: erano già dichiarati scaduti per i client NUT nel caso più comune.
+
+  ## Strategia di test
+
+  - **Nativi, scritti prima** in `test_qx_driver`, con la tabella Mustek esistente e la risposta a `QS` della #235:
+    1. prima risposta con uscita a 0 e bit 40 acceso, poi quella della #235: il secondo avvio riesce, `OL BOOST`, uscita 227.5;
+    2. driver in funzione, uscita a 0, `setup()`, poi la risposta della #235: si riprende entro il secondo avvio;
+    3. dopo il fallimento: solo i valori previsti nei dati dell'host, `ups.delay.shutdown` cambiato con SET VAR conservato, `dataStale()` vero, e falso dopo la prima lettura completa;
+    4. errore persistente: un tentativo ogni 30 secondi, una riga di log per tentativo.
+  - **Già coperto:** sequenza dei comandi e valori di un avvio riuscito, `setup()` che conserva i valori, cambio di protocollo. Questi test non si modificano.
+  - **E2E:** nessuna modifica alla pagina web.
+  - **Hardware:** nessuna prova necessaria per la correzione; la prova del reporter è facoltativa, dopo la release.
+tasks:
+  - id: TASK-01
+    title: Test dell'avvio fallito e della ripresa
+    type: Test
+    status: DONE
+    body: |
+      ## Descrizione
+      **Obiettivo:** descrivere con test che falliscono le sezioni 1 e 2 del piano.
+
+      **Leggere:** `Rig`, `test_setup_after_a_recovery_probes_again_and_keeps_the_values`, `test_protocol_change_drops_the_previous_values` in `test/test_qx_driver/test_main.cpp`; `MUSTEK_TESTING` in `test/mocks/QxTestingTables.h`; `docs/tracking/issues/issue-235-logs/repro.cpp` se presente.
+
+      **Passi:**
+      1. Helper per un `Rig` con la tabella Mustek (`setTable`, `override("QS\r", ...)`). Solo la risposta `QS` viene dalla #235; nessun seriale.
+      2. Scrivere i quattro casi della strategia di test.
+      3. Lanciarli: 1, 2 e 3 devono fallire perché l'avvio non riesce mai o perché i valori restano validi; il 4 può essere già verde (regressione).
+
+      **Verifica:** `pio test -e native -f test_qx_driver`.
+
+      **Blocchi:** se il caso 1 passa senza modifiche, la causa non è quella descritta: fermarsi.
+
+      ## File Coinvolti
+      - `test/test_qx_driver/test_main.cpp` — quattro casi nuovi
+
+      ## Criteri di Completamento
+      - [ ] I casi 1, 2 e 3 falliscono per il motivo atteso
+      - [ ] Nessun test esistente modificato
+    ref: TASK-01
+  - id: TASK-02
+    title: 'QxDriver: valori svuotati e dati scaduti dopo un avvio fallito'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |
+      ## Descrizione
+      **Obiettivo:** il codice minimo che fa passare TASK-01.
+
+      **Leggere:** `State::Init` in `QxDriver::poll()`, `dropValuesExceptIdentity()`, `publish()`.
+
+      **Passi:**
+      1. Nel ramo `Phase::Failed`: togliere i valori letti dall'UPS e mettere `_stale` a vero.
+      2. Conservare `ups.delay.*` solo in questo caso; un solo ciclo di rimozione in comune.
+      3. Commento breve: che cosa fa NUT (`fatalx()`, `dstate` vuoto) e perché i valori tenuti bloccavano ogni tentativo (#235).
+
+      **Verifica:** `pio test -e native -f test_qx_driver -f test_qx_engine`.
+
+      **Blocchi:** se serve cambiare `QxEngine` o una tabella, fermarsi.
+
+      ## File Coinvolti
+      - `lib/USBHostUPS/src/QxDriver.cpp` — ramo `Failed` e rimozione dei valori
+      - `lib/USBHostUPS/src/QxDriver.h` — dichiarazione e commento
+
+      ## Criteri di Completamento
+      - [ ] Test nuovi ed esistenti verdi
+      - [ ] `QxEngine` non modificato
+    ref: TASK-02
+  - id: TASK-03
+    title: ADR 0013 e verifica finale
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |
+      ## Descrizione
+      **Obiettivo:** documentare la regola e controllare la regressione.
+
+      **Passi:**
+      1. ADR 0013, sezione 4: nota datata in inglese su avvio fallito, valori svuotati, `ups.delay.*` conservati e dati scaduti (#235).
+      2. Suite nativa completa, in gruppi in parallelo; test Python.
+      3. Build di `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1`.
+      4. `git diff --numstat` senza `-	-`, fine riga LF.
+      5. Rileggere il diff con i criteri di accettazione uno per uno.
+
+      Nessuna nota di rilascio e nessuna modifica al manuale.
+
+      ## File Coinvolti
+      - `docs/adr/0013-qx-ups-support.md` — nota nella sezione 4
+
+      ## Criteri di Completamento
+      - [ ] Suite verdi e quattro build ok
+      - [ ] Elenco dei criteri con esito
+    ref: TASK-03

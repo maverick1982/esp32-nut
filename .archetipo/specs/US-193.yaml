@@ -1,0 +1,56 @@
+schema: archetipo/spec/v2
+code: US-193
+title: 'UPS Q*: dopo un avvio fallito la lettura riparte da dati vuoti (#235)'
+epic:
+  code: EP-007
+  title: Supporto UPS Q* (nutdrv_qx)
+priority: HIGH
+points: 2
+status: DONE
+body: |
+  #### US-193: UPS Q*: dopo un avvio fallito la lettura riparte da dati vuoti (#235)
+
+  **Epic:** EP-007 | **Priorità:** HIGH | **Punti:** 2 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come proprietario di un UPS Q* che sta compensando la tensione di rete,
+  voglio che la scheda rilegga tutti i valori quando un avvio della lettura fallisce,
+  in modo che i client NUT tornino a ricevere i dati da soli, senza che io cambi un'impostazione.
+
+  **Contesto**
+  - Fatto (#235, PowerWalker VI 1200 CSW, `0665:5161`, Mustek 0.08, v1.25.0): ogni 30 secondi `Can't initialise data` e i client NUT ricevono `ERR DATA-STALE`. L'UPS risponde `(207.0 000.0 227.5 002 50.0 27.6 --.- 00101001`, ma la scheda tiene `output.voltage` a 0.0.
+  - Fatto (reporter): l'uscita era spenta dopo un `shutdown.return`, quindi lo 0 era giusto quando è stato letto. Cambiare il protocollo e rimetterlo in automatico ha risolto subito, perché svuota i valori.
+  - Fatto (codice): durante l'avvio `QxEngine::walkStep()` salta le variabili già presenti, come `qx_ups_walk()` di NUT. Con il bit 40 acceso e l'uscita a 0 `blazerProcessStatusBits()` dà errore e l'avvio fallisce. `QxDriver` ripete il rilevamento dopo 30 secondi ma tiene i valori, quindi fallisce sempre allo stesso modo. In NUT `fatalx()` chiude il driver, che riparte con i dati vuoti.
+  - Fatto: riprodotto in modo indipendente dal reporter e da noi, con un test nativo.
+  - Il controllo sul bit 40 è in comune a più protocolli Q*, non solo a Mustek.
+
+  **Dimostrazione**
+  Uno sviluppatore lancia i test nativi: un UPS Mustek risponde prima con l'uscita a 0 e poi con la risposta della #235. Il primo avvio fallisce, quello dopo riesce e lo stato diventa `OL BOOST`.
+
+  **Criteri di Accettazione**
+  - [ ] **Ripresa:** dopo un avvio fallito, appena l'UPS risponde in modo valido l'avvio successivo riesce e i client NUT ricevono lo stato e le misure aggiornate.
+  - [ ] **Driver riavviato con valori vecchi:** se il driver riparte con `output.voltage` a 0.0 già presente, si riprende entro il secondo avvio.
+  - [ ] **Valori dopo il fallimento:** restano solo `driver.name`, `ups.vendorid`, `ups.productid` e i ritardi `ups.delay.*`, che non vengono letti dall'UPS e possono essere stati impostati dall'utente. Gli altri tornano con il primo avvio riuscito.
+  - [ ] **Dati scaduti:** da un avvio fallito fino alla prima lettura completa i client NUT ricevono `DATA-STALE`, anche quando il driver era già in funzione ed è ripartito a scheda accesa. Oggi in quel caso i valori vecchi restano pubblicati come validi.
+  - [ ] **Avvio riuscito invariato:** senza errori, la sequenza dei comandi e i valori pubblicati sono quelli di oggi, per tutti i protocolli Q*.
+  - [ ] **Errore persistente:** se l'UPS continua a rispondere con l'uscita a 0 e il bit 40 acceso, l'avvio continua a fallire ogni 30 secondi come oggi, con la stessa riga di log.
+  - [ ] **Test:** la risposta della #235 diventa un caso dei test nativi del driver, scritto prima del codice e visto fallire.
+  - [ ] **Regressione:** suite nativa e test Python verdi, build di tutte le schede ok.
+
+  **Assunzioni**
+  - Si corregge in `QxDriver`, che corrisponde alla chiusura del driver in NUT. Il motore `QxEngine`, copiato da NUT riga per riga, non cambia (ADR 0003, ADR 0013).
+  - Con valori vecchi presenti il primo avvio può ancora fallire: la ripresa arriva al tentativo dopo, circa 30 secondi.
+  - **Fuori scope:** rileggere le variabili già presenti nello stesso avvio; cambiare il controllo sul bit 40, che è quello di NUT; il motivo per cui il driver è ripartito con i valori vecchi.
+  - Esce con la prossima release. "Refs #235".
+history:
+  - status: TODO
+    at: "2027-01-02T16:33:27Z"
+  - status: PLANNED
+    at: "2027-01-02T16:35:29Z"
+  - status: IN PROGRESS
+    at: "2027-01-02T16:39:57Z"
+  - status: REVIEW
+    at: "2027-01-02T16:56:36Z"
+  - status: DONE
+    at: "2027-01-02T17:01:07Z"
