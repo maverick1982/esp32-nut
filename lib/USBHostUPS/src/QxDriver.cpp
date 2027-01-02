@@ -162,6 +162,11 @@ void QxDriver::poll(UPSData& data, uint32_t now) {
                      (unsigned)(INIT_RETRY_MS / 1000));
             _host.log("ERROR", line);
             _engine.reset();
+            // The new process of NUT starts from an empty dstate, with the data stale until then.
+            // The INIT walk skips what is already there: an output.voltage of 0 kept from here
+            // made every later init fail too (issue #235)
+            dropValues(Keep::IdentityAndDelays);
+            _stale = true;
             _state = State::Held;
             _heldUntil = now + INIT_RETRY_MS;
         }
@@ -212,20 +217,21 @@ void QxDriver::stepPolling(uint32_t now) {
     }
 }
 
-void QxDriver::dropValuesExceptIdentity() {
+void QxDriver::dropValues(Keep keep) {
     // remove() and not a new UPSData: remove() counts in writes(), so publish() drops the
     // keys from the host data too; a new object would restart writes() and publish() could
     // skip the change
     std::vector<String> gone;
     for (const auto& p : _shadow.getAll()) {
         if (p.key == "driver.name" || p.key == "ups.vendorid" || p.key == "ups.productid") continue;
+        if (keep == Keep::IdentityAndDelays && strncmp(p.key.c_str(), "ups.delay.", 10) == 0) continue;
         gone.push_back(p.key);
     }
     for (const auto& k : gone) _shadow.remove(k);
 }
 
 void QxDriver::dropProtocolValues(const char* from, const char* to) {
-    dropValuesExceptIdentity();
+    dropValues(Keep::Identity);
     char line[128];
     snprintf(line, sizeof(line), "[Q*] Protocol changed from %s to %s: previous values dropped", from, to);
     _host.log("INFO", line);
@@ -255,7 +261,7 @@ void QxDriver::configure(const char* protocol, const QxOptions& options) {
         _commands.clear();
         _battery = QxBatteryInfo();
     }
-    dropValuesExceptIdentity();
+    dropValues(Keep::Identity);
     char line[160];
     snprintf(line, sizeof(line),
              "[Q*] Settings changed (protocol: %s, novendor: %s, battery_voltage_reports_one_pack: %s): "
