@@ -1,0 +1,90 @@
+[snapshot]
+battery.charge.low=10
+battery.charge.warning=50
+battery.charge=100
+battery.date=2001/09/25
+battery.mfr.date=2023/09/27
+battery.runtime.low=120
+battery.runtime=1734
+battery.voltage.nominal=24.0
+battery.voltage=27.2
+driver.name=APCDriver
+input.sensitivity=medium
+input.transfer.high=294
+input.transfer.low=176
+input.voltage.nominal=230
+input.voltage=236.0
+ups.beeper.status=enabled
+ups.delay.shutdown=20
+ups.firmware.aux=L5
+ups.firmware=878.L5 .I
+ups.load=22
+ups.mfr.date=2023/09/27
+ups.mfr=American Power Conversion
+ups.model=Back-UPS RS 1500G
+ups.realpower.nominal=865
+ups.realpower=190
+ups.serial=TEST0000
+ups.status.ac_present=1
+ups.status.battery_low=0
+ups.status.charging=0
+ups.status.discharging=0
+ups.status.no_battery=0
+ups.status.off=0
+ups.status.overload=0
+ups.status.remaining_time_limit_expired=0
+ups.status.replace_battery=0
+ups.status.shutdown_imminent=0
+ups.test.result=No test initiated
+ups.timer.reboot=0
+ups.timer.shutdown=-1
+ups.status=OL
+[cmd]
+beeper.enable beeper.disable beeper.toggle beeper.mute test.battery.start.quick test.battery.start.deep test.battery.stop test.panel.start test.panel.stop load.off load.off.delay shutdown.return shutdown.stop shutdown.reboot shutdown.default
+[rw]
+battery.charge.low:10 battery.mfr.date:10 battery.runtime.low:10 input.sensitivity:10 input.transfer.high:10 input.transfer.low:10 ups.delay.shutdown:10
+[rw.final]
+battery.charge.low:10 battery.mfr.date:10 battery.runtime.low:10 input.sensitivity:10 input.transfer.high:10 input.transfer.low:10 ups.delay.shutdown:10
+[snapshot.final]
+battery.charge.low=10
+battery.charge.warning=50
+battery.charge=100
+battery.date=2001/09/25
+battery.mfr.date=2023/09/27
+battery.runtime.low=120
+battery.runtime=1734
+battery.voltage.nominal=24.0
+battery.voltage=27.2
+driver.name=APCDriver
+input.sensitivity=medium
+input.transfer.high=294
+input.transfer.low=176
+input.voltage.nominal=230
+input.voltage=236.0
+ups.beeper.status=enabled
+ups.delay.shutdown=20
+ups.firmware.aux=L5
+ups.firmware=878.L5 .I
+ups.load=22
+ups.mfr.date=2023/09/27
+ups.mfr=American Power Conversion
+ups.model=Back-UPS RS 1500G
+ups.realpower.nominal=865
+ups.realpower=190
+ups.serial=TEST0000
+ups.status.ac_present=1
+ups.status.battery_low=0
+ups.status.charging=0
+ups.status.discharging=0
+ups.status.no_battery=0
+ups.status.off=0
+ups.status.overload=0
+ups.status.remaining_time_limit_expired=0
+ups.status.replace_battery=0
+ups.status.shutdown_imminent=0
+ups.test.result=No test initiated
+ups.timer.reboot=0
+ups.timer.shutdown=-1
+ups.status=OL
+[requests]
+ S4 3/3 6/3 12/3 15/3 19/3 20/3 21/3 22/3 24/3 28/3 33/3 35/3 37/3 38/3 48/3 49/3 54/3 64/3 80/3 82/3 123/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 S4 3/3 6/3 12/3 15/3 19/3 20/3 21/3 22/3 24/3 28/3 33/3 35/3 37/3 38/3 48/3 49/3 54/3 64/3 80/3 82/3 123/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3 6/3 12/3 19/3 20/3 22/3 34/3 35/3 80/3 122/3
