@@ -326,6 +326,8 @@ void test_replay_eaton_ellipse_eco_650_issue112(void) {
     "shutdown.reboot shutdown.return shutdown.stop test.battery.start.deep test.battery.start.quick " \
     "test.battery.stop test.panel.start test.panel.stop ups.beeper.status ups.load ups.mfr.date " \
     "ups.realpower.nominal ups.test.result ups.timer.reboot ups.timer.shutdown"
+// BR1500GI: the BX1500G rows. Its descriptor has the same usages, only other logical ranges
+#define NUT_ROWS_APC_BACKUPS_BR1500GI_PID0002_PR231 NUT_ROWS_APC_BACKUPS_BX1500G_PID0002_ISSUE55
 // apc-hid.c rows bound by the descriptor: 334 335 337 338 339 340 341 343 346 347 353 358 371 372
 // 373 374 376 384 385 386 387 389 390 391 392 396 397 403 404 407 408 412 413 414 435 437 439 446
 // 448 459 466 470 471 472 473 474
@@ -597,6 +599,19 @@ void test_replay_apc_bx1500g_issue55(void) {
     FixtureReplayRunner::runFixtureTest("test/fixtures/apc/apc_backups_bx1500g_vid051d_pid0002_issue55.json",
         /* no beeper report replayed */ CMD_BATTERY_TEST CMD_PANEL_TEST CMD_LOAD_OFF_RETURN " shutdown.reboot" CMD_DEFAULT, nullptr, /* NUT table rows (US-066, US-076) */ NUT_ROWS_APC_BACKUPS_BX1500G_PID0002_ISSUE55,
         /* descriptor only, no DelayBeforeStartup path */ {}, RW_DELAY_OFF, RW_DELAY_OFF);
+}
+
+// Live dump of v1.25.0 attached to PR #231, the first one with the BX1500G layout that has reports.
+// Every value of the dump but battery.type, a string the dump does not have
+void test_replay_apc_br1500gi_pr231(void) {
+    FixtureReplayRunner::runFixtureTest("test/fixtures/apc/apc_backups_br1500gi_vid051d_pid0002_pr231.json",
+        CMD_BEEPER CMD_BATTERY_TEST CMD_PANEL_TEST CMD_LOAD_OFF_RETURN " shutdown.reboot" CMD_DEFAULT, nullptr, NUT_ROWS_APC_BACKUPS_BR1500GI_PID0002_PR231,
+        /* replayed FEATURE 0x35, APCSensitivity = 1 -> apc_sensitivity_info */ { { "input.sensitivity", "medium" },
+          // FEATURE 0x23 [35, 198, 6]; ups.realpower estimated, 22 % of 865 W; FEATURE 0x26 [38, 156, 10]
+          { "battery.runtime", "1734" }, { "ups.realpower", "190" }, { "battery.voltage", "27.2" } },
+        // apc-hid.c rows, aux 10: FEATURE 0x11 [17, 10]; 0x20 [32, 59, 87] = 2023/09/27; 0x24
+        // [36, 120, 0]; 0x35 [53, 1]; 0x33 [51, 38, 1] = 294; 0x32 [50, 176, 0] = 176
+        RW_APC_6 " " RW_DELAY_OFF, RW_APC_6 " " RW_DELAY_OFF);
 }
 
 void test_replay_apc_smartups750_issue13(void) {
@@ -1098,6 +1113,7 @@ void test_replay_apc_other_request_lengths_unchanged(void) {
         { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98.json", false },
         { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_onbattery.json", false },
         { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_online.json", false },
+        { "test/fixtures/apc/apc_backups_br1500gi_vid051d_pid0002_pr231.json", false },
         { "test/fixtures/apc/apc_backups_bx1500g_vid051d_pid0002_issue55.json", true },
         { "test/fixtures/apc/apc_backups_bx750mi_vid051d_pid0002_issue60.json", true },
         { "test/fixtures/apc/apc_backups_bxr1200mi_vid051d_pid0002_issue123.json", true },
@@ -1137,6 +1153,7 @@ void test_status_baseline_all_fixtures(void) {
         // US-076: APCLineFailCause (apc-hid.c:403) gives the reason of the transfer to battery
         { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_onbattery.json", "OB DISCHRG", nullptr, "input voltage out of range" },
         { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_online.json", "OL DISCHRG", nullptr, nullptr },
+        { "test/fixtures/apc/apc_backups_br1500gi_vid051d_pid0002_pr231.json", "OL", nullptr, nullptr },
         { "test/fixtures/apc/apc_backups_bx1500g_vid051d_pid0002_issue55.json", "Unknown", nullptr, nullptr },
         { "test/fixtures/apc/apc_backups_bx750mi_vid051d_pid0002_issue60.json", "OL CHRG", nullptr, nullptr },
         // US-076: APCLineFailCause gives the reason of the last transfer, also back on mains
@@ -1175,7 +1192,7 @@ void test_status_baseline_all_fixtures(void) {
         // PresentStatus.NeedReplacement = 1 on mains (liebert_replacebatt_info, belkin-hid.c:538)
         { "test/fixtures/vertiv/vertiv_edge_750_vid10af_pid0002.json", "ALARM OL RB", "Replace battery!", nullptr },
     };
-    TEST_ASSERT_EQUAL_MESSAGE(36, (int)(sizeof(rows) / sizeof(rows[0])), "one row per fixture in test/fixtures");
+    TEST_ASSERT_EQUAL_MESSAGE(37, (int)(sizeof(rows) / sizeof(rows[0])), "one row per fixture in test/fixtures");
     for (const auto& r : rows) FixtureReplayRunner::runStatusBaseline(r.file, r.status, r.alarm, r.reason);
 }
 
@@ -1184,6 +1201,7 @@ static const char* const kAllFixtures[] = {
     "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98.json",
     "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_onbattery.json",
     "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_online.json",
+    "test/fixtures/apc/apc_backups_br1500gi_vid051d_pid0002_pr231.json",
     "test/fixtures/apc/apc_backups_bx1500g_vid051d_pid0002_issue55.json",
     "test/fixtures/apc/apc_backups_bx750mi_vid051d_pid0002_issue60.json",
     "test/fixtures/apc/apc_backups_bxr1200mi_vid051d_pid0002_issue123.json",
@@ -1224,7 +1242,7 @@ static const char* const kAllFixtures[] = {
 // of the command groups, which changed no known brand. A deliberate change regenerates them
 // (ESP32NUT_WRITE_GOLDEN=1) and shows its diff in the review.
 void test_golden_registry_all_fixtures(void) {
-    TEST_ASSERT_EQUAL_MESSAGE(36, (int)(sizeof(kAllFixtures) / sizeof(kAllFixtures[0])), "one row per fixture in test/fixtures");
+    TEST_ASSERT_EQUAL_MESSAGE(37, (int)(sizeof(kAllFixtures) / sizeof(kAllFixtures[0])), "one row per fixture in test/fixtures");
     for (const char* f : kAllFixtures) FixtureReplayRunner::checkGolden(f, false);
 }
 
@@ -1996,6 +2014,50 @@ static const char* const kApcSnapshotBackupsRs900miPid0002Issue18 =
     "ups.model=Back-UPS RS  900MI\n"
     "ups.status=Unknown\n";
 
+// PR #231, added after the migration: the expected_ups_data of the v1.25.0 dump, but battery.type
+// (a string the dump does not have) and the serial (anonymized)
+static const char* const kApcSnapshotBackupsBr1500giPid0002Pr231 =
+    "battery.charge.low=10\n"
+    "battery.charge.warning=50\n"
+    "battery.charge=100\n"
+    "battery.date=2001/09/25\n"
+    "battery.mfr.date=2023/09/27\n"
+    "battery.runtime.low=120\n"
+    "battery.runtime=1734\n"
+    "battery.voltage.nominal=24.0\n"
+    "battery.voltage=27.2\n"
+    "driver.name=APCDriver\n"
+    "input.sensitivity=medium\n"
+    "input.transfer.high=294\n"
+    "input.transfer.low=176\n"
+    "input.voltage.nominal=230\n"
+    "input.voltage=236.0\n"
+    "ups.beeper.status=enabled\n"
+    "ups.delay.shutdown=20\n"
+    "ups.firmware.aux=L5\n"
+    "ups.firmware=878.L5 .I\n"
+    "ups.load=22\n"
+    "ups.mfr.date=2023/09/27\n"
+    "ups.mfr=American Power Conversion\n"
+    "ups.model=Back-UPS RS 1500G\n"
+    "ups.realpower.nominal=865\n"
+    "ups.realpower=190\n"
+    "ups.serial=TEST0000\n"
+    "ups.status.ac_present=1\n"
+    "ups.status.battery_low=0\n"
+    "ups.status.charging=0\n"
+    "ups.status.discharging=0\n"
+    "ups.status.no_battery=0\n"
+    "ups.status.off=0\n"
+    "ups.status.overload=0\n"
+    "ups.status.remaining_time_limit_expired=0\n"
+    "ups.status.replace_battery=0\n"
+    "ups.status.shutdown_imminent=0\n"
+    "ups.test.result=No test initiated\n"
+    "ups.timer.reboot=0\n"
+    "ups.timer.shutdown=-1\n"
+    "ups.status=OL\n";
+
 // Added after the apc_hid2nut migration (issue #94, dump of v1.12.0-rc1): taken from main, the
 // same as the dump but battery.type (a string the dump does not have) and the serial (anonymized)
 static const char* const kApcSnapshotBackupsXs1500mPid0002Issue94 =
@@ -2121,6 +2183,7 @@ void test_apc_snapshot_baseline(void) {
         { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98.json", kApcSnapshotBackupsBgm2200Pid0002Issue98 },
         { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_onbattery.json", kApcSnapshotBackupsBgm2200Pid0002Issue98Onbattery },
         { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_online.json", kApcSnapshotBackupsBgm2200Pid0002Issue98Online },
+        { "test/fixtures/apc/apc_backups_br1500gi_vid051d_pid0002_pr231.json", kApcSnapshotBackupsBr1500giPid0002Pr231 },
         { "test/fixtures/apc/apc_backups_bx1500g_vid051d_pid0002_issue55.json", kApcSnapshotBackupsBx1500gPid0002Issue55 },
         { "test/fixtures/apc/apc_backups_bx750mi_vid051d_pid0002_issue60.json", kApcSnapshotBackupsBx750miPid0002Issue60 },
         { "test/fixtures/apc/apc_backups_cs500_vid051d_pid0002_issue18.json", kApcSnapshotBackupsCs500Pid0002Issue18 },
@@ -2177,6 +2240,8 @@ void test_apc_poll_baseline(void) {
         { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98.json", kApcPollBackupsBgm2200Pid0002Issue98 },
         { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_onbattery.json", kApcPollBackupsBgm2200Pid0002Issue98Onbattery },
         { "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_online.json", kApcPollBackupsBgm2200Pid0002Issue98Online },
+        // PR #231: same usages, so the same lists
+        { "test/fixtures/apc/apc_backups_br1500gi_vid051d_pid0002_pr231.json", kApcPollBackupsBx1500gPid0002Issue55 },
         { "test/fixtures/apc/apc_backups_bx1500g_vid051d_pid0002_issue55.json", kApcPollBackupsBx1500gPid0002Issue55 },
         { "test/fixtures/apc/apc_backups_bx750mi_vid051d_pid0002_issue60.json", kApcPollBackupsBx750miPid0002Issue60 },
         { "test/fixtures/apc/apc_backups_cs500_vid051d_pid0002_issue18.json", kApcPollBackupsCs500Pid0002Issue18 },
@@ -2570,6 +2635,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_replay_apc_smartups750_issue13);
     RUN_TEST(test_replay_apc_cs750rs_issue48);
     RUN_TEST(test_replay_apc_bx1500g_issue55);
+    RUN_TEST(test_replay_apc_br1500gi_pr231);
     RUN_TEST(test_replay_apc_bx750mi_issue60);
     RUN_TEST(test_replay_apc_xs1500m_issue94);
     RUN_TEST(test_replay_apc_bxr1200mi_issue123);
@@ -2638,6 +2704,7 @@ void setup() {
     RUN_TEST(test_replay_apc_smartups750_issue13);
     RUN_TEST(test_replay_apc_cs750rs_issue48);
     RUN_TEST(test_replay_apc_bx1500g_issue55);
+    RUN_TEST(test_replay_apc_br1500gi_pr231);
     RUN_TEST(test_replay_apc_bx750mi_issue60);
     RUN_TEST(test_replay_apc_xs1500m_issue94);
     RUN_TEST(test_replay_apc_bxr1200mi_issue123);

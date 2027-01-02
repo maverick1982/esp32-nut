@@ -1050,6 +1050,7 @@ static const char* const kApcFixtures[] = {
     "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98.json",
     "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_onbattery.json",
     "test/fixtures/apc/apc_backups_bgm2200_vid051d_pid0002_issue98_online.json",
+    "test/fixtures/apc/apc_backups_br1500gi_vid051d_pid0002_pr231.json",
     "test/fixtures/apc/apc_backups_bx1500g_vid051d_pid0002_issue55.json",
     "test/fixtures/apc/apc_backups_bx750mi_vid051d_pid0002_issue60.json",
     "test/fixtures/apc/apc_backups_cs500_vid051d_pid0002_issue18.json",
