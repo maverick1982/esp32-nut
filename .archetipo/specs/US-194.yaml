@@ -1,0 +1,61 @@
+schema: archetipo/spec/v2
+code: US-194
+title: Recupero USB senza fermare un endpoint attivo
+epic:
+  code: EP-001
+  title: Gestione USB Host
+priority: MEDIUM
+points: 3
+status: DONE
+body: |
+  #### US-194: Recupero USB senza fermare un endpoint attivo
+
+  **Epic:** EP-001 | **Priorità:** MEDIUM | **Punti:** 3 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come proprietario di un UPS USB che smette di rispondere,
+  voglio che la scheda recuperi il collegamento senza rischiare di bloccarsi durante il recupero,
+  in modo che i client NUT tornino a ricevere i dati in pochi secondi invece di aspettare un riavvio forzato.
+
+  **Contesto**
+  - Fatto (codice, v1.25.0): `recoverInterface()` chiama `hid_host_device_stop()`, che ferma l'endpoint IN con `usb_host_endpoint_halt()`. Nei casi "control pipe not answering" e "INPUT reports stopped" l'endpoint è attivo. Nel caso "INPUT transfer error" è già fermo e la chiamata ritorna subito.
+  - Fatto (ESP-IDF 5.5.5, `hcd_dwc.c`): su un canale attivo `_pipe_cmd_halt()` aspetta un interrupt senza limite di tempo. L'interrupt non arriva, o non sveglia chi aspetta, se il canale si ferma con un errore durante l'arresto (espressif/esp-usb#633, aperta) o se era già fermo.
+  - Fatto (#29, build Microlink): la stessa attesa, su un endpoint OUT, ha bloccato `ups_poll` fino al riavvio del watchdog. Lo mostra il core dump.
+  - Fatto: con l'endpoint IN il blocco non è mai stato visto. Nei casi registrati in #60 e #138 la chiamata è ritornata, ma quel riavvio dell'interfaccia non ha recuperato l'UPS: è servito il riavvio della scheda.
+  - Effetto del blocco: `ups_poll` resta fermo e dopo 30 secondi il watchdog riavvia la scheda, con `TASK_WDT` al posto del motivo vero.
+  - Ipotesi: su ESP32-S3 un canale interrupt può fermarsi senza avvisare (esp-usb#627). Gli INPUT si interrompono e il recupero tenta di fermare proprio quel canale: è il caso in cui il blocco è più probabile.
+  - Con la porta USB spenta la stessa funzione non aspetta. Il ciclo della porta è già usato per i trasferimenti bloccati (US-122) e per gli errori INPUT ripetuti (#163).
+
+  **Dimostrazione**
+  Con una build di prova che simula i due casi, il log mostra il ciclo della porta USB e il ritorno dell'UPS in pochi secondi, senza riavvio della scheda e senza la riga "Restarting HID interface".
+
+  **Criteri di Accettazione**
+  - [ ] **Nessun arresto su endpoint attivo:** nei casi "control pipe not answering" e "INPUT reports stopped" la scheda spegne e riaccende la porta USB, senza chiamare `hid_host_device_stop()`.
+  - [ ] **Errore INPUT invariato:** dopo "INPUT transfer error" il recupero resta quello di oggi.
+  - [ ] **INPUT che non tornano:** se dopo il ciclo della porta i report INPUT attesi non riprendono, la scheda chiede il riavvio controllato con il suo motivo. Il nuovo collegamento azzera il periodo imparato dal controllo: il silenzio non deve passare inosservato.
+  - [ ] **UPS che non torna:** valgono i limiti esistenti di `PortCyclePolicy` (30 secondi di attesa, 12 cicli all'ora) e poi il riavvio controllato, con i limiti di oggi.
+  - [ ] **UPS Q* senza endpoint IN:** si riavvia solo il driver, come oggi.
+  - [ ] **Silenzio dei Back-UPS BX:** resta il riavvio diretto (#138), senza ciclo della porta.
+  - [ ] **Dati:** durante il recupero i client NUT ricevono `DATA-STALE`, come oggi, e mai valori fermi.
+  - [ ] **Log:** la riga del ciclo dice il motivo ("control pipe not answering" o "INPUT reports stopped").
+  - [ ] **Test:** la scelta tra riavvio dell'interfaccia, ciclo della porta e riavvio della scheda sta in un'unità senza hardware, con test nativi scritti prima. Il resto si verifica con la build di prova sulla scheda.
+  - [ ] **Regressione:** suite nativa e test Python verdi, build di tutte le schede ok.
+
+  **Assunzioni**
+  - ESP-IDF è precompilato, quindi la funzione non si può correggere. Aggiornare non basta: l'attesa resta senza limite anche nella 5.5.7.
+  - L'ADR 0008 va aggiornato: il primo passo del recupero cambia nei due casi.
+  - La prova sulla scheda con l'UPS reale si fa solo con il consenso del maintainer.
+  - **Fuori scope:** le altre chiamate che fermano un endpoint attivo, cioè la sostituzione di un'interfaccia già in uso e, nel driver seriale di Espressif, la chiusura con il dispositivo presente e il timeout di invio; l'annullamento di un trasferimento bloccato su EP0 (US-157), che usa la stessa funzione; l'endpoint OUT del branch Microlink (US-192).
+  - Il branch Microlink tocca le stesse righe: va riallineato dopo questa storia.
+history:
+  - status: TODO
+    at: "2027-01-02T17:30:44Z"
+  - status: PLANNED
+    at: "2027-01-02T17:34:41Z"
+  - status: IN PROGRESS
+    at: "2027-01-02T17:37:43Z"
+  - status: REVIEW
+    at: "2027-01-02T19:12:51Z"
+  - status: DONE
+    at: "2027-01-02T19:16:04Z"
