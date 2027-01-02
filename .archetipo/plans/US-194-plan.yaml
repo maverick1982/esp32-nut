@@ -1,0 +1,231 @@
+schema: archetipo/plan/v2
+spec_code: US-194
+body: |
+  # US-194: Recupero USB senza fermare un endpoint attivo
+
+  ## Soluzione tecnica
+
+  `recoverInterface()` resta solo per l'errore INPUT, dove l'endpoint è già fermo. Negli altri due casi `USBHostUPS` usa il ciclo della porta USB, che esiste già: con la porta spenta ESP-IDF segna l'endpoint come fermo senza aspettare.
+
+  ### 1. Ciclo della porta in un punto solo (refactoring)
+
+  `recoverStuckTransfer()` e `cycleAfterInputErrors()` finiscono con lo stesso codice: decisione di `PortCyclePolicy`, riavvio o riga di log, `powerCyclePort()`. Diventa una funzione sola, con il motivo per il log e il motivo di riavvio se un ciclo è già in attesa. Nessun cambio di comportamento, commit separato (ADR 0010).
+
+  ### 2. Scelta del recupero
+
+  Nuova unità senza hardware `RecoveryRoute.h`:
+
+  | Causa | Con endpoint IN | Senza endpoint IN (Q*) |
+  |---|---|---|
+  | errore INPUT | riavvio dell'interfaccia | riavvio del driver |
+  | control pipe non risponde | ciclo della porta | riavvio del driver |
+  | INPUT interrotti | ciclo della porta | non si presenta |
+
+  - `LinkMonitor` e `InputWatchdog` non cambiano: decidono ancora quando recuperare. Dopo il ciclo il nuovo claim li azzera, quindi a limitare i tentativi è `PortCyclePolicy` (30 secondi di attesa, 12 cicli all'ora, poi riavvio controllato). Il secondo gradino di `LinkMonitor` resta per i Q* senza endpoint IN.
+  - `recoverInterface()` perde il parametro `clear_in_halt`, che resta sempre vero. Il riavvio del solo driver Q* diventa una funzione a parte.
+  - Gli UPS Q* con endpoint IN (trasporto `cypress`) passano al ciclo della porta: il driver viene ricreato e il protocollo rilevato di nuovo, come già dopo un trasferimento bloccato.
+
+  ### 3. INPUT che non tornano
+
+  Il claim azzera `InputWatchdog`, che senza nuovi report non è più "periodico" e non agisce mai. Si riusa `InputSilenceGuard` (#138), che fa già quello che serve: dati scaduti fino al primo INPUT e riavvio dopo un silenzio.
+
+  - Prima del ciclo l'host passa alla guardia la soglia imparata (`silenceThresholdMs()`, almeno 30 secondi). L'attesa sopravvive al `reset()` del claim.
+  - Il primo INPUT la cancella. La cancellano anche un claim che non chiude il nostro ciclo (`PortCyclePolicy::waiting()` falso) e un driver che legge tutti i valori con il poll.
+  - Allo scadere: riavvio controllato con il motivo esistente "INPUT reports stopped after recovery".
+  - La soglia impostata dal driver (Back-UPS BX) ha la precedenza e resta com'è.
+
+  ### 4. Log
+
+  `[USB] <motivo>: power-cycling the USB port (cycle N since boot)`, con "Control pipe not answering" o "INPUT reports stopped". Le righe esistenti non cambiano.
+
+  ### ADR
+
+  - **Aggiorna** ADR 0008 con una nota: primo passo del recupero nei due casi, motivo (esp-usb#633) e attesa degli INPUT dopo il ciclo.
+  - **Rispetta** ADR 0010 (logica pura e adattatore sottile, refactoring separato) e ADR 0015 (spegnimento della porta tramite il wrapper). ADR 0003: NUT non ha un equivalente, perché il recupero dipende dallo stack USB della scheda.
+
+  ### Alternative scartate
+
+  - **Riavvio diretto della scheda:** più semplice, ma interrompe rete, pagina web e server NUT.
+  - **Arresto con limite di tempo:** la funzione è in una libreria precompilata, e un'attesa abbandonata lascia il canale in uno stato che ESP-IDF verifica con un `assert`.
+  - **Non fermare l'endpoint e riavviare solo il driver:** non recupera nulla, né EP0 né il canale fermo.
+
+  ### Rischi
+
+  - Un UPS può non tornare dopo il ciclo della porta: nella #78 è successo 1 volta su 40. Dopo 30 secondi parte il riavvio controllato, che oggi arriverebbe comunque.
+  - Con la control pipe muta il riavvio può arrivare prima di oggi: circa 90 secondi invece di 180. I limiti di `RestartPolicy` restano.
+  - Un Q* che impiega più di 30 secondi a farsi riconoscere porta al riavvio. Il rilevamento più lungo registrato è di 7,4 secondi.
+
+  ## Strategia di test
+
+  - **Nativi, scritti prima:**
+    1. `test_recovery_route`: ogni riga della tabella;
+    2. `test_input_silence_guard`: attesa che sopravvive al claim; dati scaduti fino al primo INPUT; riavvio chiesto una volta sola allo scadere; primo INPUT che la cancella; cancellazione esplicita; precedenza della soglia del driver; passaggio di `millis()` per lo zero;
+    3. sequenza completa con `InputWatchdog`, `PortCyclePolicy` e `InputSilenceGuard`: periodo imparato, silenzio, ciclo, claim, poi INPUT che tornano oppure no.
+  - **Regressione:** `test_link_monitor`, `test_port_cycle_policy`, `test_input_error_backoff` e i casi esistenti di `test_input_silence_guard` non si modificano.
+  - **Non coperto dai test nativi:** le chiamate in `USBHostUPS.cpp`, che girano solo sulla scheda (ADR 0008). Si verificano con una build di prova, `NUT_TEST_LINK_RECOVERY`: `=1` simula la control pipe muta, `=2` gli INPUT interrotti.
+  - **E2E:** nessuna modifica alla pagina web.
+  - **Hardware:** prova sulla scheda con l'Eaton 3S, solo dopo il consenso del maintainer.
+tasks:
+  - id: TASK-01
+    title: 'Refactoring: ciclo della porta in una funzione sola'
+    type: Impl
+    status: DONE
+    body: |
+      ## Descrizione
+      **Obiettivo:** sezione 1 del piano, senza cambi di comportamento.
+
+      **Leggere:** `recoverStuckTransfer()`, `cycleAfterInputErrors()`, `powerCyclePort()` in `USBHostUPS.cpp`; `PortCyclePolicy.h`.
+
+      **Passi:**
+      1. Estrarre la parte comune: ciclo già in attesa, decisione della policy, log, `powerCyclePort()`.
+      2. Usarla nelle due funzioni. Testi dei log e motivi di riavvio identici a oggi.
+
+      **Verifica:** build di `esp32-s3-standard`; `pio test -e native -f test_port_cycle_policy -f test_input_error_backoff`.
+
+      **Blocchi:** se un testo o un motivo deve cambiare, non è più refactoring: fermarsi.
+
+      ## File Coinvolti
+      - `lib/USBHostUPS/src/USBHostUPS.cpp` — funzione comune
+      - `lib/USBHostUPS/src/USBHostUPS.h` — dichiarazione
+
+      ## Criteri di Completamento
+      - [ ] Stessi log e stessi motivi di riavvio
+      - [ ] Commit separato dal cambio di comportamento
+    ref: TASK-01
+  - id: TASK-02
+    title: Test della scelta del recupero e dell'attesa degli INPUT
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |
+      ## Descrizione
+      **Obiettivo:** test nativi 1, 2 e 3 della strategia, che falliscono prima del codice.
+
+      **Leggere:** `test/test_input_silence_guard/test_main.cpp`, `test/test_port_cycle_policy/test_main.cpp`, `LinkMonitor.h`, `InputSilenceGuard.h`.
+
+      **Passi:**
+      1. Nuova cartella `test_recovery_route` con la tabella della sezione 2.
+      2. Casi nuovi in `test_input_silence_guard`, compresa la sequenza completa.
+      3. Lanciarli con una versione dell'API che compila e non fa nulla, così il fallimento è sul comportamento.
+
+      **Verifica:** `pio test -e native -f test_recovery_route -f test_input_silence_guard`.
+
+      ## File Coinvolti
+      - `test/test_recovery_route/test_main.cpp` — nuovo
+      - `test/test_input_silence_guard/test_main.cpp` — casi nuovi
+
+      ## Criteri di Completamento
+      - [ ] I casi nuovi falliscono per il motivo atteso
+      - [ ] Nessun caso esistente modificato
+    ref: TASK-02
+  - id: TASK-03
+    title: RecoveryRoute e attesa degli INPUT in InputSilenceGuard
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |
+      ## Descrizione
+      **Obiettivo:** il codice minimo, senza hardware, che fa passare TASK-02.
+
+      **Passi:**
+      1. `RecoveryRoute.h`: causa e presenza dell'endpoint IN danno l'azione.
+      2. `InputSilenceGuard`: attesa dopo il ciclo, cancellazione, e un modo per sapere se il riavvio viene dall'attesa, per scegliere il motivo.
+      3. Commenti: perché l'attesa sopravvive al claim.
+
+      **Verifica:** come TASK-02, più `test_link_monitor`.
+
+      ## File Coinvolti
+      - `lib/USBHostUPS/src/RecoveryRoute.h` — nuovo
+      - `lib/USBHostUPS/src/InputSilenceGuard.h` — attesa dopo il ciclo
+
+      ## Criteri di Completamento
+      - [ ] Test nuovi ed esistenti verdi
+      - [ ] Nessuna chiamata ESP-IDF o Arduino nelle due unità
+    ref: TASK-03
+  - id: TASK-04
+    title: 'USBHostUPS: ciclo della porta nei due casi a rischio'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |
+      ## Descrizione
+      **Obiettivo:** collegare le unità (sezioni 2, 3 e 4 del piano).
+
+      **Leggere:** `service()`, `recoverInterface()`, `claimInterface()`, `claimQxInterface()` e la gestione di `_in_silence`.
+
+      **Passi:**
+      1. I tre punti che chiamano `recoverInterface()` passano da `RecoveryRoute`.
+      2. INPUT interrotti: soglia imparata passata alla guardia prima del ciclo.
+      3. Claim: attesa cancellata se non chiude il nostro ciclo. `service()`: cancellata se il poll legge tutti i valori.
+      4. Motivo del riavvio secondo l'origine.
+      5. `recoverInterface()` senza `clear_in_halt`; riavvio del driver Q* a parte.
+      6. Aggiornare i commenti di `LinkMonitor.h` che descrivono il recupero.
+
+      **Verifica:** build di `esp32-s3-standard`. Con una ricerca, `hid_host_device_stop()` è raggiungibile solo dall'errore INPUT.
+
+      **Blocchi:** se serve modificare `lib/usb_host_hid`, fermarsi.
+
+      ## File Coinvolti
+      - `lib/USBHostUPS/src/USBHostUPS.cpp`, `USBHostUPS.h` — collegamento
+      - `lib/USBHostUPS/src/LinkMonitor.h` — solo commenti
+
+      ## Criteri di Completamento
+      - [ ] Nessun arresto su endpoint attivo nei due casi
+      - [ ] Errore INPUT, Q* senza endpoint IN e Back-UPS BX come oggi
+      - [ ] Nessun lock durante i trasferimenti (ADR 0008)
+    ref: TASK-04
+  - id: TASK-05
+    title: Build di prova NUT_TEST_LINK_RECOVERY
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |
+      ## Descrizione
+      **Obiettivo:** simulare i due casi sulla scheda.
+
+      **Leggere:** `NUT_TEST_INPUT_CYCLE` e `NUT_TEST_STUCK_CYCLE` in `USBHostUPS.cpp` e `USBHostUPS.h`.
+
+      **Passi:**
+      1. Con la control pipe provata, ogni 60 secondi: `=1` prende la strada della control pipe muta, `=2` quella degli INPUT interrotti con una soglia di 30 secondi.
+      2. Riga `[TEST]` nel log. Stesso codice del caso vero, nessuna copia.
+
+      **Verifica:** build con il flag a 1 e a 2; la stringa `[TEST]` nuova non è nel binario normale.
+
+      ## File Coinvolti
+      - `lib/USBHostUPS/src/USBHostUPS.cpp`, `USBHostUPS.h` — simulazione
+
+      ## Criteri di Completamento
+      - [ ] Le due varianti compilano
+      - [ ] Binario normale senza codice di prova
+    ref: TASK-05
+  - id: TASK-06
+    title: ADR 0008 e verifica finale
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-05
+    body: |
+      ## Descrizione
+      **Obiettivo:** documentare la regola e controllare la regressione.
+
+      **Passi:**
+      1. ADR 0008: nota datata, in inglese (sezione "ADR" del piano), con il flag di prova e l'elenco delle altre chiamate che fermano un endpoint attivo.
+      2. In parallelo: suite nativa a gruppi e test Python; poi build di `esp32-s3-standard`, `arduino-nano-esp32`, `esp32-p4-eth`, `esp32-p4-eth-v1` e `scripts/check_hcd_wrap.py`.
+      3. `git diff --numstat` senza `-	-`, fine riga LF.
+      4. Rileggere il diff con i criteri di accettazione uno per uno.
+      5. Chiedere il consenso per la prova con l'Eaton 3S: flag a 1 e a 2, UPS di ritorno, tempi, nessun `TASK_WDT`. Senza consenso, dichiararla non fatta.
+
+      Nessuna nota di rilascio e nessuna modifica al manuale.
+
+      ## File Coinvolti
+      - `docs/adr/0008-non-blocking-hid-callbacks-and-control-pipe-recovery.md` — nota
+
+      ## Criteri di Completamento
+      - [ ] Suite verdi e quattro build ok
+      - [ ] Prova sulla scheda fatta o dichiarata mancante
+      - [ ] Elenco dei criteri con esito
+    ref: TASK-06
