@@ -1,0 +1,55 @@
+schema: archetipo/spec/v2
+code: US-188
+title: Export USB senza attesa sugli UPS seriali e autonomia non numerica nascosta (#34)
+epic:
+  code: EP-007
+  title: Supporto UPS Q* (nutdrv_qx)
+priority: MEDIUM
+points: 2
+status: DONE
+body: |-
+  #### US-188: Export USB senza attesa sugli UPS seriali e autonomia non numerica nascosta (#34)
+
+  **Epic:** EP-007 | **Priorità:** MEDIUM | **Punti:** 2 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come proprietario di un UPS Q* collegato con un convertitore USB seriale,
+  voglio scaricare subito la diagnostica USB e non vedere un'autonomia inventata,
+  in modo da poter allegare un export che contiene ancora il comando appena provato e da fidarmi dei valori mostrati.
+
+  **Contesto**
+  - Fatto (log di Rilst, PR #229): ogni export aspetta 60 secondi e finisce con "USB read still running after 60 s". Dopo l'attesa gli scambi del comando provato erano già usciti dal file.
+  - Fatto (codice): su un UPS seriale la lettura dei report chiesta dalla pagina non viene mai avviata, quindi resta "in corso" (`export_read`: `reading`, 0 richieste). Riguarda tutti gli UPS seriali, quindi anche l'APC SRV2KI-E, non solo il CH340.
+  - Fatto (export): l'IPPON risponde a `I` con `#000000000000000 Back Basic 1500 PE02495.01`. Con le posizioni dei campi di NUT, `battery.runtime` diventa `Basic` e il System Log mostra "runtime 0 min". NUT fa lo stesso.
+
+  **Dimostrazione**
+  Con un UPS seriale collegato l'utente preme Export USB Diagnostics e il file si scarica in pochi secondi. Con l'IPPON la dashboard e il System Log non mostrano più un'autonomia di 0 minuti.
+
+  **Criteri di Accettazione**
+  - [ ] **Export subito:** su un UPS seriale, collegato e con il protocollo riconosciuto, la lettura chiesta dall'export risulta conclusa entro 5 secondi, con zero report letti, e il file si scarica senza l'avviso dei 60 secondi.
+  - [ ] **Contenuto:** il file contiene le sezioni `qx` e `serial` come oggi, compresi gli scambi più recenti.
+  - [ ] **Export ripetuto:** un secondo export, anche dopo aver staccato e ricollegato l'UPS, funziona allo stesso modo.
+  - [ ] **Altri UPS invariati:** sugli UPS HID e sui Q* non seriali l'export si comporta come oggi.
+  - [ ] **Autonomia non numerica:** con il protocollo `megatec`, se il campo dell'autonomia non è un numero, `battery.runtime` non compare in Web UI, client NUT, MQTT e System Log.
+  - [ ] **Autonomia numerica:** un UPS megatec che fornisce davvero l'autonomia (per esempio `12345`) la mostra come oggi.
+  - [ ] **Resto invariato:** carica, tensione della batteria e stato non cambiano quando l'autonomia manca.
+  - [ ] **Differenza da NUT dichiarata:** il codice e la documentazione della conformità a NUT dicono che nascondere un'autonomia non numerica è una scelta nostra, con il motivo (ADR 0003).
+  - [ ] **Test:** la risposta a `I` dell'IPPON e una con autonomia numerica diventano casi dei test nativi, scritti prima del codice. Se la parte dell'export non si può provare con un test nativo, il piano dice come viene verificata.
+
+  **Assunzioni**
+  - Un UPS seriale non ha report HID da leggere: zero letture è il risultato giusto, non un errore.
+
+  **Fuori ambito**
+  Ricostruire il nome completo del modello (`device.model` resta `Back`), stimare l'autonomia quando l'UPS non la fornisce e cambiare l'export degli altri UPS. Il branch Microlink modifica la stessa parte dell'export per i driver che non permettono la lettura (US-178): i due comportamenti vanno ricontrollati quando quel branch viene riallineato.
+history:
+  - status: TODO
+    at: "2026-12-31T13:54:22Z"
+  - status: PLANNED
+    at: "2026-12-31T13:57:27Z"
+  - status: IN PROGRESS
+    at: "2026-12-31T14:01:07Z"
+  - status: REVIEW
+    at: "2026-12-31T14:23:36Z"
+  - status: DONE
+    at: "2027-01-02T15:55:17Z"
