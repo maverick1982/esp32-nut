@@ -25,6 +25,7 @@
 #include "DiagSweep.h"
 #include "EnumWatchdog.h"
 #include "PortCyclePolicy.h"
+#include "RecoveryRoute.h"
 #include "StuckCancelPolicy.h"
 #include "PortPowerOnRetry.h"
 #include "QxDesyncPolicy.h"
@@ -381,7 +382,11 @@ private:
     // GET_REPORT of the on-demand read: no decoding, no cache, no ERROR log. The bytes stay
     // in _request_buffer, length is their count (0 unless Read).
     DiagSweep::Result readReportRaw(uint8_t report_id, uint8_t report_type, uint16_t expected_length, size_t& length);
-    void recoverInterface(const char* why, uint32_t now, bool clear_in_halt = false);
+    // The UPS stopped answering: what RecoveryRoute says for this cause (US-194)
+    void recover(RecoveryRoute::Cause cause, uint32_t now);
+    // Only after an error of the IN endpoint: on a running one the stop may never return
+    void restartStoppedInterface(uint32_t now);
+    void restartDriver();
     void retryInterfaceStart(uint32_t now);
     void requestRestart(const char* why);
     void serviceEnumWatchdog(uint32_t now);
@@ -516,7 +521,7 @@ private:
 
     LinkMonitor _link;
     InputWatchdog _in_wd;
-    InputSilenceGuard _in_silence; // frozen values of a Back-UPS BX (issue #138)
+    InputSilenceGuard _in_silence; // frozen values of a Back-UPS BX (issue #138), no INPUT after a cycle (US-194)
     InputReassembler _in_reasm;
     uint16_t _ep_in_mps;
     bool _uses_report_ids;
@@ -545,6 +550,9 @@ private:
     // Restart reason when the IN pipe errors come back after that cycle (issue #163)
     static constexpr const char* IN_AFTER_CYCLE_REASON =
         "INPUT transfer keeps failing after the USB port power cycle";
+    // Restart reasons when a recovery did not help (US-194)
+    static constexpr const char* SILENT_AFTER_CYCLE_REASON = "INPUT reports stopped after recovery";
+    static constexpr const char* CONTROL_AFTER_RECOVERY_REASON = "control pipe not answering after recovery";
     // Port power cycle asked by InputErrorBackoff (issue #163)
     void cycleAfterInputErrors(uint32_t now);
     // usb_transfer_status_t (or -(esp_err_t) of a failed re-submit) as text, for the log
@@ -591,6 +599,10 @@ private:
 #if defined(NUT_TEST_INPUT_CYCLE) && NUT_TEST_INPUT_CYCLE
     static const uint32_t TEST_INPUT_CYCLE_EVERY_MS = 60000;
     uint32_t _test_input_cycle_at = 0; // last time the pipe was not proven, or a cycle waited
+#endif
+#if defined(NUT_TEST_LINK_RECOVERY) && NUT_TEST_LINK_RECOVERY
+    static const uint32_t TEST_LINK_RECOVERY_EVERY_MS = 60000;
+    uint32_t _test_link_recovery_at = 0; // last time the pipe was not proven, or a cycle waited
 #endif
 
     // Last values served while the same UPS drops off the bus and comes back (US-140, issue

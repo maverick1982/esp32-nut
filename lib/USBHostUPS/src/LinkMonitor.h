@@ -13,8 +13,10 @@
  * - "Link failure": no answer at all (timeout, pipe still busy, bus error).
  *
  * After a link failure, polling backs off exponentially. If the pipe does not come
- * back within linkTimeoutMs, the monitor first asks for an interface recovery
- * (up to maxRecoveries times), then for a controlled restart.
+ * back within linkTimeoutMs, the monitor first asks for a recovery (up to maxRecoveries
+ * times), then for a controlled restart. The recovery is a USB port power cycle, or a restart
+ * of the driver for a Q* transport without interrupt IN (RecoveryRoute, US-194). After the
+ * port cycle the new claim resets the monitor: PortCyclePolicy limits the attempts.
  * If a timed-out control transfer is still held by the USB stack (ctrlStuck), an
  * interface recovery cannot free EP0: stuckRestartMs after the first failure the monitor
  * asks for the restart directly (issue #60, APC Back-UPS BX). 3 s, before the data turns
@@ -121,8 +123,9 @@ private:
  * burst (a device sends several report IDs at once), and the intervals between bursts
  * are kept. The device is *periodic* once `samples` intervals agree within 1/4 of their
  * median. Only then a silence longer than silenceFactor x median (at least minSilenceMs)
- * makes the data stale and asks for an interface recovery, then a restart, with the same
- * ladder as LinkMonitor. Devices that send only on changes are never periodic, so the
+ * makes the data stale and asks for a recovery, a USB port power cycle (RecoveryRoute,
+ * US-194). The claim after it resets the watchdog, so InputSilenceGuard waits for the reports
+ * and asks for the restart if they do not come back. Devices that send only on changes are never periodic, so the
  * watchdog never acts on them.
  *
  * US-123 (issue #111): the watchdog guards values that would freeze. When the driver
