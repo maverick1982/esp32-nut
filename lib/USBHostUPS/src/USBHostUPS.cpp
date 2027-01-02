@@ -1820,29 +1820,27 @@ void USBHostUPS::recoverStuckTransfer(uint32_t now) {
         _stuck_cancel.clearPending();
         break;
     }
-    if (_port_cycles.onStuck(now) == PortCyclePolicy::Decision::RESTART) {
-        requestRestart(_port_cycles.lastRestartReason());
-        return;
-    }
-    log("WARN", "[USB] Control transfer stuck: power-cycling the USB port (cycle %u since boot)",
-        (unsigned)_port_cycles.cyclesSinceBoot());
-    powerCyclePort(now);
+    cyclePortOrRestart(now, "Control transfer stuck", PortCyclePolicy::STUCK_AGAIN_REASON);
 }
 
 // Issue #163: the IN pipe of a Vertiv Edge plugged in while the board runs stays stuck, and
 // only a new enumeration brings it back. The cycle goes through PortCyclePolicy like a stuck
 // control transfer: the UPS must be back within BACK_TIMEOUT_MS, at most 12 cycles an hour.
 void USBHostUPS::cycleAfterInputErrors(uint32_t now) {
+    cyclePortOrRestart(now, "INPUT transfer keeps failing", IN_AFTER_CYCLE_REASON);
+}
+
+void USBHostUPS::cyclePortOrRestart(uint32_t now, const char* why, const char* after_cycle_reason) {
     if (_port_cycles.waiting()) {
-        // A cycle of a stuck transfer did not bring the UPS fully back yet
-        requestRestart(IN_AFTER_CYCLE_REASON);
+        // The cycle before did not bring the UPS fully back yet
+        requestRestart(after_cycle_reason);
         return;
     }
     if (_port_cycles.onStuck(now) == PortCyclePolicy::Decision::RESTART) {
         requestRestart(_port_cycles.lastRestartReason());
         return;
     }
-    log("WARN", "[USB] INPUT transfer keeps failing: power-cycling the USB port (cycle %u since boot)",
+    log("WARN", "[USB] %s: power-cycling the USB port (cycle %u since boot)", why,
         (unsigned)_port_cycles.cyclesSinceBoot());
     powerCyclePort(now);
 }

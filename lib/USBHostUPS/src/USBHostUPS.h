@@ -407,6 +407,9 @@ private:
     bool servicePortCycleWait(uint32_t now);
     // Stale at once, then the root port power cycle (US-122, US-141)
     void powerCyclePort(uint32_t now);
+    // Port cycle within the limits of PortCyclePolicy, or the restart they ask for. why: for the
+    // log. after_cycle_reason: restart reason while the UPS is not back from the cycle before
+    void cyclePortOrRestart(uint32_t now, const char* why, const char* after_cycle_reason);
     // QxDesyncPolicy on the result of a Q* command (US-141), and the reset it asked for
     void onQxTransportResult(int ret);
     void resetQxDevice(uint32_t now);
