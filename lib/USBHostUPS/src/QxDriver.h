@@ -100,8 +100,10 @@ private:
     // A protocol other than the previous one was claimed (US-137): drops the shadow values
     // except driver.name, ups.vendorid and ups.productid; the first walk fills them again
     void dropProtocolValues(const char* from, const char* to);
-    // Removes from the shadow every key except driver.name, ups.vendorid and ups.productid
-    void dropValuesExceptIdentity();
+    // Removes from the shadow every key except driver.name, ups.vendorid and ups.productid. With
+    // IdentityAndDelays also ups.delay.* stay: never read from the UPS, the user may have set them
+    enum class Keep : uint8_t { Identity, IdentityAndDelays };
+    void dropValues(Keep keep);
     // The System Log lines of qx_initbattery() about the battery values (US-153)
     void logBattery();
 

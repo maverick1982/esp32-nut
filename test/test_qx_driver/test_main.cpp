@@ -452,6 +452,105 @@ void test_protocol_change_drops_the_previous_values(void) {
     TEST_ASSERT_EQUAL(0, r.usb.callsUnderLock);
 }
 
+// --- US-193: after an init that fails the values are read again (issue #235) ---
+
+namespace {
+
+// Mains at 207 V and the boost bit on. With the output still off, as while the UPS starts after
+// a shutdown.return, the ratio of the voltages makes no sense and the init fails, as in NUT
+const char* const BOOST_OUTPUT_OFF = "(207.0 000.0 000.0 000 00.0 27.6 --.- 00101001\r";
+const char* const BOOST = "(207.0 000.0 227.5 002 50.0 27.6 --.- 00101001\r";
+const char* const INIT_FAILED = "[Q*] Can't initialise data, new probe in 30 s";
+
+struct MustekRig : Rig {
+    explicit MustekRig(const char* status) {
+        usb.device.setTable(MUSTEK_TESTING, QX_MUSTEK.rejected);
+        answer(status);
+    }
+    void answer(const char* status) { usb.device.override("QS\r", status); }
+    bool runUntilInitFailed(int times) {
+        for (int i = 0; i < 4000 && host.count(INIT_FAILED) < times; i++) step();
+        return host.count(INIT_FAILED) == times;
+    }
+    std::string status() const { return UPSData::computeUPSStatusString(data).c_str(); }
+};
+
+} // namespace
+
+void test_init_recovers_after_an_answer_with_the_output_off(void) {
+    MustekRig r(BOOST_OUTPUT_OFF);
+    TEST_ASSERT_TRUE(r.runUntilInitFailed(1));
+    r.answer(BOOST);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(4000));
+    TEST_ASSERT_EQUAL(1, r.host.count(INIT_FAILED));
+    TEST_ASSERT_EQUAL_STRING("Mustek 0.08", r.get("driver.version.data").c_str());
+    TEST_ASSERT_EQUAL_STRING("OL BOOST", r.status().c_str());
+    TEST_ASSERT_EQUAL_STRING("227.5", r.get("output.voltage").c_str());
+    TEST_ASSERT_EQUAL_STRING("2", r.get("ups.load").c_str());
+    TEST_ASSERT_EQUAL_STRING("50.0", r.get("input.frequency").c_str());
+    TEST_ASSERT_FALSE(r.driver.dataStale());
+    TEST_ASSERT_EQUAL(0, r.usb.callsUnderLock);
+}
+
+// recoverInterface() of the host starts the same driver again, with the values it had
+void test_restarted_driver_recovers_by_the_second_init(void) {
+    MustekRig r("(226.0 000.0 000.0 000 00.0 27.6 --.- 00001001\r");
+    TEST_ASSERT_TRUE(r.runUntilFirstData(4000));
+    TEST_ASSERT_EQUAL_STRING("0.0", r.get("output.voltage").c_str());
+    TEST_ASSERT_FALSE(r.driver.dataStale());
+    r.driver.setup();
+    r.answer(BOOST);
+    TEST_ASSERT_TRUE(r.runUntilFirstData(8000));
+    TEST_ASSERT_TRUE(r.host.count(INIT_FAILED) <= 1);
+    TEST_ASSERT_EQUAL_STRING("OL BOOST", r.status().c_str());
+    TEST_ASSERT_EQUAL_STRING("227.5", r.get("output.voltage").c_str());
+}
+
+// The old values must not pass for good ones. The delays of the user do not come from the UPS
+void test_failed_init_leaves_no_old_values(void) {
+    MustekRig r("(226.0 000.0 226.0 002 50.0 27.6 --.- 00001001\r");
+    TEST_ASSERT_TRUE(r.runUntilFirstData(4000));
+    TEST_ASSERT_TRUE(r.driver.runSetVariable(r.data, "ups.delay.shutdown", "120") == NutTable::SetStatus::OK);
+    r.runFor(3000);
+    TEST_ASSERT_EQUAL_STRING("120", r.get("ups.delay.shutdown").c_str());
+
+    r.answer("(226.0 000.0 226.0 002 50.0 27.6 --.- 0x001001\r"); // not a status bit
+    r.driver.setup();
+    TEST_ASSERT_TRUE(r.runUntilInitFailed(1));
+    TEST_ASSERT_TRUE(r.driver.dataStale());
+    for (const auto& p : r.data.getAll()) {
+        const std::string key = p.key.c_str();
+        const bool kept = key == "driver.name" || key == "ups.vendorid" || key == "ups.productid" ||
+                          key == "ups.delay.shutdown" || key == "ups.delay.start";
+        TEST_ASSERT_TRUE_MESSAGE(kept, key.c_str());
+    }
+    TEST_ASSERT_EQUAL_STRING("nutdrv_qx", r.get("driver.name").c_str());
+    TEST_ASSERT_EQUAL_STRING("0665", r.get("ups.vendorid").c_str());
+    TEST_ASSERT_EQUAL_STRING("5161", r.get("ups.productid").c_str());
+
+    r.answer(BOOST);
+    while (!r.driver.initialPollDone()) {
+        TEST_ASSERT_TRUE(r.driver.dataStale());
+        r.step();
+        TEST_ASSERT_TRUE(r.usb.clock < 600000);
+    }
+    TEST_ASSERT_FALSE(r.driver.dataStale());
+    TEST_ASSERT_EQUAL_STRING("OL BOOST", r.status().c_str());
+    TEST_ASSERT_EQUAL_STRING("120", r.get("ups.delay.shutdown").c_str());
+}
+
+void test_init_that_keeps_failing_is_tried_every_30_s(void) {
+    MustekRig r(BOOST_OUTPUT_OFF);
+    TEST_ASSERT_TRUE(r.runUntilInitFailed(1));
+    for (int n = 2; n <= 5; n++) {
+        const uint32_t since = r.usb.clock;
+        TEST_ASSERT_TRUE(r.runUntilInitFailed(n));
+        TEST_ASSERT_TRUE(r.usb.clock - since >= QxDriver::INIT_RETRY_MS);
+        TEST_ASSERT_TRUE(r.usb.clock - since < 2 * QxDriver::INIT_RETRY_MS);
+    }
+    TEST_ASSERT_FALSE(r.driver.initialPollDone());
+}
+
 // --- US-138: protocol and novendor from Board Settings ---
 
 // Before the first poll configure() only stores the settings: nothing dropped, nothing logged
@@ -1143,6 +1242,10 @@ int main(int argc, char **argv) {
     RUN_TEST(test_transports_of_the_registry_rows);
     RUN_TEST(test_deadline_of_the_command_is_set_and_cleared);
     RUN_TEST(test_protocol_change_drops_the_previous_values);
+    RUN_TEST(test_init_recovers_after_an_answer_with_the_output_off);
+    RUN_TEST(test_restarted_driver_recovers_by_the_second_init);
+    RUN_TEST(test_failed_init_leaves_no_old_values);
+    RUN_TEST(test_init_that_keeps_failing_is_tried_every_30_s);
     RUN_TEST(test_configure_before_start_keeps_data);
     RUN_TEST(test_configure_restarts_detection);
     RUN_TEST(test_configure_back_to_automatic);
