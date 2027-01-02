@@ -1,0 +1,171 @@
+schema: archetipo/plan/v2
+spec_code: US-187
+body: |
+  ---
+  type: plan
+  title: "US-187: Risposta #0 dei comandi megatec riconosciuta come riuscita — Piano di implementazione"
+  description: "Piano di implementazione per US-187"
+  tags: [plan, implementation, US-187]
+  ---
+  # US-187: Risposta #0 dei comandi megatec riconosciuta come riuscita — Piano di implementazione
+
+  **Data:** 2026-12-31
+
+  ## Spec
+
+  **Epic:** EP-007 — Supporto UPS Q* (nutdrv_qx)
+  **Priorità:** MEDIUM | **Punti:** 2
+
+  User story e criteri di accettazione: `.archetipo/specs/US-187.yaml`.
+
+  ## Soluzione tecnica
+
+  La risposta accettata è già un dato del protocollo (`QxSubdriver::accepted`, oggi `ACK`). Si aggiunge un secondo dato facoltativo, usato solo da `megatec`: nessun caso speciale nel motore Q* condiviso.
+
+  - **Oggi:** `QxEngine::instcmd()` e `QxEngine::setvar()` (`QxEngineControl.cpp`) ripetono la stessa espressione: riuscito se la risposta è vuota o uguale ad `accepted`. Il valore confrontato è tutto il testo prima di `\r`, quindi il confronto con `#0` è esatto: `#01`, `#0 x` e `#-10` restano fuori.
+  - **Refactoring senza cambi di comportamento, in un commit a parte (ADR 0010):** la regola passa in un solo metodo privato, `QxEngine::replyAccepted()`, usato da entrambi.
+  - **Comportamento nuovo:** campo `accepted_too` in fondo a `QxSubdriver`, `nullptr` se non indicato. Le altre tabelle non si toccano: l'inizializzazione aggregata lascia `nullptr`. `QX_MEGATEC` lo imposta a `#0`.
+  - **Rifiuto:** `#-N` è già rifiutato, perché diverso da `ACK`. Un test lo fissa; nessun codice.
+  - **Spegnimento:** `QxControl::executeCommand()` ripete `shutdown.return` solo se fallisce, quindi con `#0` lo manda una volta sola senza modifiche.
+  - **megatec/old e q1 non cambiano:** l'IPPON è stato riconosciuto come `Megatec 0.10`. Chi forza `q1` nelle impostazioni vede ancora il rifiuto.
+
+  ### ADR
+
+  Rispetta gli ADR 0010 e 0013. È uno scostamento da NUT (ADR 0003): in NUT `megatec` accetta solo `ACK`. Va dichiarato accanto al dato, con il motivo (IPPON Back Basic 1500 Euro, firmware PE02495.01; `powerp-txt.c` di NUT considera `#0` riuscito), e in `docs/concepts/nut-compliance.md`. Nessun ADR nuovo.
+
+  ### Rischio
+
+  Un UPS megatec che usasse `#0` per dire altro verrebbe segnato come riuscito. Nessun caso noto. Il significato di `#0` per i comandi di spegnimento resta un'ipotesi: per questo l'avviso nei README rimane.
+
+  ## Strategia di test
+
+  Prima i test, poi il codice. Tutto in `test/test_qx_control`, con il trasporto finto già presente.
+
+  - `T10` con risposta `#0`: riuscito, un solo invio, il poll successivo è completo.
+  - `Q` con risposta `#-10`: fallito. Casi vicini rifiutati: `#01`, `#0 1`, `#`, `0`, `#00`.
+  - `ACK`, risposta vuota ed eco: i test esistenti restano senza modifiche.
+  - `shutdown.default` con `#0` a `C` e a `S.5R0003`: riuscito, un solo invio di ciascuno.
+  - Altri protocolli: ogni sottodriver diverso da `megatec` rifiuta `#0`.
+  - Suite nativa completa e build delle quattro schede. Nessun test E2E: la Web UI non cambia.
+  - Sul campo: build di prova per Rilst con US-188. Solo test della batteria e cicalino, nessun comando di spegnimento.
+tasks:
+  - id: TASK-01
+    title: Regola della risposta accettata in un solo punto
+    type: Impl
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Objective:** togliere la regola duplicata prima di cambiarla, senza cambiare comportamento.
+      **Read:** `QxEngine::instcmd()` e `setvar()` in `QxEngineControl.cpp`, sezione privata di `QxEngine.h`.
+      **Change:** metodo privato `bool replyAccepted() const` in `QxEngine`, usato nei due punti al posto dell'espressione ripetuta.
+      **Steps:** spostare l'espressione, lasciare i commenti sull'esito di NUT dove servono.
+      **Verify:** `pio test -e native -f test_qx_control -f test_qx_engine -f test_qx_voltronic`.
+      **Done:** test esistenti verdi senza modifiche. Commit a parte: `refactor(qx): ...`.
+      **Blockers:** nessuno.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/QxEngine.h — dichiarazione
+      - lib/USBHostUPS/src/QxEngineControl.cpp — un solo punto per la regola
+
+      ## Criteri di Completamento
+      - [ ] L'espressione compare una volta sola
+      - [ ] Nessun test modificato
+    ref: TASK-01
+  - id: TASK-02
+    title: 'Test delle risposte #0 e #-10 dell''IPPON'
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Objective:** descrivere il comportamento atteso con le risposte registrate da Rilst.
+      **Read:** `test/test_qx_control/test_main.cpp` (`Run`, `Ctl`, `expectMegatec`, test di `shutdown.default`).
+      **Change:** test nuovi per `#0` riuscito, `#-10` e casi vicini rifiutati, `shutdown.default` con un solo invio, altri protocolli che rifiutano `#0`.
+      **Steps:** usare `QxTestingTransport::override()`; per gli altri protocolli scorrere quelli già elencati nel file; citare nel commento UPS e provenienza dei dati, senza numero di serie.
+      **Verify:** i test di `#0` falliscono con l'esito FAILED, quelli di `#-10` e degli altri protocolli passano già.
+      **Done:** fallimento visto per il motivo atteso.
+      **Blockers:** nessuno.
+
+      ## File Coinvolti
+      - test/test_qx_control/test_main.cpp — test nuovi
+
+      ## Criteri di Completamento
+      - [ ] I test di `#0` falliscono prima della modifica
+      - [ ] Coperti `#01`, `#0 1`, `#`, `0`, `#00` e `#-10`
+    ref: TASK-02
+  - id: TASK-03
+    title: '#0 accettato dal protocollo megatec'
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-02
+    body: |-
+      ## Descrizione
+      **Objective:** far passare i test di TASK-02 con il minimo codice.
+      **Read:** `QxSubdriver` in `QxTypes.h`, `QX_MEGATEC` in `QxMegatec.cpp`.
+      **Change:** campo `const char* accepted_too` in fondo a `QxSubdriver`, `replyAccepted()` lo confronta se presente, `QX_MEGATEC` lo imposta a `#0`.
+      **Steps:** commentare lo scostamento da NUT nel campo e nella tabella; aggiornare il commento che elenca le parti copiate da NUT.
+      **Verify:** `pio test -e native -f test_qx_control -f test_qx_protocols -f test_qx_probe -f test_qx_driver`.
+      **Done:** test verdi, le altre tabelle non cambiano.
+      **Blockers:** nessuno.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/QxTypes.h — campo facoltativo
+      - lib/USBHostUPS/src/QxEngineControl.cpp — `replyAccepted()`
+      - lib/USBHostUPS/src/QxMegatec.cpp — valore `#0`
+
+      ## Criteri di Completamento
+      - [ ] Test di TASK-02 verdi
+      - [ ] Modificata solo la tabella `QX_MEGATEC`
+      - [ ] Scostamento da NUT scritto accanto al dato
+    ref: TASK-03
+  - id: TASK-04
+    title: Conformità a NUT e README
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Objective:** dichiarare lo scostamento e aggiornare il testo sul modello.
+      **Read:** `docs/concepts/nut-compliance.md`, riga CH340 dei due README.
+      **Change:** nuova sezione "Scostamenti voluti dei protocolli Q*" con la voce su `#0`; nei README il testo sul comando mostrato come rifiutato.
+      **Steps:** in `README.md` e `README.it.md` dire che il test della batteria funziona, che l'UPS rifiuta il comando del cicalino e che lo spegnimento non è stato provato; tenere in grassetto l'avviso di non affidarsi allo spegnimento automatico e "solo monitoraggio" nell'elenco. Nessun numero di issue nei README.
+      **Verify:** rileggere i due README in parallelo.
+      **Done:** stesso contenuto nelle due lingue.
+      **Blockers:** se la build di prova smentisce l'ipotesi, rivedere il testo prima della PR.
+
+      ## File Coinvolti
+      - docs/concepts/nut-compliance.md — sezione sugli scostamenti
+      - README.md — voce CH340
+      - README.it.md — voce CH340
+
+      ## Criteri di Completamento
+      - [ ] Avviso sullo spegnimento automatico ancora presente
+      - [ ] README paralleli e senza numeri di issue
+    ref: TASK-04
+  - id: TASK-05
+    title: Suite completa e build delle schede
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Objective:** verificare che non cambi altro.
+      **Read:** sezione "Build and test" di `AGENTS.md`.
+      **Change:** nessuna.
+      **Steps:** suite nativa completa in gruppi paralleli, test Python, build delle quattro schede; provare che togliendo `#0` da `QX_MEGATEC` i test nuovi falliscono, poi rimetterlo.
+      **Verify:** `pio test -e native`, `python -m unittest discover -s scripts/tests`, `pio run` per ogni ambiente.
+      **Done:** tutto verde.
+      **Blockers:** nessuno.
+
+      ## File Coinvolti
+      - Nessun file da modificare
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa completa verde
+      - [ ] Quattro build riuscite
+      - [ ] `git diff --numstat` senza file binari
+    ref: TASK-05

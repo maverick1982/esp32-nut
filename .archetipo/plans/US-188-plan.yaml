@@ -1,0 +1,168 @@
+schema: archetipo/plan/v2
+spec_code: US-188
+body: |
+  ---
+  type: plan
+  title: "US-188: Export USB senza attesa sugli UPS seriali e autonomia non numerica nascosta — Piano di implementazione"
+  description: "Piano di implementazione per US-188"
+  tags: [plan, implementation, US-188]
+  ---
+  # US-188: Export USB senza attesa sugli UPS seriali e autonomia non numerica nascosta — Piano di implementazione
+
+  **Data:** 2026-12-31
+
+  ## Spec
+
+  **Epic:** EP-007 — Supporto UPS Q* (nutdrv_qx)
+  **Priorità:** MEDIUM | **Punti:** 2
+
+  User story e criteri di accettazione: `.archetipo/specs/US-188.yaml`.
+
+  ## Soluzione tecnica
+
+  Due correzioni piccole e indipendenti, in due commit.
+
+  ### Export
+
+  - **Causa (codice):** la pagina chiede la lettura con `requestDiagRead()`, che accende `_diag_requested`. La richiesta viene servita da `serviceDiagRead()`, in fondo a `service()`. Con un UPS seriale `service()` esce prima, in `serviceSerialDriver()`, e lo stato resta `reading` finché la pagina rinuncia dopo 60 secondi.
+  - **Correzione:** `serviceSerialDriver()` chiama `serviceDiagRead()` dopo il poll, come fa `service()` per gli altri UPS. Un driver senza HID non accetta alcun report (`DriverDispatch::acceptDiagReport()` dà `false`) e all'aggancio seriale il parser HID viene svuotato: l'elenco è vuoto e `DiagSweep::start()` finisce subito in `Done`. Nessuna richiesta USB parte.
+  - È lo stesso percorso che usano già oggi gli UPS Q* non seriali: nessuno stato nuovo e nessuna modifica alla pagina o all'API.
+  - Se in quel giro c'è un comando in coda, la lettura si chiude al giro successivo.
+
+  ### Autonomia
+
+  - **Causa (tabella):** `battery.runtime` di `megatec` è la parte 22-26 della risposta a `I`, copiata come testo. Con `Back Basic 1500` diventa `Basic`.
+  - **Correzione:** funzione `megatecRuntime()` nella colonna `preprocess` di quella riga: toglie spazi e `#` ai lati come oggi e dà errore se resta qualcosa che non è una cifra. `infovalSet()` in quel caso non scrive la variabile e il poll prosegue, perché la riga non è di stato.
+  - Non si usa il formato `%.0f` già presente nel motore: un campo vuoto diventerebbe `0` e `00123` cambierebbe.
+  - **Carica:** `battery()` viene già eseguita a ogni poll completo, perché `megatec` non fornisce `battery.charge`. Senza autonomia il risultato è lo stesso; un test lo fissa.
+
+  ### ADR
+
+  Rispetta gli ADR 0008, 0010 (nessun `#if`, decisione nell'unità senza hardware), 0013 e 0014. Nascondere un'autonomia non numerica è uno scostamento da NUT (ADR 0003): va dichiarato accanto alla riga e in `docs/concepts/nut-compliance.md`, che già alla sezione 3 chiede di non mostrare valori fittizi. Nessun ADR nuovo.
+
+  ### Rapporto con il branch Microlink
+
+  Lì `requestDiagRead()` risponde "non supportato" per i driver che leggono i report di ingresso (US-178). I Q* seriali non rientrano in quel caso, quindi le due modifiche stanno insieme. Da ricontrollare al riallineamento, perché toccano righe vicine di `USBHostUPS.cpp`.
+
+  ## Strategia di test
+
+  - **Autonomia (test nativi, prima del codice)** in `test/test_qx_protocols`: risposta `I` dell'IPPON senza `battery.runtime`, con modello e firmware uguali a oggi; `#MegaTecabcedfhi k130v12345 v3.400000` con `12345`; campo vuoto e campo misto `12a45` assenti; carica, tensione e stato identici con e senza autonomia.
+  - **Export (parti senza hardware):** in `test/test_driver_dispatch` e `test/test_diag_sweep` si verifica, o si aggiunge se manca, che un driver senza HID rifiuta ogni report e che un elenco vuoto finisce subito.
+  - **Export (collegamento):** `USBHostUPS` non gira nei test nativi. La chiamata si verifica con la lettura del codice, la build delle quattro schede e un export reale di Rilst: `export_read` deve essere `done` con 0 richieste e il log non deve avere l'avviso dei 60 secondi. L'UPS di prova del maintainer è HID e non copre questo caso.
+  - Nessun test E2E nuovo: la pagina non cambia e la fine della lettura è già coperta. La suite nativa completa si esegue comunque.
+tasks:
+  - id: TASK-01
+    title: Test dell'autonomia non numerica di megatec
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Objective:** descrivere il comportamento atteso con la risposta reale dell'IPPON.
+      **Read:** `test/test_qx_protocols/test_main.cpp` (`Run`, `test_megatec_testing_values`, `test_megatec_battery_charge_recomputed_by_full_update`).
+      **Change:** test nuovi con `override("I\r", ...)` per IPPON, autonomia numerica, campo vuoto e campo misto.
+      **Steps:** usare la risposta dell'export di Rilst (la parte del seriale è già di soli zeri); confrontare carica, tensione e stato con e senza autonomia numerica. Se un test esistente si aspetta un'autonomia non numerica dalla tabella di NUT, aggiornarlo e dirlo nel commit.
+      **Verify:** `pio test -e native -f test_qx_protocols`: il test dell'IPPON fallisce perché trova `Basic`.
+      **Done:** fallimento visto per il motivo atteso.
+      **Blockers:** nessuno.
+
+      ## File Coinvolti
+      - test/test_qx_protocols/test_main.cpp — test nuovi
+
+      ## Criteri di Completamento
+      - [ ] Il test dell'IPPON fallisce prima della modifica
+      - [ ] `12345` coperto e già verde
+    ref: TASK-01
+  - id: TASK-02
+    title: battery.runtime di megatec solo se numerico
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-01
+    body: |-
+      ## Descrizione
+      **Objective:** non pubblicare un'autonomia che non è un numero.
+      **Read:** `QxMegatec.cpp`, `infovalSet()` e `trimChars()` in `QxEngine`, un `preprocess` esistente come modello.
+      **Change:** funzione statica `megatecRuntime()` e sua colonna `preprocess` nella riga `battery.runtime`.
+      **Steps:** togliere spazi e `#` ai lati (con `preprocess` il motore non lo fa), dare -1 se il testo è vuoto o contiene altro che cifre, altrimenti copiare il testo com'è; commentare lo scostamento da NUT.
+      **Verify:** `pio test -e native -f test_qx_protocols -f test_qx_engine -f test_qx_driver -f test_usb_diag_mask`.
+      **Done:** test verdi; `12345` resta `12345`.
+      **Blockers:** nessuno.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/QxMegatec.cpp — funzione e riga della tabella
+
+      ## Criteri di Completamento
+      - [ ] Test di TASK-01 verdi
+      - [ ] Nessuna modifica al motore condiviso
+      - [ ] Altri protocolli invariati
+    ref: TASK-02
+  - id: TASK-03
+    title: Test delle parti senza hardware dell'export
+    type: Test
+    status: DONE
+    body: |-
+      ## Descrizione
+      **Objective:** fissare le due regole su cui si appoggia la correzione.
+      **Read:** `test/test_driver_dispatch/test_main.cpp`, `test/test_diag_sweep/test_main.cpp`.
+      **Change:** solo se mancano: un driver Q* rifiuta ogni report; `DiagSweep::start()` con elenco vuoto, o con tutti i report rifiutati, finisce in `Done` con contatori a zero.
+      **Steps:** cercare i casi esistenti prima di aggiungerne.
+      **Verify:** `pio test -e native -f test_driver_dispatch -f test_diag_sweep`.
+      **Done:** entrambe le regole coperte.
+      **Blockers:** nessuno.
+
+      ## File Coinvolti
+      - test/test_driver_dispatch/test_main.cpp — caso del driver senza HID, se manca
+      - test/test_diag_sweep/test_main.cpp — caso dell'elenco vuoto, se manca
+
+      ## Criteri di Completamento
+      - [ ] Le due regole hanno un test
+      - [ ] Nel resoconto è scritto quali c'erano già
+    ref: TASK-03
+  - id: TASK-04
+    title: Lettura dell'export servita anche sugli UPS seriali
+    type: Impl
+    status: DONE
+    dependencies:
+      - TASK-03
+    body: |-
+      ## Descrizione
+      **Objective:** chiudere subito la lettura chiesta dalla pagina.
+      **Read:** `service()`, `serviceSerialDriver()`, `requestDiagRead()` e `serviceDiagRead()` in `USBHostUPS.cpp`; aggancio seriale in `serviceSerialPort()`.
+      **Change:** chiamata a `serviceDiagRead()` in `serviceSerialDriver()`, dopo il poll.
+      **Steps:** controllare che nel percorso seriale `serviceDiagRead()` esca prima di usare `_link` e di fare richieste; commentare perché la lettura è vuota.
+      **Verify:** `pio run -e esp32-s3-standard`.
+      **Done:** lo stato passa da `reading` a `done` in un giro.
+      **Blockers:** se il percorso arrivasse a una richiesta HID su un UPS seriale, fermarsi e rivedere la soluzione.
+
+      ## File Coinvolti
+      - lib/USBHostUPS/src/USBHostUPS.cpp — `serviceSerialDriver()`
+
+      ## Criteri di Completamento
+      - [ ] Una sola chiamata aggiunta, nessuno stato nuovo
+      - [ ] Percorso degli UPS HID e Q* non seriali invariato
+    ref: TASK-04
+  - id: TASK-05
+    title: Conformità a NUT, suite completa e build delle schede
+    type: Test
+    status: DONE
+    dependencies:
+      - TASK-02
+      - TASK-04
+    body: |-
+      ## Descrizione
+      **Objective:** dichiarare lo scostamento e verificare che non cambi altro.
+      **Read:** `docs/concepts/nut-compliance.md`, sezione "Build and test" di `AGENTS.md`.
+      **Change:** voce su `battery.runtime` nella sezione sugli scostamenti dei protocolli Q* (creata con US-187).
+      **Steps:** suite nativa completa in gruppi paralleli, test Python, build delle quattro schede; provare che togliendo `megatecRuntime()` dalla tabella i test falliscono, poi rimetterla.
+      **Verify:** `pio test -e native`, `python -m unittest discover -s scripts/tests`, `pio run` per ogni ambiente.
+      **Done:** tutto verde.
+      **Blockers:** nessuno.
+
+      ## File Coinvolti
+      - docs/concepts/nut-compliance.md — voce sull'autonomia
+
+      ## Criteri di Completamento
+      - [ ] Suite nativa completa verde
+      - [ ] Quattro build riuscite
+      - [ ] `git diff --numstat` senza file binari
+    ref: TASK-05

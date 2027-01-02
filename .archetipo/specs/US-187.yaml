@@ -1,0 +1,57 @@
+schema: archetipo/spec/v2
+code: US-187
+title: 'Risposta #0 dei comandi megatec riconosciuta come riuscita (#34)'
+epic:
+  code: EP-007
+  title: Supporto UPS Q* (nutdrv_qx)
+priority: MEDIUM
+points: 2
+status: DONE
+body: |-
+  #### US-187: Risposta #0 dei comandi megatec riconosciuta come riuscita (#34)
+
+  **Epic:** EP-007 | **Priorità:** MEDIUM | **Punti:** 2 | **Stato:** TODO
+  **Bloccato da:** -
+
+  **User Story**
+  Come proprietario di un IPPON Back Basic 1500 Euro,
+  voglio che un comando accettato dall'UPS risulti riuscito,
+  in modo da sapere se il test della batteria o lo spegnimento sono partiti davvero e da non far ripetere alla scheda un comando già accettato.
+
+  **Contesto**
+  - Fatto (export di Rilst, PR #229): a `T10` l'UPS risponde `#0` e il test della batteria parte, ma la pagina dice "Command rejected by the UPS". A `Q` (cicalino) risponde `#-10` e il cicalino non cambia.
+  - Fatto (log di Rilst): anche `test.battery.stop` risulta fallito, ma il test finisce entro 3 secondi, due volte. La risposta a `CT` non è stata registrata.
+  - Fatto (NUT): `nutdrv_qx` con il protocollo `megatec` considera riuscito un comando solo con `ACK` o senza risposta, quindi anche NUT direbbe fallito. Un altro driver di NUT, `powerp-txt.c` (testo CyberPower), considera riuscita la risposta `#0`.
+  - Fatto (codice): `shutdown.default` ripete `shutdown.return` fino a 3 volte finché risulta fallito.
+  - Ipotesi, da confermare con la build di prova: `#0` vuol dire riuscito e `#-N` rifiutato per tutti i comandi di questo UPS.
+
+  **Dimostrazione**
+  Uno sviluppatore lancia i test nativi: con le risposte registrate sull'IPPON, `test.battery.start` risulta riuscito e `beeper.toggle` rifiutato. Sull'IPPON reale il test della batteria parte e la pagina mostra il comando come riuscito.
+
+  **Criteri di Accettazione**
+  - [ ] **Riuscito:** con il protocollo `megatec` un comando a cui l'UPS risponde esattamente `#0` risulta riuscito nella Web UI, nel System Log e per i client NUT.
+  - [ ] **Rifiutato:** una risposta `#-N`, come `#-10`, risulta rifiutata, come oggi.
+  - [ ] **Altre risposte invariate:** `ACK` e nessuna risposta restano riuscite; l'eco del comando e ogni altro testo restano rifiutati, comprese risposte simili come `#01` o `#0 ` seguito da altro.
+  - [ ] **Spegnimento:** con la risposta `#0`, `shutdown.default` manda `shutdown.return` una volta sola e risulta riuscito.
+  - [ ] **Altri protocolli invariati:** gli altri protocolli Q* giudicano le risposte come oggi, e i loro test passano senza modifiche.
+  - [ ] **Differenza da NUT dichiarata:** il codice e la documentazione della conformità a NUT dicono che accettare `#0` è una scelta nostra, con il motivo e l'UPS su cui è stata vista (ADR 0003).
+  - [ ] **Test:** le risposte di Rilst (`#0`, `#-10`) diventano casi dei test nativi, scritti prima del codice.
+  - [ ] **README:** l'avviso di non affidarsi allo spegnimento automatico su questo modello resta, in inglese e in italiano, finché uno spegnimento non è stato provato su un'unità reale. Il testo sul comando mostrato come rifiutato viene aggiornato.
+
+  **Assunzioni**
+  - Le risposte sono le stesse su tutte le unità con questo firmware (`PE02495.01`); un UPS megatec che usa `#0` con un altro significato non è noto.
+  - La conferma sul campo la dà Rilst con una build di prova, senza comandi di spegnimento: l'UPS è in un'altra sede.
+
+  **Fuori ambito**
+  Far funzionare il cicalino su questo UPS, tradurre i codici `#-N` in messaggi, i comandi del protocollo testuale CyberPower e la prova reale dello spegnimento.
+history:
+  - status: TODO
+    at: "2026-12-31T13:54:22Z"
+  - status: PLANNED
+    at: "2026-12-31T13:57:26Z"
+  - status: IN PROGRESS
+    at: "2026-12-31T13:58:38Z"
+  - status: REVIEW
+    at: "2026-12-31T14:23:36Z"
+  - status: DONE
+    at: "2027-01-02T15:55:17Z"
