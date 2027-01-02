@@ -22,6 +22,12 @@
  *   2026-11-11, 0 of 2), while the system restart did both times.
  * silenceMs 0 (every other UPS) turns the guard off. Pure logic: the owner passes the
  * time and acts.
+ *
+ * US-194: the guard also covers the claim after a port cycle that recovered a silence found
+ * by the InputWatchdog. The claim makes the watchdog forget the period, and without reports
+ * it never acts again. expectAfterCycle() keeps the threshold it had learned: from the claim
+ * of that cycle to the first INPUT report the guard works as above with that threshold. The
+ * silenceMs of the driver comes first.
  */
 class InputSilenceGuard {
 public:
@@ -30,7 +36,11 @@ public:
     InputSilenceGuard() { reset(0); }
 
     // Claim of a device: the silence is counted from now
-    void reset(uint32_t now) {
+    // ourCycle: the claim ends our port cycle, so the reports announced with
+    // expectAfterCycle() are expected from now on. Any other claim drops them
+    void reset(uint32_t now, bool ourCycle = false) {
+        if (ourCycle) _expectActive = _expectedMs != 0;
+        else forgetExpected();
         _seenInput = false;
         _lastInputMs = now;
         _restartAsked = false;
@@ -38,10 +48,23 @@ public:
 
     // ts: when the HID task received the report
     void onInput(uint32_t ts) {
+        if (_expectActive) forgetExpected();
         _seenInput = true;
         _lastInputMs = ts;
         _restartAsked = false;
     }
+
+    // Before a port cycle for a silence: the reports must be back within ms from its claim
+    void expectAfterCycle(uint32_t ms) {
+        _expectedMs = ms;
+        _expectActive = false;
+    }
+    void forgetExpected() {
+        _expectedMs = 0;
+        _expectActive = false;
+    }
+    // Waiting for the first report after that cycle
+    bool expecting() const { return _silenceMs == 0 && _expectActive; }
 
     // Set by the owner from the driver before each tick(); 0 = off
     void setSilenceMs(uint32_t ms) { _silenceMs = ms; }
@@ -50,15 +73,16 @@ public:
 
     // No report for silenceMs since the last one, or since the claim
     bool isSilent(uint32_t now) const {
-        if (_silenceMs == 0) return false;
+        const uint32_t limit = limitMs();
+        if (limit == 0) return false;
         // Signed: a report stamped by the HID task after the owner read the time
         int32_t quiet = (int32_t)(now - _lastInputMs);
-        return quiet >= 0 && (uint32_t)quiet >= _silenceMs;
+        return quiet >= 0 && (uint32_t)quiet >= limit;
     }
 
     // The values cannot be trusted: no report yet since the claim, or a silence
     bool isStale(uint32_t now) const {
-        return _silenceMs != 0 && (!_seenInput || isSilent(now));
+        return limitMs() != 0 && (!_seenInput || isSilent(now));
     }
 
     uint32_t silentForMs(uint32_t now) const {
@@ -72,7 +96,12 @@ public:
     }
 
 private:
+    // The threshold in force: of the driver, or of the wait after a cycle; 0 = off
+    uint32_t limitMs() const { return expecting() ? _expectedMs : _silenceMs; }
+
     uint32_t _silenceMs = 0;
+    uint32_t _expectedMs = 0;   // expectAfterCycle(), 0 = nothing expected
+    bool _expectActive = false; // from the claim that ends the cycle
     bool _seenInput;
     uint32_t _lastInputMs;
     bool _restartAsked;

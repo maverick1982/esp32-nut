@@ -163,7 +163,7 @@ private:
     void preamble(int askingFor);
 
     // The static hunnox_step of NUT: it lives as long as the transport (one attach), so a
-    // restart of the Q* driver on the same attach (recoverInterface()) does not reset it,
+    // restart of the Q* driver on the same attach (USBHostUPS::restartDriver()) does not reset it,
     // as a reconnection in NUT does not reset the static
     int _step = 0;
     bool _novendor = false;

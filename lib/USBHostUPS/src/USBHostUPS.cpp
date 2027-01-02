@@ -389,7 +389,7 @@ void USBHostUPS::service() {
         serviceQxRequest(false);
         if (_in_errors.due(now)) {
             _in_errors.onRecoveryStarted();
-            recoverInterface("INPUT transfer error", now, true);
+            recover(RecoveryRoute::Cause::INPUT_ERROR, now);
         }
         return;
     }
@@ -439,6 +439,21 @@ void USBHostUPS::service() {
     }
 #endif
 
+#if defined(NUT_TEST_LINK_RECOVERY) && NUT_TEST_LINK_RECOVERY
+    // Test build (US-194): TEST_LINK_RECOVERY_EVERY_MS after the pipe is proven, recover as if
+    // the control pipe did not answer (=1) or the INPUT reports had stopped (=2)
+    if (!isControlPipeProven() || _port_cycles.waiting()) {
+        _test_link_recovery_at = now;
+    } else if (now - _test_link_recovery_at >= TEST_LINK_RECOVERY_EVERY_MS) {
+        log("WARN", "[TEST] Simulated silence (NUT_TEST_LINK_RECOVERY=%d)", (int)NUT_TEST_LINK_RECOVERY);
+        _test_link_recovery_at = now;
+        serviceQxRequest(false);
+        recover(NUT_TEST_LINK_RECOVERY == 2 ? RecoveryRoute::Cause::INPUT_SILENT
+                                            : RecoveryRoute::Cause::CONTROL_SILENT, now);
+        return;
+    }
+#endif
+
 #if defined(NUT_TEST_STUCK_CYCLE) && NUT_TEST_STUCK_CYCLE
     // Test build (US-122): TEST_STUCK_EVERY_MS after the pipe is proven, act as if a control
     // transfer were stuck. No request goes out meanwhile, so nothing clears the failure.
@@ -464,14 +479,14 @@ void USBHostUPS::service() {
     switch (_link.tick(now, ctrl_stuck)) {
     case LinkMonitor::Action::RECOVER:
         serviceQxRequest(false);
-        recoverInterface("control pipe not answering", now);
+        recover(RecoveryRoute::Cause::CONTROL_SILENT, now);
         return;
     case LinkMonitor::Action::RESTART:
         serviceQxRequest(false);
         if (ctrl_stuck) {
             recoverStuckTransfer(now);
         } else {
-            requestRestart("control pipe not answering after recovery");
+            requestRestart(CONTROL_AFTER_RECOVERY_REASON);
         }
         return;
     default:
@@ -500,10 +515,10 @@ void USBHostUPS::service() {
     case LinkMonitor::Action::RECOVER:
         log("WARN", "[USB] No INPUT report for %u s (period %u ms)",
             (unsigned)(_in_wd.silenceThresholdMs() / 1000), (unsigned)_in_wd.periodMs());
-        recoverInterface("INPUT reports stopped", now, true);
+        recover(RecoveryRoute::Cause::INPUT_SILENT, now);
         return;
     case LinkMonitor::Action::RESTART:
-        requestRestart("INPUT reports stopped after recovery");
+        requestRestart(SILENT_AFTER_CYCLE_REASON);
         return;
     default:
         break;
@@ -518,7 +533,17 @@ void USBHostUPS::service() {
     // right after a USB port power cycle too: the claim counts as the last report. Straight
     // to a system restart: an interface restart never freed the UPS, a system restart did.
     _in_silence.setSilenceMs(DriverDispatch::inputSilenceFaultMs(_driver));
+    // US-194: after a port cycle for a silence the reports must come back, unless the poll
+    // turns out to read all their values
+    if (_in_wd.valuesPolled()) _in_silence.forgetExpected();
+    const bool after_cycle = _in_silence.expecting();
     if (_in_silence.tick(now) == InputSilenceGuard::Action::RESTART) {
+        if (after_cycle) {
+            log("WARN", "[USB] No INPUT report for %u s after the USB port power cycle",
+                (unsigned)(_in_silence.silentForMs(now) / 1000));
+            requestRestart(SILENT_AFTER_CYCLE_REASON);
+            return;
+        }
         log("WARN", "[USB] No INPUT report for %u s%s: UPS values likely frozen",
             (unsigned)(_in_silence.silentForMs(now) / 1000),
             _in_silence.seenInput() ? "" : " since the UPS connected");
@@ -819,7 +844,7 @@ void USBHostUPS::claimInterface(hid_host_device_handle_t handle) {
         log("INFO", "[USB] Interrupt pipe disabled: values read with GET_REPORT (APC 5G, apc-hid)");
     }
     _in_wd.reset(millis());
-    _in_silence.reset(millis());
+    _in_silence.reset(millis(), _port_cycles.waiting()); // after our cycle the reports are expected (US-194)
     _in_reasm.reset();
     _ep_in_mps = hid_host_device_get_ep_in_mps(handle);
     _uses_report_ids = _hid_parser.usesReportIds();
@@ -1178,6 +1203,7 @@ void USBHostUPS::attachQxDriver(hid_host_device_handle_t handle, const DriverReg
     _link.reset(millis());
     armEp0Cancel(handle);
     _in_wd.reset(millis());
+    _in_silence.reset(millis());
     _in_reasm.reset();
     _ep_in_mps = hid_host_device_get_ep_in_mps(handle);
     _in_restart_pending = false;
@@ -1288,6 +1314,7 @@ void USBHostUPS::attachSerialQxDriver(uint32_t now) {
     }
     _link.reset(now);
     _in_wd.reset(now);
+    _in_silence.reset(now);
     _in_restart_pending = false;
     _in_errors.reset();
     _first_data_ready = false;
@@ -1478,42 +1505,57 @@ void USBHostUPS::noteControlResult(esp_err_t err, uint32_t now) {
     }
 }
 
-void USBHostUPS::recoverInterface(const char* why, uint32_t now, bool clear_in_halt) {
-    if (!_in_pipe_wanted) {
+void USBHostUPS::recover(RecoveryRoute::Cause cause, uint32_t now) {
+    using RecoveryRoute::Cause;
+    const char* why = cause == Cause::INPUT_ERROR      ? "INPUT transfer error"
+                      : cause == Cause::CONTROL_SILENT ? "Control pipe not answering"
+                                                       : "INPUT reports stopped";
+    switch (RecoveryRoute::route(cause, _in_pipe_wanted)) {
+    case RecoveryRoute::Action::RESTART_DRIVER:
         // A Q* transport without interrupt IN (US-136): no IN pipe to stop, clear or start,
         // only the driver starts again (the protocol is detected again)
         log("WARN", "[USB] Restarting the Q* driver: %s", why);
-        if (_driver) {
-            _driver->setup();
-            applySavedDriverValues();
-        }
-        return;
+        restartDriver();
+        break;
+    case RecoveryRoute::Action::CYCLE_PORT:
+        if (cause == Cause::INPUT_SILENT) _in_silence.expectAfterCycle(_in_wd.silenceThresholdMs());
+        cyclePortOrRestart(now, why, cause == Cause::INPUT_SILENT ? SILENT_AFTER_CYCLE_REASON
+                                                                  : CONTROL_AFTER_RECOVERY_REASON);
+        break;
+    default:
+        log("WARN", "[USB] Restarting HID interface: %s", why);
+        restartStoppedInterface(now);
+        break;
     }
-    log("WARN", "[USB] Restarting HID interface: %s", why);
+}
+
+void USBHostUPS::restartDriver() {
+    if (!_driver) return;
+    _driver->setup(); // the poll cycle from scratch
+    applySavedDriverValues();
+}
+
+void USBHostUPS::restartStoppedInterface(uint32_t now) {
+    // The error has stopped the IN endpoint already: the halt returns at once (RecoveryRoute)
     esp_err_t err = hid_host_device_stop(_hid_dev_handle); // halt + flush + clear of the IN endpoint
     if (err != ESP_OK) log("WARN", "[USB] hid_host_device_stop failed: %s", esp_err_to_name(err));
     _in_reasm.reset();
 
-    if (clear_in_halt) {
-        // The stop only resets the host side: an endpoint the device put in STALL stays
-        // halted until CLEAR_FEATURE(ENDPOINT_HALT) (review A3). Blocking, no lock held.
-        err = hid_host_device_clear_ep_in_halt(_hid_dev_handle);
-        noteControlResult(err, millis());
-        if (err == ESP_OK) {
-            log("INFO", "[USB] IN endpoint halt cleared");
-        } else if (err == ESP_FAIL) {
-            // Issue #163: which bus error, from the transfer status
-            const int st = hid_host_device_get_last_ctrl_status(_hid_dev_handle);
-            log("WARN", "[USB] CLEAR_FEATURE(ENDPOINT_HALT) failed: %s, transfer status %s (%d)",
-                esp_err_to_name(err), xferStatusName(st), st);
-        } else {
-            log("WARN", "[USB] CLEAR_FEATURE(ENDPOINT_HALT) failed: %s", esp_err_to_name(err));
-        }
+    // The stop only resets the host side: an endpoint the device put in STALL stays
+    // halted until CLEAR_FEATURE(ENDPOINT_HALT) (review A3). Blocking, no lock held.
+    err = hid_host_device_clear_ep_in_halt(_hid_dev_handle);
+    noteControlResult(err, millis());
+    if (err == ESP_OK) {
+        log("INFO", "[USB] IN endpoint halt cleared");
+    } else if (err == ESP_FAIL) {
+        // Issue #163: which bus error, from the transfer status
+        const int st = hid_host_device_get_last_ctrl_status(_hid_dev_handle);
+        log("WARN", "[USB] CLEAR_FEATURE(ENDPOINT_HALT) failed: %s, transfer status %s (%d)",
+            esp_err_to_name(err), xferStatusName(st), st);
+    } else {
+        log("WARN", "[USB] CLEAR_FEATURE(ENDPOINT_HALT) failed: %s", esp_err_to_name(err));
     }
-    if (_driver) {
-        _driver->setup(); // restart the poll cycle from scratch
-        applySavedDriverValues();
-    }
+    restartDriver();
     _in_restart_pending = true;
     _in_start_attempts = 0;
     _in_restart_at = now + 50;
